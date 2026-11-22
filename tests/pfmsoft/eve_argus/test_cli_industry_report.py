@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+from markdown_it import MarkdownIt
 from typer.testing import CliRunner
 
 from pfmsoft.eve_argus.cli import app
@@ -628,7 +629,7 @@ def test_cli_generates_linked_outputs_and_keeps_warnings(
 def test_page_rendering_reuses_compiled_template(
     inputs: Inputs, monkeypatch: pytest.MonkeyPatch, *, extension: str
 ) -> None:
-    """Compile once for multiple pages while preserving local and remote links."""
+    """Compile each template once across pages, preserving local and remote links."""
     pages = industry_render.report_pages(build_report(inputs, product_ids=(2,)))
     env = industry_render.environment()
     compile_template = Mock(wraps=env.compile)
@@ -637,7 +638,7 @@ def test_page_rendering_reuses_compiled_template(
     monkeypatch.setattr(industry_render, "environment", factory)
     rendered = industry_render.render_pages(pages, extension=extension)
     factory.assert_called_once_with()
-    assert compile_template.call_count == 1
+    assert compile_template.call_count == (2 if extension == "html" else 1)
     assert f"group-9.{extension}#item-2" in rendered[f"index.{extension}"]
     assert f"index.{extension}#index-item-2" in rendered[f"group-9.{extension}"]
     assert "#production-2-buy-all-inputs" in rendered[f"group-9.{extension}"]
@@ -887,8 +888,9 @@ def test_cross_format_escape_and_agreement(inputs: Inputs) -> None:
     row = next(csv.DictReader(io.StringIO(render_csv(report))))
     assert row["name"] == inputs.items[2].name
     assert Decimal(row["unit_cost"]) == report.plans[0].unit_cost
-    assert "<script>" not in render_html(report)
-    assert "&lt;script&gt;" in render_html(report)
+    html = render_html(report)
+    assert "<script>alert(1)</script>" not in html
+    assert "&lt;script&gt;" in html
     markdown = render_markdown(report)
     assert "\\|" in markdown
     from pfmsoft.eve_argus.helpers.markdown import format_markdown
@@ -924,6 +926,11 @@ def test_group_sales_summary(inputs: Inputs, *, missing_market: bool) -> None:
     )
     pages = industry_render.report_pages(report)
     summary = pages["group-9"][0].tables[0]
+    for section in pages["index"]:
+        for entry in section.tables:
+            assert [row[0].value for row in entry.sort_keys] == [
+                row[0] for row in entry.rows
+            ]
     assert summary.caption == "Sales Data Summary — Jita sell_5pct"
     assert len(summary.rows) == 2
     assert [row[:4] for row in summary.rows] == [
@@ -1001,6 +1008,7 @@ def test_alphabetical_products_and_linked_index_headings(
         section for section in pages["index"] if section.anchor == f"index-{group}"
     )
     assert [row[0] for row in index.tables[0].rows] == expected_rows
+    assert [row[0].value for row in index.tables[0].sort_keys] == expected_rows
     assert [index.tables[0].cell_links[row, 0] for row in range(5)] == [
         "item-4",
         "item-4",
@@ -1172,13 +1180,15 @@ def test_invention_lookup_indexes_once_and_preserves_ambiguity(
 
 
 def test_opportunity_threshold_uses_unrounded_return(inputs: Inputs) -> None:
-    """Include the exact 20 percent boundary but not a lower history return."""
+    """Include the exact 20 percent boundary but not a lower sell-price return."""
     plan = build_report(inputs, product_ids=(2,)).plans[0]
     assert plan.unit_cost is not None
     inputs.markets[60003760, 2] = Market(
         station_id=60003760,
         type_id=2,
         history_price=plan.unit_cost * Decimal("1.2"),
+        sell=plan.unit_cost * Decimal("1.2"),
+        daily_sales=Decimal(plan.produced + 1),
     )
     report = build_report(
         inputs,
@@ -1187,11 +1197,11 @@ def test_opportunity_threshold_uses_unrounded_return(inputs: Inputs) -> None:
         broker_fee_rate=Decimal(0),
         transportation_factor=Decimal(0),
     )
-    assert report.plans[0].outcomes[2].return_pct == 20
+    assert report.plans[0].outcomes[1].return_pct == 20
     assert len(profit_opportunities(report).tables[0].rows) == 1
     inputs.markets[60003760, 2] = replace(
         inputs.markets[60003760, 2],
-        history_price=plan.unit_cost * Decimal("1.199999"),
+        sell=plan.unit_cost * Decimal("1.199999"),
     )
     report = build_report(
         inputs,
@@ -1201,6 +1211,523 @@ def test_opportunity_threshold_uses_unrounded_return(inputs: Inputs) -> None:
         transportation_factor=Decimal(0),
     )
     assert not profit_opportunities(report).tables[0].rows
+
+
+@pytest.mark.parametrize(
+    ("daily_sales", "included"),
+    [
+        (None, False),
+        (Decimal(0), False),
+        (Decimal("9.999999"), False),
+        (Decimal(10), False),
+        (Decimal("10.000001"), True),
+        (Decimal(20), True),
+    ],
+)
+def test_opportunities_require_daily_volume_strictly_above_batch(
+    inputs: Inputs,
+    *,
+    daily_sales: Decimal | None,
+    included: bool,
+) -> None:
+    """Missing, lower, and equal volume must not qualify a profitable ten-unit batch."""
+    inputs.items[2] = replace(inputs.items[2], group_name="Example group")
+    inputs.markets[60003760, 2] = Market(
+        station_id=60003760,
+        type_id=2,
+        history_price=Decimal(1000),
+        sell=Decimal(1000),
+        daily_sales=daily_sales,
+    )
+    report = build_report(inputs, product_ids=(2,))
+    assert report.plans[0].produced == 10
+    entry = profit_opportunities(report).tables[0]
+    assert bool(entry.rows) is included
+    assert entry.headings[:4] == ("Product", "Product group", "Strategy", "Hub")
+    if included:
+        assert entry.rows[0][1] == "Example group"
+        assert entry.cell_links[0, 0] == "item-2"
+        assert entry.cell_links[0, 2] == report.plans[0].anchor
+
+
+def test_opportunity_hub_pages_keep_group_and_strategy_links(inputs: Inputs) -> None:
+    """Filter each hub's own demand and retain correct columns after removing Hub."""
+    inputs.items[2] = replace(inputs.items[2], group_name="Example group")
+    inputs.markets[60003760, 2] = Market(
+        station_id=60003760,
+        type_id=2,
+        history_price=Decimal(1000),
+        sell=Decimal(1000),
+        daily_sales=Decimal(10),
+    )
+    inputs.markets[60008494, 2] = Market(
+        station_id=60008494,
+        type_id=2,
+        history_price=Decimal(2000),
+        sell=Decimal(2000),
+        daily_sales=Decimal(20),
+    )
+    report = build_report(inputs, product_ids=(2,))
+    pages = industry_render.report_pages(report)
+    opportunities = pages["profit-opportunities"]
+    jita = next(s for s in opportunities if s.anchor == "opportunities-hub-60003760")
+    amarr = next(s for s in opportunities if s.anchor == "opportunities-hub-60008494")
+    assert not jita.tables[0].rows
+    entry = amarr.tables[0]
+    assert entry.headings[:3] == ("Product", "Product group", "Strategy")
+    assert len(entry.rows) == 1
+    assert entry.rows[0][:3] == ("Product", "Example group", "buy-all-inputs")
+    assert entry.cell_links[0, 2] == report.plans[0].anchor
+    for extension in ("html", "md"):
+        text = industry_render.render_pages(pages, extension=extension)[
+            f"profit-opportunities.{extension}"
+        ]
+        assert "Example group" in text
+        assert f"group-9.{extension}#{report.plans[0].anchor}" in text
+
+
+def test_opportunities_split_final_product_invention(inputs: Inputs) -> None:
+    """Separate final blueprint routes while retaining hub rows, ranking and links."""
+    inputs.items[6] = Item(
+        type_id=6, name="Invented product", family="t2", group_id=9, group_name="Group"
+    )
+    inputs.blueprints[7] = replace(inputs.blueprints[3], blueprint_id=7, product_id=6)
+    inputs.inventions = (
+        Invention(
+            source_blueprint_id=3,
+            target_blueprint_id=7,
+            base_probability=Decimal("0.3"),
+            licensed_runs=10,
+            seconds=60,
+            materials=(),
+        ),
+    )
+    inputs.indices["invention"] = Decimal(0)
+    for type_id in (2, 6):
+        inputs.markets[60003760, type_id] = Market(
+            station_id=60003760,
+            type_id=type_id,
+            history_price=Decimal(1000),
+            sell=Decimal(1000),
+            daily_sales=Decimal(100),
+            sell_depth=1234567,
+        )
+        inputs.markets[60008494, type_id] = Market(
+            station_id=60008494,
+            type_id=type_id,
+            history_price=Decimal(2000),
+            sell=Decimal(2000),
+            daily_sales=Decimal(100),
+        )
+    report = build_report(inputs, product_ids=(2, 6))
+    section = profit_opportunities(report)
+    assert [entry.caption for entry in section.tables] == [
+        "No invention required",
+        "Invention required",
+    ]
+    for entry, type_id in zip(section.tables, (2, 6), strict=True):
+        assert entry.headings[4:9] == (
+            "Avg traded Units/day",
+            "Profit/unit",
+            "Profit/batch",
+            "Profit in market/day ISK",
+            "Return %",
+        )
+        assert len(entry.rows) == 2
+        assert [row[3] for row in entry.rows] == ["Amarr", "Jita"]
+        plan = next(plan for plan in report.plans if plan.type_id == type_id)
+        for row in range(2):
+            assert entry.rows[row][0] == inputs.items[type_id].name
+            assert entry.cell_links[row, 0] == f"item-{type_id}"
+            assert entry.cell_links[row, 2] == f"production-{type_id}-buy-all-inputs"
+            station_id = (60008494, 60003760)[row]
+            outcome = next(
+                outcome
+                for outcome in plan.outcomes
+                if outcome.station_id == station_id and outcome.basis == "sell_5pct"
+            )
+            for column, value in zip(
+                (5, 6, 8),
+                (outcome.profit_per_unit, outcome.total_profit, outcome.return_pct),
+                strict=True,
+            ):
+                assert value is not None
+                assert entry.rows[row][column] == f"{value:,.2f}"
+            assert outcome.profit_per_unit is not None
+            assert entry.rows[row][7] == f"{outcome.profit_per_unit * 100:,.2f}"
+            if station_id == 60003760:
+                assert entry.rows[row][entry.headings.index("5% depth")] == "1,234,567"
+            assert entry.sort_keys[row][7].value == format(
+                outcome.profit_per_unit * 100, "f"
+            )
+    pages = industry_render.report_pages(report)
+    for station_id in (60003760, 60008494):
+        hub = next(
+            s
+            for s in pages["profit-opportunities"]
+            if s.anchor == f"opportunities-hub-{station_id}"
+        )
+        assert not hub.paragraphs
+        for entry, type_id in zip(hub.tables, (2, 6), strict=True):
+            assert entry.headings[3:8] == (
+                "Avg traded Units/day",
+                "Profit/unit",
+                "Profit/batch",
+                "Profit in market/day ISK",
+                "Return %",
+            )
+            assert len(entry.rows) == 1
+            assert entry.rows[0][0] == inputs.items[type_id].name
+            assert entry.cell_links[0, 0] == f"item-{type_id}"
+            assert entry.cell_links[0, 2] == f"production-{type_id}-buy-all-inputs"
+    empty_hub = next(
+        s
+        for s in pages["profit-opportunities"]
+        if s.anchor == "opportunities-hub-60011866"
+    )
+    assert empty_hub.paragraphs
+    assert all(not entry.rows for entry in empty_hub.tables)
+    for extension in ("html", "md"):
+        text = industry_render.render_pages(pages, extension=extension)[
+            f"profit-opportunities.{extension}"
+        ]
+        assert "No invention required" in text
+        assert "Invention required" in text
+        assert "Profit in market/day ISK" in text
+        assert f"group-9.{extension}#production-6-buy-all-inputs" in text
+
+
+def test_opportunity_daily_market_profit_uses_unrounded_hub_values(
+    inputs: Inputs,
+) -> None:
+    """Scale net unit profit by fractional regional demand, not batches or rounded quotes."""
+    inputs.adjusted_prices[1] = Decimal(0)
+    inputs.indices = {"copying": Decimal(0), "manufacturing": Decimal(0)}
+    inputs.markets[60003760, 2] = Market(
+        station_id=60003760,
+        type_id=2,
+        history_price=Decimal(100),
+        sell=Decimal("48.3456789"),
+        daily_sales=Decimal("10.000001"),
+    )
+    inputs.markets[60008494, 2] = Market(
+        station_id=60008494,
+        type_id=2,
+        history_price=Decimal(100),
+        sell=Decimal("60.123456789"),
+        daily_sales=Decimal("17.125"),
+    )
+    report = build_report(
+        inputs,
+        product_ids=(2,),
+        sales_tax_rate=Decimal(0),
+        broker_fee_rate=Decimal(0),
+        transportation_factor=Decimal(0),
+    )
+    assert report.plans[0].unit_cost == Decimal(36)
+    entry = profit_opportunities(report).tables[0]
+    column = entry.headings.index("Profit in market/day ISK")
+    assert {row[3]: row[column] for row in entry.rows} == {
+        "Jita": "123.46",
+        "Amarr": "413.11",
+    }
+    pages = industry_render.report_pages(report)
+    for station_id, expected in ((60003760, "123.46"), (60008494, "413.11")):
+        hub = next(
+            s
+            for s in pages["profit-opportunities"]
+            if s.anchor == f"opportunities-hub-{station_id}"
+        )
+        entry = hub.tables[0]
+        assert (
+            entry.rows[0][entry.headings.index("Profit in market/day ISK")] == expected
+        )
+        outcome = next(
+            o
+            for o in report.plans[0].outcomes
+            if o.station_id == station_id and o.basis == "sell_5pct"
+        )
+        market = inputs.markets[station_id, 2]
+        assert outcome.profit_per_unit is not None
+        assert market.daily_sales is not None
+        column = entry.headings.index("Profit in market/day ISK")
+        assert entry.sort_keys[0][column].value == format(
+            outcome.profit_per_unit * market.daily_sales, "f"
+        )
+    for extension in ("html", "md"):
+        text = industry_render.render_pages(pages, extension=extension)[
+            f"profit-opportunities.{extension}"
+        ]
+        assert "123.46" in text
+        assert "413.11" in text
+
+
+@pytest.mark.parametrize(
+    ("sell", "history", "included"),
+    [
+        (None, Decimal(1000), False),
+        (Decimal(40), Decimal(1000), False),
+        (Decimal(1000), Decimal(40), True),
+    ],
+)
+def test_opportunities_qualify_and_quote_sell_prices(
+    inputs: Inputs, *, sell: Decimal | None, history: Decimal, included: bool
+) -> None:
+    """Use sell returns for eligibility and all profit columns, without history fallback."""
+    inputs.adjusted_prices[1] = Decimal(0)
+    inputs.indices = {"copying": Decimal(0), "manufacturing": Decimal(0)}
+    inputs.markets[60003760, 2] = Market(
+        station_id=60003760,
+        type_id=2,
+        sell=sell,
+        history_price=history,
+        daily_sales=Decimal(20),
+    )
+    report = build_report(
+        inputs,
+        product_ids=(2,),
+        sales_tax_rate=Decimal(0),
+        broker_fee_rate=Decimal(0),
+        transportation_factor=Decimal(0),
+    )
+    entry = profit_opportunities(report).tables[0]
+    assert bool(entry.rows) is included
+    if included:
+        row = dict(zip(entry.headings, entry.rows[0], strict=True))
+        assert row["History avg Price/unit"] == "40.00"
+        assert row["Sell 5% Price/unit"] == "1,000.00"
+        assert row["Profit/unit"] == "964.00"
+        assert row["Profit/batch"] == "9,640.00"
+        assert row["Profit in market/day ISK"] == "19,280.00"
+        assert row["Return %"] == "2,677.78"
+
+
+def test_opportunity_sell_fees_preserve_historical_outbound_transport(
+    inputs: Inputs,
+) -> None:
+    """Quote sell-price fees and profits without changing historical hauling valuation."""
+    inputs.adjusted_prices[1] = Decimal(0)
+    inputs.indices = {"copying": Decimal(0), "manufacturing": Decimal(0)}
+    inputs.markets[60003760, 2] = Market(
+        station_id=60003760,
+        type_id=2,
+        sell=Decimal(100),
+        history_price=Decimal(50),
+        daily_sales=Decimal(20),
+    )
+    report = build_report(
+        inputs,
+        product_ids=(2,),
+        sales_tax_rate=Decimal("0.1"),
+        broker_fee_rate=Decimal("0.05"),
+        transportation_factor=Decimal("0.033"),
+    )
+    entry = profit_opportunities(report).tables[0]
+    row = dict(zip(entry.headings, entry.rows[0], strict=True))
+    assert row["Sales tax/batch"] == "100.00"
+    assert row["Broker fee/batch"] == "50.00"
+    assert row["Inbound transport/batch"] == "11.88"
+    assert row["Outbound transport/batch"] == "16.50"
+    assert row["Profit/unit"] == "46.16"
+    assert row["Profit/batch"] == "461.62"
+    assert row["Profit in market/day ISK"] == "923.24"
+
+
+@pytest.mark.parametrize(
+    ("sell", "history", "status"),
+    [
+        (Decimal(99), Decimal(100), "Sell 5% price below history average"),
+        (Decimal(100), Decimal(100), ""),
+        (Decimal("119.999999"), Decimal(100), ""),
+        (Decimal(120), Decimal(100), ""),
+        (
+            Decimal("120.000001"),
+            Decimal(100),
+            "Sell 5% price more than 20% above history average",
+        ),
+        (Decimal(120), None, ""),
+    ],
+)
+def test_opportunity_sell_price_warning_uses_unrounded_history_comparison(
+    inputs: Inputs,
+    *,
+    sell: Decimal,
+    history: Decimal | None,
+    status: str,
+) -> None:
+    """Warn strictly above 120% of history, retaining the existing below-history warning."""
+    inputs.markets[60003760, 2] = Market(
+        station_id=60003760,
+        type_id=2,
+        sell=sell,
+        history_price=history,
+        daily_sales=Decimal(20),
+    )
+    report = build_report(inputs, product_ids=(2,), transportation_factor=Decimal(0))
+    entry = profit_opportunities(report).tables[0]
+    assert len(entry.rows) == 1
+    assert entry.rows[0][-1] == status
+    pages = industry_render.report_pages(report)
+    hub = next(
+        s
+        for s in pages["profit-opportunities"]
+        if s.anchor == "opportunities-hub-60003760"
+    )
+    assert hub.tables[0].rows[0][-1] == status
+    if status:
+        for extension in ("html", "md"):
+            text = industry_render.render_pages(pages, extension=extension)[
+                f"profit-opportunities.{extension}"
+            ]
+            assert status in text
+
+
+def test_opportunity_invention_split_ignores_intermediate_jobs(
+    mixed_inputs: Inputs,
+) -> None:
+    """Building an invented intermediate does not make the final BPO invented."""
+    mixed_inputs.items[4] = replace(mixed_inputs.items[4], family="t2-ship-rig")
+    mixed_inputs.blueprints[5] = replace(
+        mixed_inputs.blueprints[5], copying_seconds=None
+    )
+    mixed_inputs.originals = mixed_inputs.originals[:1]
+    mixed_inputs.inventions = (
+        Invention(
+            source_blueprint_id=3,
+            target_blueprint_id=5,
+            base_probability=Decimal("0.3"),
+            licensed_runs=5,
+            seconds=60,
+            materials=(),
+        ),
+    )
+    mixed_inputs.indices["invention"] = Decimal(0)
+    mixed_inputs.markets[60003760, 2] = Market(
+        station_id=60003760,
+        type_id=2,
+        history_price=Decimal(1000),
+        sell=Decimal(1000),
+        daily_sales=Decimal(100),
+    )
+    report = build_report(mixed_inputs, product_ids=(2,))
+    assert any(job.activity == "invention" for job in report.plans[1].jobs)
+    section = profit_opportunities(report)
+    assert len(section.tables[0].rows) == 3
+    assert not section.tables[1].rows
+
+
+def test_opportunity_table_labels_and_navigation_links(inputs: Inputs) -> None:
+    """Link both table labels per hub, including tables with no opportunities."""
+    inputs.markets[60003760, 2] = Market(
+        station_id=60003760,
+        type_id=2,
+        history_price=Decimal(1000),
+        sell=Decimal(1000),
+        daily_sales=Decimal(100),
+    )
+    report = build_report(inputs, product_ids=(2,))
+    pages = industry_render.report_pages(report)
+    html = industry_render.render_pages(pages, extension="html")[
+        "profit-opportunities.html"
+    ]
+    markdown = industry_render.render_pages(pages, extension="md")[
+        "profit-opportunities.md"
+    ]
+    sidebar = html.split('aria-label="Market hubs"', 1)[1].split("</nav>", 1)[0]
+    for hub in pages["profit-opportunities"][1:]:
+        for suffix, label in (
+            ("no-invention", "No invention required"),
+            ("invention", "Invention required"),
+        ):
+            anchor = f"{hub.anchor}-{suffix}"
+            assert f'<a href="#{anchor}">{label}</a>' in sidebar
+            assert html.count(f'<table id="{anchor}">') == 1
+            assert f'<caption><a href="#{anchor}">{label}</a></caption>' in html
+            assert markdown.count(f'<a id="{anchor}"></a>') == 1
+            assert f"[{label}](#{anchor})" in markdown
+    for text in (render_html(report), render_markdown(report)):
+        assert "opportunities-no-invention" in text
+        assert "opportunities-invention" in text
+
+
+def test_html_tables_preserve_raw_sort_keys_and_escape_them() -> None:
+    """Keep precise numeric, text and missing keys without changing displayed cells."""
+    entry = industry_render.table(
+        ("Product", "Profit"),
+        iter(
+            (
+                ('<Product "A">', Decimal("1000.000000000000000001")),
+                ("Beta", Decimal("-0.000000000000000001")),
+                ("Gamma", None),
+                ("Delta", 10),
+            )
+        ),
+    )
+    assert entry.sort_keys[0][1].kind == "number"
+    assert entry.sort_keys[0][1].value == "1000.000000000000000001"
+    assert entry.sort_keys[1][1].value == "-0.000000000000000001"
+    assert entry.sort_keys[2][1].kind == "missing"
+    assert entry.sort_keys[3][1].value == "10"
+    pages = {
+        "index": [
+            industry_render.Section(title="Sorting", anchor="sorting", tables=(entry,))
+        ]
+    }
+    html = industry_render.render_pages(pages, extension="html")["index.html"]
+    assert 'data-sort-value="1000.000000000000000001"' in html
+    assert 'data-sort-value="-0.000000000000000001"' in html
+    assert 'data-sort-kind="missing"' in html
+    assert 'data-sort-value="&lt;Product &#34;A&#34;&gt;"' in html
+    assert 'class="sort-button"' in html
+    assert 'aria-sort="none"' in html
+    assert "1,000.00" in html
+    markdown = industry_render.render_pages(pages, extension="md")["index.md"]
+    assert "data-sort-" not in markdown
+    assert "<script" not in markdown
+    assert "1,000.00" in markdown
+
+
+def test_numeric_columns_are_grouped_and_right_aligned() -> None:
+    """Align numeric headers and cells, retaining missing values and raw sort keys."""
+    entry = industry_render.table(
+        ("Product", "5% depth", "Profit"),
+        (
+            ("Alpha", 1234567, Decimal("12345.678")),
+            ("Beta", None, Decimal("-1234.567")),
+        ),
+    )
+    assert entry.numeric_columns == frozenset((1, 2))
+    assert entry.rows[0] == ("Alpha", "1,234,567", "12,345.68")
+    assert entry.rows[1] == ("Beta", "Unavailable", "-1,234.57")
+    assert entry.sort_keys[0][1].value == "1234567"
+    assert industry_render.number(-1234567) == "-1,234,567"
+    assert industry_render.number(True) == "True"
+    pages = {
+        "alignment": [
+            industry_render.Section(
+                title="Alignment", anchor="alignment", tables=(entry,)
+            )
+        ]
+    }
+    html = industry_render.render_pages(pages, extension="html")["alignment.html"]
+    assert '<th scope="col" aria-sort="none" class="numeric">' in html
+    assert (
+        '<td class="numeric" data-sort-kind="number" data-sort-value="1234567">' in html
+    )
+    assert '<td class="numeric" data-sort-kind="missing"' in html
+    markdown = industry_render.render_pages(pages, extension="md")["alignment.md"]
+    assert "1,234,567" in markdown
+    delimiter = next(line for line in markdown.splitlines() if line.startswith("| ---"))
+    columns = [cell.strip() for cell in delimiter.split("|")[1:-1]]
+    assert not columns[0].endswith(":")
+    assert all(cell.endswith(":") for cell in columns[1:])
+    tokens = MarkdownIt().enable("table").parse(markdown)
+    assert [token.attrGet("style") for token in tokens if token.type == "th_open"] == [
+        None,
+        "text-align:right",
+        "text-align:right",
+    ]
+    assert sum(token.type == "tr_open" for token in tokens) == 3
 
 
 def test_not_owned_uses_hypothetical_research_only_for_missing_bpos(

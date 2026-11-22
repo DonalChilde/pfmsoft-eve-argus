@@ -8,6 +8,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from pathlib import Path
+from typing import Literal
 
 from jinja2 import Environment, PackageLoader, StrictUndefined
 
@@ -26,6 +27,8 @@ def number(value: object) -> str:
         return "Unavailable"
     if isinstance(value, Decimal):
         return f"{value:,.2f}"
+    if isinstance(value, int) and not isinstance(value, bool):
+        return f"{value:,}"
     return str(value)
 
 
@@ -226,18 +229,50 @@ def render_pi_procurement_csv(report: Report) -> str:
 
 
 @dataclass(slots=True, kw_only=True, frozen=True)
+class SortKey:
+    """Unformatted cell value and its comparison category for HTML sorting."""
+
+    kind: Literal["number", "text", "missing"]
+    value: str
+
+
+def sort_key(value: object) -> SortKey:
+    """Preserve numeric precision and distinguish missing cells from text."""
+    if value is None or (isinstance(value, str) and not value):
+        return SortKey(kind="missing", value="")
+    if isinstance(value, (Decimal, int)) and not isinstance(value, bool):
+        return SortKey(
+            kind="number",
+            value=format(value, "f") if isinstance(value, Decimal) else str(value),
+        )
+    return SortKey(kind="text", value=str(value))
+
+
+@dataclass(slots=True, kw_only=True, frozen=True)
 class Table:
     """A presentation table shared by Markdown and autoescaped HTML."""
 
     headings: tuple[str, ...]
     rows: tuple[tuple[str, ...], ...]
+    sort_keys: tuple[tuple[SortKey, ...], ...]
     caption: str = ""
+    anchor: str = ""
     cell_links: dict[tuple[int, int], str] = field(
         default_factory=dict[tuple[int, int], str]
     )
     cell_anchors: dict[tuple[int, int], str] = field(
         default_factory=dict[tuple[int, int], str]
     )
+
+    @property
+    def numeric_columns(self) -> frozenset[int]:
+        """Identify numeric columns while ignoring missing cells, not mixed text."""
+        return frozenset(
+            col
+            for col in range(len(self.headings))
+            if any(row[col].kind == "number" for row in self.sort_keys)
+            and all(row[col].kind != "text" for row in self.sort_keys)
+        )
 
 
 @dataclass(slots=True, kw_only=True, frozen=True)
@@ -263,14 +298,18 @@ def table(
     rows: Iterable[Iterable[object]],
     *,
     caption: str = "",
+    anchor: str = "",
     cell_links: dict[tuple[int, int], str] | None = None,
     cell_anchors: dict[tuple[int, int], str] | None = None,
 ) -> Table:
     """Normalize cells once without applying format-specific escaping."""
+    raw_rows = tuple(tuple(row) for row in rows)
     return Table(
         headings=headings,
-        rows=tuple(tuple(number(cell) for cell in row) for row in rows),
+        rows=tuple(tuple(number(cell) for cell in row) for row in raw_rows),
+        sort_keys=tuple(tuple(sort_key(cell) for cell in row) for row in raw_rows),
         caption=caption,
+        anchor=anchor,
         cell_links=cell_links or {},
         cell_anchors=cell_anchors or {},
     )
@@ -417,14 +456,18 @@ def group_sales_summary(report: Report, *, plans: Iterable[Plan]) -> Table:
 
 
 def profit_opportunities(report: Report) -> Section:
-    """List history-average scenarios meeting the unrounded 20-percent threshold."""
+    """List sell 5% returns >=20% with daily traded volume above the produced batch."""
     candidates = [
         (outcome.return_pct, plan, outcome)
         for plan in report.plans
         for outcome in plan.outcomes
-        if outcome.basis == "history_average"
+        for market in (report.data.markets.get((outcome.station_id, plan.type_id)),)
+        if outcome.basis == "sell_5pct"
         and outcome.return_pct is not None
         and outcome.return_pct >= Decimal(20)
+        and market is not None
+        and market.daily_sales is not None
+        and market.daily_sales > plan.produced
     ]
     candidates.sort(
         key=lambda row: (
@@ -436,64 +479,113 @@ def profit_opportunities(report: Report) -> Section:
             row[2].basis,
         )
     )
+    profit_start = SALES_HEADINGS.index("Profit/unit")
+    return_column = SALES_HEADINGS.index("Return %")
     rows: list[tuple[object, ...]] = []
-    for _, plan, outcome in candidates:
+    row_groups: dict[bool, list[int]] = {False: [], True: []}
+    for row, (_, plan, outcome) in enumerate(candidates):
+        needs_invention = any(
+            node.type_id == plan.type_id and node.probability is not None
+            for node in plan.nodes
+        )
+        row_groups[needs_invention].append(row)
         market = report.data.markets.get((outcome.station_id, plan.type_id))
         sale = sales_row(outcome, plan=plan)
+        daily_market_profit = (
+            None
+            if market is None
+            or market.daily_sales is None
+            or outcome.profit_per_unit is None
+            else outcome.profit_per_unit * market.daily_sales
+        )
+        status = ""
+        if (
+            market is not None
+            and market.history_price is not None
+            and outcome.price is not None
+        ):
+            if outcome.price > market.history_price * Decimal("1.2"):
+                status = "Sell 5% price more than 20% above history average"
+            elif outcome.price < market.history_price:
+                status = "Sell 5% price below history average"
         rows.append(
             (
                 item_name(report, plan.type_id),
+                report.data.items[plan.type_id].group_name,
                 plan.strategy,
                 sale[0],
                 None if market is None else market.daily_sales,
+                *sale[profit_start:return_column],
+                daily_market_profit,
+                *sale[return_column:-2],
                 plan.unit_cost_with_transport,
-                sale[2],
+                None if market is None else market.history_price,
                 None if market is None else market.sell,
                 None if market is None else market.sell_depth,
-                *sale[3:-2],
-                "Sell 5% price below history average"
-                if market is not None
-                and market.sell is not None
-                and outcome.price is not None
-                and market.sell < outcome.price
-                else "",
+                *sale[3:profit_start],
+                status,
             )
         )
     return Section(
         title="Profit Opportunities",
         anchor="profit-opportunities",
         paragraphs=(
-            "Scenarios with at least 20% return against history_average prices "
+            "Scenarios with at least 20% return against sell_5pct prices "
             "after sale fees and both transport legs, highest return first. "
+            "Average traded units/day must strictly exceed the batch quantity "
+            "produced; missing sales volume does not qualify. "
+            "Tables separate final products requiring invention from those that "
+            "do not; invention for intermediate inputs does not change the grouping. "
             "Average traded units/day is regional, not hub-local. "
+            "Profit in market/day ISK is unrounded profit/unit times average "
+            "traded units/day, assuming the entire day's demand is supplied "
+            "without production-capacity or price-impact constraints. "
             "Sell 5% price and depth describe current stored sell orders; profit "
-            "and return still use history_average. History proxies remain "
-            "indicative, not guaranteed fills.",
-            *(("No scenarios offer at least 20% return.",) if not rows else ()),
+            "and return use sell_5pct, including sale fees based on that price. "
+            "Outbound transportation remains valued at Jita history_average. "
+            "Status warns when sell 5% is below history average or strictly more "
+            "than 20% above it, using unrounded prices. Stored prices and regional "
+            "demand remain indicative, not guaranteed fills.",
+            *(
+                ("No scenarios meet the return and sales-volume requirements.",)
+                if not rows
+                else ()
+            ),
         ),
-        tables=(
+        tables=tuple(
             table(
                 (
                     "Product",
+                    "Product group",
                     "Strategy",
                     "Hub",
                     "Avg traded Units/day",
+                    *SALES_HEADINGS[profit_start:return_column],
+                    "Profit in market/day ISK",
+                    *SALES_HEADINGS[return_column:-2],
                     "Unit cost incl. transport ISK",
                     "History avg Price/unit",
                     "Sell 5% Price/unit",
                     "5% depth",
-                    *SALES_HEADINGS[3:-2],
+                    *SALES_HEADINGS[3:profit_start],
                     "Status",
                 ),
-                rows,
+                (rows[row] for row in indexes),
+                caption="Invention required"
+                if needs_invention
+                else "No invention required",
+                anchor="opportunities-invention"
+                if needs_invention
+                else "opportunities-no-invention",
                 cell_links={
-                    (row, column): f"item-{plan.type_id}"
+                    (new, column): f"item-{candidates[old][1].type_id}"
                     if column == 0
-                    else plan.anchor
-                    for row, (_, plan, _) in enumerate(candidates)
-                    for column in (0, 1)
+                    else candidates[old][1].anchor
+                    for new, old in enumerate(indexes)
+                    for column in (0, 2)
                 },
-            ),
+            )
+            for needs_invention, indexes in row_groups.items()
         ),
     )
 
@@ -1357,36 +1449,52 @@ def report_pages(report: Report) -> dict[str, list[Section]]:
     for section in sections(report):
         if section.anchor == "profit-opportunities":
             pages["profit-opportunities"].append(replace(section, tables=()))
-            entry = section.tables[0]
             for hub in MARKET_HUBS:
-                rows = [
-                    row
-                    for row, values in enumerate(entry.rows)
-                    if values[2] == hub.system_name
-                ]
+                hub_tables: list[Table] = []
+                for entry in section.tables:
+                    hub_column = entry.headings.index("Hub")
+                    columns = tuple(
+                        col for col in range(len(entry.headings)) if col != hub_column
+                    )
+                    rows = [
+                        row
+                        for row, values in enumerate(entry.rows)
+                        if values[hub_column] == hub.system_name
+                    ]
+                    hub_tables.append(
+                        replace(
+                            entry,
+                            anchor=f"opportunities-hub-{hub.station_id}-"
+                            f"{entry.anchor.removeprefix('opportunities-')}",
+                            headings=tuple(entry.headings[col] for col in columns),
+                            rows=tuple(
+                                tuple(entry.rows[row][col] for col in columns)
+                                for row in rows
+                            ),
+                            sort_keys=tuple(
+                                tuple(entry.sort_keys[row][col] for col in columns)
+                                for row in rows
+                            ),
+                            cell_links={
+                                (new, col): entry.cell_links[old, original]
+                                for new, old in enumerate(rows)
+                                for col, original in enumerate(columns)
+                                if (old, original) in entry.cell_links
+                            },
+                        )
+                    )
                 pages["profit-opportunities"].append(
                     Section(
                         title=hub.system_name,
                         anchor=f"opportunities-hub-{hub.station_id}",
                         level=3,
                         paragraphs=()
-                        if rows
-                        else ("No scenarios offer at least 20% return for this hub.",),
-                        tables=(
-                            replace(
-                                entry,
-                                headings=entry.headings[:2] + entry.headings[3:],
-                                rows=tuple(
-                                    entry.rows[row][:2] + entry.rows[row][3:]
-                                    for row in rows
-                                ),
-                                cell_links={
-                                    (new, col): entry.cell_links[old, col]
-                                    for new, old in enumerate(rows)
-                                    for col in (0, 1)
-                                },
-                            ),
+                        if any(entry.rows for entry in hub_tables)
+                        else (
+                            "No scenarios meet the return and sales-volume requirements "
+                            "for this hub.",
                         ),
+                        tables=tuple(hub_tables),
                     )
                 )
             continue
@@ -1422,6 +1530,7 @@ def report_pages(report: Report) -> dict[str, list[Section]]:
                             replace(
                                 entry,
                                 rows=tuple(entry.rows[row] for row in rows),
+                                sort_keys=tuple(entry.sort_keys[row] for row in rows),
                                 cell_links={
                                     (new, col): entry.cell_links[old, col]
                                     for new, old in enumerate(rows)
@@ -1475,6 +1584,8 @@ def render_pages(pages: dict[str, list[Section]], *, extension: str) -> dict[str
         for section in content:
             anchors = [section.anchor]
             for entry in section.tables:
+                if entry.anchor:
+                    anchors.append(entry.anchor)
                 anchors.extend(entry.cell_anchors.values())
             for anchor in anchors:
                 if anchor in owners:
@@ -1519,7 +1630,15 @@ def render_pages(pages: dict[str, list[Section]], *, extension: str) -> dict[str
             product_sidebar=stem.startswith("group-") and extension == "html",
             hub_sidebar=stem == "profit-opportunities" and extension == "html",
             hub_navigation=tuple(
-                (section.title, f"#{section.anchor}")
+                (
+                    section.title,
+                    section.anchor,
+                    tuple(
+                        (entry.caption, entry.anchor)
+                        for entry in section.tables
+                        if entry.anchor
+                    ),
+                )
                 for section in content
                 if section.anchor.startswith("opportunities-hub-")
             ),

@@ -873,7 +873,25 @@ cells.
 Each run creates an `industry-<corporation>-<system>-<generated timestamp>`
 directory under `--to`, with `industry-report.csv` and linked `html/` pages.
 Open the HTML index; the Profit Opportunities pages show
-history-price scenarios with at least 20% unrounded return. CSV retains full
+sell 5% price scenarios with at least 20% unrounded return **and regional average
+daily traded units strictly greater than the produced batch quantity**. Missing
+sales volume does not qualify. Opportunity tables include the product group
+immediately after the product name, and Profit/unit, Profit/batch, Profit in
+market/day ISK, and Return % immediately after average traded units/day.
+**Profit in market/day ISK** is unrounded profit/unit multiplied by average
+regional traded units/day: the potential daily profit from supplying the entire
+day's demand at the stored sell 5% price, after sale fees and both
+transport legs. It does not account for production capacity or price impact and
+is not a guaranteed hub-local sales forecast.
+Opportunity profits, returns, ranking, and sale fees use sell 5% prices; missing
+sell prices do not fall back to history. Outbound transportation still uses Jita
+historical-average valuation. Status warns when sell 5% is below the historical
+average or **strictly more than 20% above it**, comparing unrounded prices.
+Each hub has separate **No invention required**
+and **Invention required** tables, determined by the final product's blueprint
+route; invention for intermediate inputs does not change its grouping. Table labels
+are direct links, with per-table links under each hub in the HTML sidebar and
+Markdown navigation. CSV retains full
 calculation precision; detail displays two decimals. Each detailed product-group
 page starts with a Sales Data Summary containing only Jita `sell_5pct` outcomes
 for its products and strategies, linked to their detail sections. The full
@@ -884,6 +902,19 @@ sales summaries, and index tables. Index table headings link to the correspondin
 product-group detail page. `--overwrite` permits replacing colliding files, but
 does not remove obsolete files. All files render before writing; filesystem
 failures may leave partial output.
+
+Numeric columns in industry HTML and Markdown tables are right-aligned, including
+their headers. Displayed integers and decimals use comma grouping (including 5%
+depth); integer counts retain whole-number formatting, and decimals retain two
+decimal places. Raw sort keys and CSV values are unchanged.
+
+All industry HTML tables support sorting by clicking a column header: first click
+ascending, next click descending. Each table sorts independently, using unrounded
+numeric values and case-insensitive text comparisons; unavailable or empty cells
+remain last in both directions. An arrow indicates the active sort direction.
+Initial report ordering is unchanged until a header is clicked. Sorting is
+embedded in each HTML file, works offline with `file://`, and requires no external
+scripts or server. Markdown and CSV ordering are unaffected.
 
 Markdown is opt-in: add `--markdown` to also generate linked `markdown/` pages.
 Markdown tables still use the shared formatter, which can add substantial time

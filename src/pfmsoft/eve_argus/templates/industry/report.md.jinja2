@@ -4,6 +4,13 @@
 - [{{ title | md }}]({{ href }})
 {% endfor %}
 
+{% for title, anchor, table_links in hub_navigation | default(()) %}
+- [{{ title | md }}]({{ anchor | href }})
+{% for label, table_anchor in table_links %}
+  - [{{ label | md }}]({{ table_anchor | href }})
+{% endfor %}
+{% endfor %}
+
 {% for section in sections %}
 <a id="{{ section.anchor }}"></a>
 
@@ -28,12 +35,17 @@
 
 {% endif %}
 {% for table in section.tables %}
+{% set numeric_columns = table.numeric_columns %}
+{% if table.anchor %}
+<a id="{{ table.anchor }}"></a>
+
+{% endif %}
 {% if table.caption %}
-**{{ table.caption | md }}**
+**{% if table.anchor %}[{{ table.caption | md }}]({{ table.anchor | href }}){% else %}{{ table.caption | md }}{% endif %}**
 
 {% endif %}
 | {{ table.headings | map('md') | join(' | ') }} |
-| {{ (['---'] * (table.headings | length)) | join(' | ') }} |
+| {% for heading in table.headings %}{{ '---:' if loop.index0 in numeric_columns else '---' }}{% if not loop.last %} | {% endif %}{% endfor %} |
 {% for row in table.rows %}
 {% set row_index = loop.index0 %}
 | {% for cell in row %}{% set key = (row_index, loop.index0) %}{% if key in table.cell_anchors %}<a id="{{ table.cell_anchors[key] }}"></a>{% endif %}{% if key in table.cell_links %}[{{ cell | md }}]({{ table.cell_links[key] | href }}){% else %}{{ cell | md }}{% endif %} | {% endfor %}
