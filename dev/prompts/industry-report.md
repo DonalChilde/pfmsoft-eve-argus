@@ -409,12 +409,16 @@ Include these strategies:
   Missing required blueprints or unresolved routes leave the strategy explicitly
   incomplete; do not silently turn it into `buy-all-inputs`.
 
-An optional **`cost-optimized-inputs`** strategy could select build or buy for
-each eligible intermediate using comparable fully allocated costs. Adopt it only
-after defining surplus, shared-demand, blueprint availability, and invention
-allocation: choosing the cheapest isolated component is not necessarily the
-cheapest whole batch. Other strategies need a distinct decision they help answer,
-not merely another label for the same plan.
+- **`buy-build-inputs`:** Manufacture the final product and choose purchased or
+  manufactured inputs using `--build-cutoff` (default 8 percent). Compare whole
+  batch costs against buying the aggregated required quantity at Jita sell 5%;
+  both alternatives include inbound transport. Include copying, invention, and
+  installation costs, without surplus credit or component outbound transport.
+  Evaluate nested combinations, keeping shared manufacturing demand together,
+  and choose the cheapest combination meeting the cutoff for every built input.
+  Use a known alternative when the other is unavailable, explaining the choice;
+  if both are unavailable, retain an incomplete estimate. Search independent
+  branches separately; connected groups can still require exponential search.
 
 Show the external shopping list and production tree for each strategy. In the
 buy strategy the tree stops at purchased inputs; in the make strategy it expands

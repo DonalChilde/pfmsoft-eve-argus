@@ -52,6 +52,15 @@ def industry(
             help="Value-based transport factor per leg: 0.033 = 3.3%; 0 disables it.",
         ),
     ] = 0.033,
+    build_cutoff: Annotated[
+        float,
+        typer.Option(
+            "--build-cutoff",
+            min=0,
+            max=100,
+            help="Minimum percent saving to build an input in the buy/build strategy.",
+        ),
+    ] = 8.0,
     owned: Annotated[
         bool, typer.Option("--owned", help="Select owned BPO products.")
     ] = False,
@@ -110,6 +119,12 @@ def industry(
             "Transportation factor must be finite and nonnegative.",
             param_hint="--transportation",
         )
+    cutoff = Decimal(str(build_cutoff))
+    if not cutoff.is_finite() or not 0 <= cutoff <= 100:
+        raise typer.BadParameter(
+            "Build cutoff must be finite and between 0 and 100 percent.",
+            param_hint="--build-cutoff",
+        )
     settings = get_eve_argus_settings_from_context(ctx)
     resolved_id = settings.corporation_id if corporation_id is None else corporation_id
     if resolved_id is None or resolved_id <= 0:
@@ -151,6 +166,7 @@ def industry(
                 sales_tax_rate=rates[0] / 100,
                 broker_fee_rate=rates[1] / 100,
                 transportation_factor=transport_factor,
+                build_cutoff=cutoff / 100,
                 generated_at=generated_at,
             )
         for warning in data.warnings:

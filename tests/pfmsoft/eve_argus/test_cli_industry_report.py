@@ -74,6 +74,285 @@ def inputs() -> Inputs:
     )
 
 
+@pytest.fixture
+def mixed_inputs(inputs: Inputs) -> Inputs:
+    """Provide zero-fee recipes with an exact 8-percent buy/build boundary."""
+    inputs.items[4] = Item(type_id=4, name="Component")
+    inputs.items[5] = Item(type_id=5, name="Component blueprint")
+    inputs.blueprints[3] = replace(
+        inputs.blueprints[3], materials=(Material(type_id=4, quantity=1),)
+    )
+    inputs.blueprints[5] = replace(
+        inputs.blueprints[3],
+        blueprint_id=5,
+        product_id=4,
+        materials=(Material(type_id=1, quantity=1),),
+    )
+    inputs.originals = (
+        Original(blueprint_id=3, item_id=3, me=0, te=0),
+        Original(blueprint_id=5, item_id=5, me=0, te=0),
+    )
+    inputs.adjusted_prices = {1: Decimal(0), 4: Decimal(0)}
+    inputs.input_prices = {1: Decimal("23"), 4: Decimal("25")}
+    return inputs
+
+
+@pytest.mark.parametrize(
+    ("buy_price", "cutoff", "built"),
+    [
+        (Decimal("25"), Decimal("0.08"), True),
+        (Decimal("24.999999"), Decimal("0.08"), False),
+        (Decimal("24"), Decimal("0.04"), True),
+        (Decimal("24"), Decimal("0.08"), False),
+        (Decimal("23"), Decimal(0), False),
+    ],
+)
+def test_mixed_cutoff_uses_exact_landed_batch_cost(
+    mixed_inputs: Inputs, *, buy_price: Decimal, cutoff: Decimal, built: bool
+) -> None:
+    """Apply the inclusive cutoff and prefer buying equal-cost alternatives."""
+    mixed_inputs.input_prices[4] = buy_price
+    report = build_report(mixed_inputs, product_ids=(2,), build_cutoff=cutoff)
+    assert [plan.strategy for plan in report.plans] == [
+        "buy-all-inputs",
+        "make-all-inputs",
+        "buy-build-inputs",
+    ]
+    plan = report.plans[2]
+    assert {node.type_id for node in plan.nodes} == ({2, 4} if built else {2})
+    decision = plan.input_decisions[0]
+    assert decision.choice == ("build" if built else "buy")
+    assert decision.quantity == 10
+    assert decision.buy_cost == buy_price * 10 * Decimal("1.033")
+    assert decision.chosen_cost == (Decimal("237.59") if built else decision.buy_cost)
+    if built:
+        assert decision.savings_pct is not None
+        assert decision.savings_pct >= cutoff * 100
+    assert plan.nodes[0].cost == plan.total
+
+
+def test_mixed_search_evaluates_nested_build_combinations(mixed_inputs: Inputs) -> None:
+    """Build an input that is economical only when its own ingredient is built."""
+    mixed_inputs.items[6] = Item(type_id=6, name="Nested component")
+    mixed_inputs.items[7] = Item(type_id=7, name="Nested blueprint")
+    mixed_inputs.blueprints[5] = replace(
+        mixed_inputs.blueprints[5], materials=(Material(type_id=6, quantity=1),)
+    )
+    mixed_inputs.blueprints[7] = replace(
+        mixed_inputs.blueprints[5],
+        blueprint_id=7,
+        product_id=6,
+        materials=(Material(type_id=1, quantity=1),),
+    )
+    mixed_inputs.originals += (Original(blueprint_id=7, item_id=7, me=0, te=0),)
+    mixed_inputs.adjusted_prices[6] = Decimal(0)
+    mixed_inputs.input_prices.update(
+        {1: Decimal("1"), 4: Decimal("100"), 6: Decimal("120")}
+    )
+    report = build_report(
+        mixed_inputs, product_ids=(2,), transportation_factor=Decimal(0)
+    )
+    mixed = report.plans[2]
+    assert mixed.total == Decimal("10")
+    assert {node.type_id for node in mixed.nodes} == {2, 4, 6}
+    assert {purchase.type_id for purchase in mixed.shopping} == {1}
+    assert all(decision.choice == "build" for decision in mixed.input_decisions)
+    for text in (render_html(report), render_markdown(report)):
+        assert "Input sourcing decisions" in text
+        assert "Nested component" in text
+        assert "buy-build-inputs" in text
+    rows = list(csv.DictReader(io.StringIO(render_csv(report))))
+    assert rows[2]["production_strategy"] == "buy-build-inputs"
+    assert rows[2]["build_cutoff_pct"] == "8.00"
+
+
+def test_mixed_shared_demand_uses_whole_batches(mixed_inputs: Inputs) -> None:
+    """Do not build a shared component whose combined batch cost fails the cutoff."""
+    mixed_inputs.items.update(
+        {
+            6: Item(type_id=6, name="Second component"),
+            7: Item(type_id=7, name="Second blueprint"),
+            8: Item(type_id=8, name="Shared component"),
+            9: Item(type_id=9, name="Shared blueprint"),
+        }
+    )
+    mixed_inputs.blueprints[3] = replace(
+        mixed_inputs.blueprints[3],
+        materials=(Material(type_id=4, quantity=1), Material(type_id=6, quantity=1)),
+    )
+    mixed_inputs.blueprints[5] = replace(
+        mixed_inputs.blueprints[5], materials=(Material(type_id=8, quantity=1),)
+    )
+    mixed_inputs.blueprints[7] = replace(
+        mixed_inputs.blueprints[5], blueprint_id=7, product_id=6, output=10
+    )
+    mixed_inputs.blueprints[9] = replace(
+        mixed_inputs.blueprints[5],
+        blueprint_id=9,
+        product_id=8,
+        output=10,
+        materials=(Material(type_id=1, quantity=1),),
+    )
+    mixed_inputs.originals += tuple(
+        Original(blueprint_id=bp, item_id=bp, me=0, te=0) for bp in (7, 9)
+    )
+    mixed_inputs.adjusted_prices.update({6: Decimal(0), 8: Decimal(0)})
+    mixed_inputs.input_prices = {
+        1: Decimal("72"),
+        4: Decimal("30"),
+        6: Decimal("20"),
+        8: Decimal("10"),
+    }
+    report = build_report(
+        mixed_inputs, product_ids=(2,), transportation_factor=Decimal(0)
+    )
+    mixed = report.plans[2]
+    assert {node.type_id for node in mixed.nodes} == {2, 4, 6}
+    assert mixed.total == Decimal("110")
+    assert [(p.type_id, p.quantity) for p in mixed.shopping] == [(8, 11)]
+    assert all(
+        decision.savings_pct is not None and decision.savings_pct >= 8
+        for decision in mixed.input_decisions
+        if decision.choice == "build"
+    )
+
+
+@pytest.mark.parametrize("missing", ["buy", "build", "both"])
+def test_mixed_uses_available_alternatives_and_explains(
+    mixed_inputs: Inputs, *, missing: str
+) -> None:
+    """Missing comparisons use a known alternative rather than inventing a price."""
+    if missing in ("buy", "both"):
+        del mixed_inputs.input_prices[4]
+    if missing in ("build", "both"):
+        mixed_inputs.originals = mixed_inputs.originals[:1]
+    plan = build_report(mixed_inputs, product_ids=(2,)).plans[2]
+    assert plan.input_decisions[0].choice == ("build" if missing == "buy" else "buy")
+    assert (plan.total is None) == (missing == "both")
+    assert plan.input_decisions[0].reason
+    assert plan.warnings
+
+
+def test_mixed_search_separates_independent_branches(
+    mixed_inputs: Inputs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Independent inputs must not trigger an exponential cross-product search."""
+    materials: list[Material] = []
+    for type_id in range(20, 35):
+        bp_id = type_id + 100
+        mixed_inputs.items[type_id] = Item(type_id=type_id, name=f"Input {type_id}")
+        mixed_inputs.items[bp_id] = Item(type_id=bp_id, name=f"Blueprint {bp_id}")
+        mixed_inputs.blueprints[bp_id] = replace(
+            mixed_inputs.blueprints[5], blueprint_id=bp_id, product_id=type_id
+        )
+        mixed_inputs.originals += (
+            Original(blueprint_id=bp_id, item_id=bp_id, me=0, te=0),
+        )
+        mixed_inputs.input_prices[type_id] = Decimal("25")
+        mixed_inputs.adjusted_prices[type_id] = Decimal(0)
+        materials.append(Material(type_id=type_id, quantity=1))
+    mixed_inputs.blueprints[3] = replace(
+        mixed_inputs.blueprints[3], materials=tuple(materials)
+    )
+    planner = Planner(mixed_inputs)
+    quotes = Mock(wraps=planner.plan)
+    monkeypatch.setattr(planner, "plan", quotes)
+    plan = planner.buy_build_plan(
+        2, build_cutoff=Decimal("0.08"), transportation_factor=Decimal("0.033")
+    )
+    assert len(plan.nodes) == 16
+    assert quotes.call_count < 100
+
+
+def test_mixed_transport_comparison_does_not_transport_job_fees(
+    mixed_inputs: Inputs,
+) -> None:
+    """Including both inbound legs can qualify a build with fixed installation fees."""
+    mixed_inputs.input_prices.update({1: Decimal("20"), 4: Decimal("26.2")})
+    mixed_inputs.adjusted_prices[1] = Decimal("50")
+    without = build_report(
+        mixed_inputs, product_ids=(2,), transportation_factor=Decimal(0)
+    ).plans[2]
+    with_transport = build_report(mixed_inputs, product_ids=(2,)).plans[2]
+    assert without.input_decisions[0].choice == "buy"
+    decision = with_transport.input_decisions[0]
+    assert decision.choice == "build"
+    assert decision.chosen_cost == Decimal("248.475")
+    assert decision.buy_cost == Decimal("270.646")
+    assert with_transport.total == Decimal("241.875")
+    assert with_transport.input_transport_cost == Decimal("6.6")
+
+
+def test_mixed_build_includes_copy_consumables_and_fees(mixed_inputs: Inputs) -> None:
+    """Copy inputs travel inbound along with manufacturing inputs."""
+    mixed_inputs.input_prices[1] = Decimal("10")
+    mixed_inputs.adjusted_prices[1] = Decimal("10")
+    mixed_inputs.blueprints[5] = replace(
+        mixed_inputs.blueprints[5],
+        copying_materials=(Material(type_id=1, quantity=1),),
+    )
+    plan = build_report(mixed_inputs, product_ids=(2,)).plans[2]
+    assert plan.input_decisions[0].choice == "build"
+    assert plan.total == Decimal("208.375")
+    assert plan.input_transport_cost == Decimal("6.6")
+    assert plan.input_decisions[0].chosen_cost == Decimal("214.975")
+    assert plan.nodes[0].external_input_value == Decimal("200")
+
+
+def test_mixed_invention_consumables_can_disqualify_build(mixed_inputs: Inputs) -> None:
+    """Expected invention attempts must not be omitted from the cutoff comparison."""
+    mixed_inputs.items[4] = replace(mixed_inputs.items[4], family="t2-ship-rig")
+    mixed_inputs.blueprints[5] = replace(
+        mixed_inputs.blueprints[5], copying_seconds=None
+    )
+    mixed_inputs.inventions = (
+        Invention(
+            source_blueprint_id=3,
+            target_blueprint_id=5,
+            base_probability=Decimal("0.3"),
+            licensed_runs=5,
+            seconds=60,
+            materials=(Material(type_id=1, quantity=1),),
+        ),
+    )
+    mixed_inputs.indices["invention"] = Decimal(0)
+    report = build_report(mixed_inputs, product_ids=(2,))
+    assert report.plans[1].total == Decimal("368")
+    assert report.plans[2].input_decisions[0].choice == "buy"
+
+
+def test_mixed_optional_cycle_retains_valid_buy(mixed_inputs: Inputs) -> None:
+    """An invalid nested build must not invalidate manufacturing with bought inputs."""
+    mixed_inputs.blueprints[5] = replace(
+        mixed_inputs.blueprints[5], materials=(Material(type_id=2, quantity=1),)
+    )
+    mixed_inputs.adjusted_prices[2] = Decimal(0)
+    plan = build_report(mixed_inputs, product_ids=(2,)).plans[2]
+    assert plan.total == Decimal("250")
+    assert plan.input_decisions[0].choice == "buy"
+    assert "cycle" in plan.input_decisions[0].reason
+    assert any("cycle" in warning for warning in plan.warnings)
+
+
+def test_mixed_known_branch_is_optimized_despite_unrelated_missing_price(
+    mixed_inputs: Inputs,
+) -> None:
+    """Keep valid sourcing decisions without claiming an incomplete total is known."""
+    mixed_inputs.items[8] = Item(type_id=8, name="Unpriced terminal input")
+    mixed_inputs.adjusted_prices[8] = Decimal(0)
+    mixed_inputs.blueprints[3] = replace(
+        mixed_inputs.blueprints[3],
+        materials=(Material(type_id=4, quantity=1), Material(type_id=8, quantity=1)),
+    )
+    plan = build_report(mixed_inputs, product_ids=(2,)).plans[2]
+    assert plan.input_decisions[0].choice == "build"
+    assert plan.input_decisions[0].chosen_cost == Decimal("237.59")
+    assert plan.total is None
+    assert plan.status == "incomplete"
+    assert all(outcome.total_profit is None for outcome in plan.outcomes)
+    assert any("Unpriced terminal input" in warning for warning in plan.warnings)
+
+
 def test_cli_requires_system_and_valid_rates(tmp_path: Path) -> None:
     """Require a system and reject invalid percentages and conflicting selections."""
     runner = CliRunner()
@@ -87,6 +366,9 @@ def test_cli_requires_system_and_valid_rates(tmp_path: Path) -> None:
         ["--system-id", "123", "--transportation", "-0.01"],
         ["--system-id", "123", "--transportation", "nan"],
         ["--system-id", "123", "--transportation", "inf"],
+        ["--system-id", "123", "--build-cutoff", "-1"],
+        ["--system-id", "123", "--build-cutoff", "101"],
+        ["--system-id", "123", "--build-cutoff", "nan"],
         ["--system-id", "123", "--owned", "--sample"],
     ):
         assert runner.invoke(app, [*common, *flags]).exit_code == 2
@@ -98,15 +380,15 @@ def test_cli_requires_system_and_valid_rates(tmp_path: Path) -> None:
 def test_cli_generates_linked_outputs_and_keeps_warnings(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    inputs: Inputs,
+    mixed_inputs: Inputs,
     caplog: pytest.LogCaptureFixture,
     *,
     markdown: bool,
     transportation: str | None,
 ) -> None:
     """Use selected settings and options to render one timestamped artifact set."""
-    inputs.warnings.append("Synthetic warning")
-    read = Mock(return_value=(inputs, (2,)))
+    mixed_inputs.warnings.append("Synthetic warning")
+    read = Mock(return_value=(mixed_inputs, (2,)))
     monkeypatch.setattr(command, "read_inputs", read)
     monkeypatch.setattr(command, "get_static_database_path", lambda _: tmp_path / "sde")
     formatter = Mock(wraps=industry_render.format_markdown)
@@ -133,6 +415,7 @@ def test_cli_generates_linked_outputs_and_keeps_warnings(
             "2",
             "--quiet",
             *(["--markdown"] if markdown else []),
+            *(["--build-cutoff", "4"] if markdown else []),
             *(
                 ["--transportation", transportation]
                 if transportation is not None
@@ -149,8 +432,11 @@ def test_cli_generates_linked_outputs_and_keeps_warnings(
     directory = next(tmp_path.glob("industry-*"))
     with (directory / "industry-report.csv").open(newline="", encoding="utf-8") as file:
         rows = list(csv.DictReader(file))
+    assert len(rows) == 3
+    assert rows[2]["production_strategy"] == "buy-build-inputs"
     assert rows[0]["sales_tax_rate"] == "0.05"
     assert rows[0]["broker_fee_rate"] == "0.02"
+    assert Decimal(rows[0]["build_cutoff_pct"]) == (4 if markdown else 8)
     assert Decimal(rows[0]["transportation_factor"]) == Decimal(
         transportation or "0.033"
     )
@@ -159,6 +445,9 @@ def test_cli_generates_linked_outputs_and_keeps_warnings(
     html = (directory / "html" / "index.html").read_text(encoding="utf-8")
     assert "group-9.html" in html
     assert (directory / "html" / "group-9.html").is_file()
+    detail = (directory / "html" / "group-9.html").read_text(encoding="utf-8")
+    assert "Input sourcing decisions" in detail
+    assert "production-2-buy-build-inputs" in detail
     assert (directory / "markdown" / "index.md").is_file() == markdown
     assert (directory / "markdown").exists() == markdown
     assert bool(formatter.call_count) == markdown
@@ -616,7 +905,7 @@ def test_make_or_buy_component_and_copy_splitting(inputs: Inputs) -> None:
     inputs.markets[60003760, 2] = Market(
         station_id=60003760, type_id=2, history_price=Decimal("100")
     )
-    buy, make = build_report(inputs, product_ids=(2,)).plans
+    buy, make, mixed = build_report(inputs, product_ids=(2,)).plans
     component = next(node for node in make.nodes if node.type_id == 4)
     assert component.required == 18
     assert component.produced == 20
@@ -634,6 +923,9 @@ def test_make_or_buy_component_and_copy_splitting(inputs: Inputs) -> None:
     assert buy.input_transport_cost == Decimal("66")
     assert make.input_transport_cost == Decimal("16.5")
     assert buy.output_transport_cost == make.output_transport_cost == Decimal("33")
+    assert mixed.total == make.total
+    assert component.cost is not None
+    assert mixed.input_decisions[0].chosen_cost == component.cost + Decimal("9.9")
     inputs.originals = inputs.originals[:1]
     unavailable = build_report(inputs, product_ids=(2,)).plans[1]
     assert unavailable.total is None

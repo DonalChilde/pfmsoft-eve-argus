@@ -10,6 +10,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from fractions import Fraction
+from itertools import combinations
 from typing import Literal
 
 from pfmsoft.eve_argus.calculations import industry_formulas as formulas
@@ -20,7 +21,8 @@ ZERO = D(0)
 DEFAULT_SALES_TAX_RATE = D("0.036")
 DEFAULT_BROKER_FEE_RATE = D("0.01")
 DEFAULT_TRANSPORTATION_FACTOR = D("0.033")
-Strategy = Literal["buy-all-inputs", "make-all-inputs"]
+DEFAULT_BUILD_CUTOFF = D("0.08")
+Strategy = Literal["buy-all-inputs", "make-all-inputs", "buy-build-inputs"]
 
 
 @dataclass(slots=True, kw_only=True, frozen=True)
@@ -213,6 +215,18 @@ class Node:
     attempts_per_bpc: int = 0
     bpcs: int = 0
     preparation_cost: Decimal | None = None
+    external_input_value: Decimal | None = None
+
+    def cost_with_inbound_transport(self, *, factor: Decimal) -> Decimal | None:
+        """Include transport of external inputs, not internal transfers or fees."""
+        transport = (
+            ZERO
+            if factor == 0
+            else None
+            if self.external_input_value is None
+            else self.external_input_value * factor
+        )
+        return known_sum((self.cost, transport))
 
 
 @dataclass(slots=True, kw_only=True, frozen=True)
@@ -249,6 +263,19 @@ class Outcome:
     status: str
 
 
+@dataclass(slots=True, kw_only=True, frozen=True)
+class InputDecision:
+    """One aggregated manufacturing input's selected source and landed costs."""
+
+    type_id: int
+    quantity: int
+    choice: Literal["buy", "build"]
+    buy_cost: Decimal | None
+    chosen_cost: Decimal | None
+    savings_pct: Decimal | None
+    reason: str
+
+
 @dataclass(slots=True, kw_only=True)
 class Plan:
     """One product/strategy reference batch, retained even if incomplete."""
@@ -266,6 +293,7 @@ class Plan:
     unit_cost: Decimal | None = None
     input_transport_cost: Decimal | None = None
     output_transport_cost: Decimal | None = None
+    input_decisions: list[InputDecision] = field(default_factory=list[InputDecision])
 
     @property
     def transportation_cost(self) -> Decimal | None:
@@ -304,6 +332,7 @@ class Report:
     sales_tax_rate: Decimal = DEFAULT_SALES_TAX_RATE
     broker_fee_rate: Decimal = DEFAULT_BROKER_FEE_RATE
     transportation_factor: Decimal = DEFAULT_TRANSPORTATION_FACTOR
+    build_cutoff: Decimal = DEFAULT_BUILD_CUTOFF
 
 
 class Unavailable(ValueError):
@@ -691,13 +720,19 @@ class Planner:
         )
 
     def has_subassemblies(self, type_id: int) -> bool:
-        """Suppress make only when a resolved recipe has no expandable inputs."""
+        """Suppress alternative strategies when a recipe has no expandable inputs."""
         routes = self.routes.get(type_id, [])
         if len(routes) != 1:
             return True
         return any(self.is_subassembly(material) for material in routes[0].materials)
 
-    def graph(self, root: int, strategy: Strategy) -> list[int]:
+    def graph(
+        self,
+        root: int,
+        strategy: Strategy,
+        *,
+        build_types: frozenset[int] = frozenset(),
+    ) -> list[int]:
         """Return parent-before-child topological order, combining shared nodes."""
         visited: set[int] = set()
         active: set[int] = set()
@@ -713,9 +748,11 @@ class Planner:
             active.add(type_id)
             bp = self.route(type_id)
             self.blueprint_access(bp)
-            if strategy == "make-all-inputs":
+            if strategy in ("make-all-inputs", "buy-build-inputs"):
                 for material in bp.materials:
-                    if self.is_subassembly(material):
+                    if self.is_subassembly(material) and (
+                        strategy == "make-all-inputs" or material.type_id in build_types
+                    ):
                         visit(material.type_id)
             active.remove(type_id)
             visited.add(type_id)
@@ -724,7 +761,13 @@ class Planner:
         visit(root)
         return list(reversed(ordered))
 
-    def plan(self, type_id: int, *, strategy: Strategy) -> Plan:
+    def plan(
+        self,
+        type_id: int,
+        *,
+        strategy: Strategy,
+        build_types: frozenset[int] = frozenset(),
+    ) -> Plan:
         """Plan a reference batch; preserve known-data failures as incomplete."""
         item = self.data.items[type_id]
         plan = Plan(type_id=type_id, strategy=strategy, reference_runs=10)
@@ -736,7 +779,7 @@ class Planner:
                         f"Missing invention route for {self.identity(type_id)}."
                     )
                 plan.reference_runs = invention.licensed_runs
-            order = self.graph(type_id, strategy)
+            order = self.graph(type_id, strategy, build_types=build_types)
             required: dict[int, int] = defaultdict(int)
             required[type_id] = plan.reference_runs * self.route(type_id).output
             purchases: dict[tuple[int, str], int] = defaultdict(int)
@@ -775,29 +818,40 @@ class Planner:
                 components: list[Decimal | None] = [
                     job.total_fee for job in node_jobs[node.type_id]
                 ]
+                external_values: list[Decimal | None] = []
                 for material in node.materials:
                     child = nodes.get(material.type_id)
                     if child is None:
-                        components.append(
-                            self.purchase(
-                                material.type_id, material.quantity, reason="input"
-                            ).cost
-                        )
+                        value = self.purchase(
+                            material.type_id, material.quantity, reason="input"
+                        ).cost
+                        components.append(value)
+                        external_values.append(value)
                     else:
                         components.append(
                             None
                             if child.cost is None
                             else child.cost * material.quantity / child.required
                         )
+                        external_values.append(
+                            None
+                            if child.external_input_value is None
+                            else child.external_input_value
+                            * material.quantity
+                            / child.required
+                        )
                 for job in node_jobs[node.type_id]:
                     if job.activity in ("copying", "invention"):
-                        components.extend(
+                        values = [
                             self.purchase(
                                 m.type_id, m.quantity, reason="blueprint preparation"
                             ).cost
                             for m in job.inputs
-                        )
+                        ]
+                        components.extend(values)
+                        external_values.extend(values)
                 node.cost = known_sum(components)
+                node.external_input_value = known_sum(external_values)
             plan.shopping = [
                 self.purchase(t, q, reason=reason)
                 for (t, reason), q in sorted(purchases.items())
@@ -821,6 +875,207 @@ class Planner:
             plan.warnings.append(str(error))
         plan.warnings = list(dict.fromkeys(plan.warnings))
         return plan
+
+    def build_groups(
+        self, root: int
+    ) -> tuple[tuple[frozenset[int], ...], dict[int, str]]:
+        """Separate independent branches, keeping shared manufacturable types together."""
+        edges: dict[int, set[int]] = {}
+        unavailable: dict[int, str] = {}
+        pending = [
+            m.type_id
+            for m in self.route(root).materials
+            if self.is_subassembly(m) and m.type_id != root
+        ]
+        inspected: set[int] = set()
+        while pending:
+            type_id = pending.pop()
+            if type_id in inspected:
+                continue
+            inspected.add(type_id)
+            edges.setdefault(type_id, set())
+            probe = Plan(type_id=type_id, strategy="buy-build-inputs", reference_runs=1)
+            try:
+                self.node(type_id=type_id, required=1, plan=probe)
+                blueprint = self.route(type_id)
+            except Unavailable as error:
+                unavailable[type_id] = str(error)
+                continue
+            for material in blueprint.materials:
+                child = material.type_id
+                if child == root or not self.is_subassembly(material):
+                    continue
+                edges[type_id].add(child)
+                edges.setdefault(child, set()).add(type_id)
+                pending.append(child)
+        groups: list[frozenset[int]] = []
+        remaining = set(edges)
+        while remaining:
+            group: set[int] = set()
+            pending = [min(remaining)]
+            while pending:
+                type_id = pending.pop()
+                if type_id in group:
+                    continue
+                group.add(type_id)
+                pending.extend(edges[type_id] - group)
+            remaining.difference_update(group)
+            groups.append(frozenset(group))
+        return tuple(groups), unavailable
+
+    def group_score(
+        self, plan: Plan, *, group: frozenset[int], factor: Decimal
+    ) -> tuple[int, Decimal]:
+        """Rank complete costs first; never expose an incomplete subtotal as a quote."""
+        nodes = {node.type_id: node for node in plan.nodes}
+        values: list[Decimal | None] = []
+        for material in plan.nodes[0].materials:
+            if material.type_id not in group:
+                continue
+            child = nodes.get(material.type_id)
+            if child is None:
+                price = self.purchase(
+                    material.type_id, material.quantity, reason="input comparison"
+                ).cost
+                values.append(None if price is None else price * (1 + factor))
+            else:
+                cost = child.cost_with_inbound_transport(factor=factor)
+                values.append(
+                    None if cost is None else cost * material.quantity / child.required
+                )
+        return (
+            sum(value is None for value in values),
+            sum((value for value in values if value is not None), ZERO),
+        )
+
+    def builds_meet_cutoff(
+        self, plan: Plan, *, group: frozenset[int], cutoff: Decimal, factor: Decimal
+    ) -> bool:
+        """Check each built input against buying its full aggregated required quantity."""
+        for node in plan.nodes:
+            if node.type_id not in group:
+                continue
+            cost = node.cost_with_inbound_transport(factor=factor)
+            buy = self.purchase(
+                node.type_id, node.required, reason="input comparison"
+            ).cost
+            if cost is None:
+                return False
+            if buy is not None and cost > buy * (1 + factor) * (1 - cutoff):
+                return False
+        return True
+
+    def buy_build_plan(
+        self, type_id: int, *, build_cutoff: Decimal, transportation_factor: Decimal
+    ) -> Plan:
+        """Select the cheapest cutoff-qualified nested combination per independent group."""
+        selected: frozenset[int] = frozenset((type_id,))
+        baseline = self.plan(type_id, strategy="buy-build-inputs", build_types=selected)
+        if not baseline.produced:
+            return baseline
+        groups, unavailable = self.build_groups(type_id)
+        known_builds: set[int] = set()
+        for group in groups:
+            best_types: frozenset[int] = frozenset()
+            best_score = self.group_score(
+                baseline, group=group, factor=transportation_factor
+            )
+            seen = {frozenset(node.type_id for node in baseline.nodes)}
+            for size in range(1, len(group) + 1):
+                for subset in combinations(sorted(group), size):
+                    build_types = selected | frozenset(subset)
+                    try:
+                        reachable = frozenset(
+                            self.graph(
+                                type_id, "buy-build-inputs", build_types=build_types
+                            )
+                        )
+                    except Unavailable as error:
+                        if len(subset) == 1:
+                            unavailable[subset[0]] = str(error)
+                        continue
+                    if reachable in seen:
+                        continue
+                    seen.add(reachable)
+                    candidate = self.plan(
+                        type_id, strategy="buy-build-inputs", build_types=build_types
+                    )
+                    if not candidate.produced:
+                        continue
+                    known_builds.update(
+                        node.type_id
+                        for node in candidate.nodes
+                        if node.type_id in group
+                        and node.cost_with_inbound_transport(
+                            factor=transportation_factor
+                        )
+                        is not None
+                    )
+                    if not self.builds_meet_cutoff(
+                        candidate,
+                        group=group,
+                        cutoff=build_cutoff,
+                        factor=transportation_factor,
+                    ):
+                        continue
+                    score = self.group_score(
+                        candidate, group=group, factor=transportation_factor
+                    )
+                    if score < best_score:
+                        best_score = score
+                        best_types = reachable.intersection(group)
+            selected = selected | best_types
+            baseline = self.plan(
+                type_id, strategy="buy-build-inputs", build_types=selected
+            )
+        requirements: dict[int, int] = defaultdict(int)
+        nodes = {node.type_id: node for node in baseline.nodes}
+        for node in baseline.nodes:
+            for material in node.materials:
+                if self.is_subassembly(material):
+                    requirements[material.type_id] += material.quantity
+        for material_id, quantity in sorted(requirements.items()):
+            purchase = self.purchase(
+                material_id, quantity, reason="input comparison"
+            ).cost
+            buy = None if purchase is None else purchase * (1 + transportation_factor)
+            node = nodes.get(material_id)
+            chosen = (
+                buy
+                if node is None
+                else node.cost_with_inbound_transport(factor=transportation_factor)
+            )
+            savings = (
+                None
+                if chosen is None or buy is None or buy == 0
+                else 100 * (buy - chosen) / buy
+            )
+            reason = "Lowest-cost combination meeting the build cutoff."
+            if buy is None:
+                reason = (
+                    "Build selected: Jita purchase reference unavailable."
+                    if node is not None
+                    else "No complete buy/build alternative available."
+                )
+                baseline.warnings.append(f"{self.identity(material_id)}: {reason}")
+            elif node is None and material_id not in known_builds:
+                reason = "Buy selected: " + unavailable.get(
+                    material_id, "no complete build estimate available."
+                )
+                baseline.warnings.append(f"{self.identity(material_id)}: {reason}")
+            baseline.input_decisions.append(
+                InputDecision(
+                    type_id=material_id,
+                    quantity=quantity,
+                    choice="buy" if node is None else "build",
+                    buy_cost=buy,
+                    chosen_cost=chosen,
+                    savings_pct=savings,
+                    reason=reason,
+                )
+            )
+        baseline.warnings = list(dict.fromkeys(baseline.warnings))
+        return baseline
 
 
 def add_transportation_costs(plan: Plan, *, data: Inputs, factor: Decimal) -> None:
@@ -854,14 +1109,17 @@ def build_report(
     sales_tax_rate: Decimal = DEFAULT_SALES_TAX_RATE,
     broker_fee_rate: Decimal = DEFAULT_BROKER_FEE_RATE,
     transportation_factor: Decimal = DEFAULT_TRANSPORTATION_FACTOR,
+    build_cutoff: Decimal = DEFAULT_BUILD_CUTOFF,
     generated_at: datetime | None = None,
 ) -> Report:
-    """Collect both strategies and all hub outcomes from explicit inputs."""
+    """Collect fixed and mixed-input strategies with all hub sale outcomes."""
     for rate in (sales_tax_rate, broker_fee_rate):
         if not rate.is_finite() or not 0 <= rate <= 1:
             raise ValueError("Sale fee fractions must be finite and in [0, 1].")
     if not transportation_factor.is_finite() or transportation_factor < 0:
         raise ValueError("Transportation factor must be finite and nonnegative.")
+    if not build_cutoff.is_finite() or not 0 <= build_cutoff <= 1:
+        raise ValueError("Build cutoff must be finite and in [0, 1].")
     if not product_ids or any(t not in data.items for t in product_ids):
         raise ValueError("Select known product type IDs.")
     for value in (
@@ -874,10 +1132,18 @@ def build_report(
     planner = Planner(data)
     plans: list[Plan] = []
     for type_id in sorted(set(product_ids)):
-        for strategy in ("buy-all-inputs", "make-all-inputs"):
-            if strategy == "make-all-inputs" and not planner.has_subassemblies(type_id):
+        for strategy in ("buy-all-inputs", "make-all-inputs", "buy-build-inputs"):
+            if strategy != "buy-all-inputs" and not planner.has_subassemblies(type_id):
                 continue
-            plan = planner.plan(type_id, strategy=strategy)
+            plan = (
+                planner.buy_build_plan(
+                    type_id,
+                    build_cutoff=build_cutoff,
+                    transportation_factor=transportation_factor,
+                )
+                if strategy == "buy-build-inputs"
+                else planner.plan(type_id, strategy=strategy)
+            )
             add_transportation_costs(plan, data=data, factor=transportation_factor)
             unit_cost = plan.unit_cost_with_transport
             total_cost = plan.total_with_transport
@@ -948,4 +1214,5 @@ def build_report(
         sales_tax_rate=sales_tax_rate,
         broker_fee_rate=broker_fee_rate,
         transportation_factor=transportation_factor,
+        build_cutoff=build_cutoff,
     )

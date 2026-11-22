@@ -750,8 +750,10 @@ region/type's latest completed stored date; missing days are shown and volume is
 divided by ten. History is stale when its receipt is older than `--history-stale`
 days (default 7), irrespective of expiry. Regional history is not hub-local.
 
-The two strategies buy all direct inputs or manufacture supported subassemblies;
-the latter is omitted when redundant. Inputs are valued at Jita primary-station
+The fixed strategies buy all direct inputs or manufacture supported subassemblies.
+The third strategy, `buy-build-inputs`, mixes purchased and manufactured inputs.
+Make-all and mixed strategies are omitted when there are no expandable inputs.
+Inputs are valued at Jita primary-station
 sell 5%; reaction products are purchased. Copying, invention and manufacturing
 fees are included, using the selected system's indices. Estimates exclude existing
 inventory, BPO acquisition/research, decryptors and scheduling. Invention
@@ -759,6 +761,25 @@ costs use rounded-up expected attempts, not a success guarantee. `--sales-tax`
 defaults to 3.6% and `--broker-fee` to 1%; sales tax applies to all sale bases,
 and broker fees to sell and history scenarios. Prices and depth are indicative,
 not execution guarantees.
+
+`--build-cutoff` accepts 0-100 percent and defaults to **8%** for the mixed
+strategy. The final product is always manufactured. At the default cutoff, each
+built input's whole-batch cost must be at most 92% of buying its aggregated
+required quantity at Jita sell 5%, using unrounded Decimal
+costs. Both alternatives include inbound transportation; building also includes
+copying, invention, installation fees, and required external consumables. Final
+output transportation is common to all choices and is excluded from this comparison.
+
+The planner evaluates nested buy/build combinations, combining shared-component
+demand before rounding batches and giving no credit for surplus. It selects the
+lowest-cost combination satisfying the cutoff for every built input. Independent
+branches are searched separately; large connected groups of shared manufacturing
+inputs can still require an exponential number of combinations. Equal-cost
+combinations prefer fewer builds, with type IDs providing deterministic ordering.
+When only one alternative has a complete estimate, it is used with an explanation;
+if neither is usable the estimate stays incomplete. Reaction outputs are always
+purchased. HTML and optional Markdown include an **Input sourcing decisions** table;
+CSV includes a third strategy row and `build_cutoff_pct`.
 
 `--transportation` estimates value-based transportation in both directions. Its
 default is `0.033` (3.3% **per leg**, not 0.033%):

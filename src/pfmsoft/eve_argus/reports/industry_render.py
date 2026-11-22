@@ -67,6 +67,7 @@ def render_csv(report: Report) -> str:
             "sales_tax_rate": report.sales_tax_rate,
             "broker_fee_rate": report.broker_fee_rate,
             "transportation_factor": report.transportation_factor,
+            "build_cutoff_pct": report.build_cutoff * 100,
             "input_transport_cost": plan.input_transport_cost,
             "output_transport_cost": plan.output_transport_cost,
             "transportation_cost": plan.transportation_cost,
@@ -394,6 +395,14 @@ def sections(report: Report) -> list[Section]:
                 "to every sale scenario. Zero disables transportation. Missing Jita "
                 "history leaves production cost available but transport-inclusive "
                 "cost, profit and return unavailable.",
+                f"Buy/build strategy: minimum build saving {number(report.build_cutoff * 100)}% "
+                "against Jita sell 5% for each input's aggregated required quantity. "
+                "Compare whole-batch costs including BPC preparation, installation fees, "
+                "and inbound transport on external inputs; no component outbound transport. "
+                "Evaluate nested combinations, keeping shared manufacturing inputs together. "
+                "Every built input must meet the cutoff; lowest combined cost wins. "
+                "Equal-cost combinations prefer fewer builds. Use a known alternative "
+                "when the other is unavailable; unknowns never become free inputs.",
                 "Rounded-up expected-attempt costing: ceil(1/p) per required successful BPC. "
                 "All budgeted attempts consume inputs and incur fees/time. Success is not guaranteed.",
                 "Invented BPC licensed runs come from the static invention product quantity. "
@@ -664,6 +673,49 @@ def plan_sections(report: Report, plan: Plan) -> list[Section]:
             ),
         )
     ]
+    if plan.input_decisions:
+        result.append(
+            Section(
+                title="Input sourcing decisions",
+                anchor=f"{plan.anchor}-sourcing",
+                level=4,
+                paragraphs=(
+                    "Costs cover the aggregated required input quantity and include inbound "
+                    "transport. Build costs include whole batches without surplus credit. "
+                    "Final-product outbound transport does not affect input selection.",
+                ),
+                tables=(
+                    table(
+                        (
+                            "Input",
+                            "Required units",
+                            "Source",
+                            "Buy reference incl. inbound ISK",
+                            "Chosen cost incl. inbound ISK",
+                            "Saving %",
+                            "Reason",
+                        ),
+                        (
+                            (
+                                item_name(report, decision.type_id),
+                                decision.quantity,
+                                decision.choice,
+                                decision.buy_cost,
+                                decision.chosen_cost,
+                                decision.savings_pct,
+                                decision.reason,
+                            )
+                            for decision in sorted(
+                                plan.input_decisions,
+                                key=lambda decision: product_sort_key(
+                                    report, type_id=decision.type_id
+                                ),
+                            )
+                        ),
+                    ),
+                ),
+            )
+        )
     activity_groups = [
         (activity, [j for j in plan.jobs if j.activity == activity])
         for activity in ("copying", "invention", "manufacturing")
