@@ -211,6 +211,142 @@ def test_cross_format_escape_and_agreement(inputs: Inputs) -> None:
     assert format_markdown(markdown) == markdown
 
 
+@pytest.mark.parametrize("missing_market", [False, True])
+def test_group_sales_summary(inputs: Inputs, *, missing_market: bool) -> None:
+    """Summarize only this group's Jita sell scenarios before linked details."""
+    inputs.items[2] = replace(inputs.items[2], name="<Product>")
+    inputs.items[4] = Item(type_id=4, name="Other product", group_id=None)
+    inputs.blueprints[5] = replace(inputs.blueprints[3], blueprint_id=5, product_id=4)
+    inputs.originals += (Original(blueprint_id=5, item_id=43, me=10, te=20),)
+    if not missing_market:
+        inputs.markets[60003760, 2] = Market(
+            station_id=60003760,
+            type_id=2,
+            buy=Decimal("500"),
+            sell=Decimal("1000"),
+            sell_depth=123,
+            history_price=Decimal("1500"),
+            daily_sales=Decimal("12.5"),
+        )
+    inputs.markets[60008494, 2] = Market(
+        station_id=60008494, type_id=2, sell=Decimal("2000")
+    )
+    report = build_report(inputs, product_ids=(2, 4))
+    plan = report.plans[0]
+    report = replace(
+        report,
+        plans=(plan, replace(plan, strategy="make-all-inputs"), report.plans[1]),
+    )
+    pages = industry_render.report_pages(report)
+    summary = pages["group-9"][0].tables[0]
+    assert summary.caption == "Sales Data Summary — Jita sell_5pct"
+    assert len(summary.rows) == 2
+    assert [row[:4] for row in summary.rows] == [
+        ("<Product>", strategy, "Jita", "sell_5pct")
+        for strategy in ("buy-all-inputs", "make-all-inputs")
+    ]
+    assert all(
+        row[4] == ("Unavailable" if missing_market else "1,000.00")
+        for row in summary.rows
+    )
+    assert all(
+        row[-3:-1]
+        == (("Unavailable", "Unavailable") if missing_market else ("123", "12.50"))
+        for row in summary.rows
+    )
+    for row, strategy in enumerate(("buy-all-inputs", "make-all-inputs")):
+        assert summary.cell_links[row, 0] == "item-2"
+        assert summary.cell_links[row, 1] == f"production-2-{strategy}"
+        detail = next(
+            section
+            for section in pages["group-9"]
+            if section.anchor == f"production-2-{strategy}"
+        ).tables[0]
+        assert summary.rows[row][2:] == next(
+            values for values in detail.rows if values[:2] == ("Jita", "sell_5pct")
+        )
+        assert any(values[:2] == ("Amarr", "sell_5pct") for values in detail.rows)
+    assert pages["group-unknown"][0].tables[0].rows[0][0] == "Other product"
+    html = industry_render.render_pages(pages, extension="html")["group-9.html"]
+    assert html.index(summary.caption) < html.index('<section id="item-2">')
+    assert '<a href="#item-2">&lt;Product&gt;</a>' in html
+    assert '<a href="#production-2-make-all-inputs">make-all-inputs</a>' in html
+    markdown = industry_render.render_pages(pages, extension="md")["group-9.md"]
+    assert markdown.index(summary.caption) < markdown.index('id="item-2"')
+
+
+@pytest.mark.parametrize("group_id", [9, None])
+def test_alphabetical_products_and_linked_index_headings(
+    inputs: Inputs, *, group_id: int | None
+) -> None:
+    """Use names, not IDs or market paths, consistently across product views."""
+    inputs.items[2] = replace(
+        inputs.items[2], name="Zebra", group_id=group_id, market_path="A"
+    )
+    for type_id, name, path in (
+        (4, "alpha", "Z"),
+        (6, "Beta", "B"),
+        (8, "ALPHA", None),
+    ):
+        inputs.items[type_id] = replace(
+            inputs.items[2], type_id=type_id, name=name, market_path=path
+        )
+    report = build_report(inputs, product_ids=(2,))
+    plan = report.plans[0]
+    report = replace(
+        report,
+        plans=(
+            plan,
+            replace(plan, type_id=8),
+            replace(plan, type_id=6),
+            replace(plan, type_id=4, strategy="make-all-inputs"),
+            replace(plan, type_id=4),
+        ),
+    )
+    pages = industry_render.report_pages(report)
+    group = f"group-{group_id if group_id is not None else 'unknown'}"
+    expected_ids = [4, 8, 6, 2]
+    expected_rows = ["alpha", "alpha", "ALPHA", "Beta", "Zebra"]
+    assert [section.anchor for section in pages[group] if section.index_anchor] == [
+        f"item-{type_id}" for type_id in expected_ids
+    ]
+    summary = pages[group][0].tables[0]
+    assert [row[0] for row in summary.rows] == expected_rows
+    index = next(
+        section for section in pages["index"] if section.anchor == f"index-{group}"
+    )
+    assert [row[0] for row in index.tables[0].rows] == expected_rows
+    assert [index.tables[0].cell_links[row, 0] for row in range(5)] == [
+        "item-4",
+        "item-4",
+        "item-8",
+        "item-6",
+        "item-2",
+    ]
+    assert index.tables[0].cell_anchors == {
+        (row, 0): f"index-item-{type_id}"
+        for row, type_id in zip((0, 2, 3, 4), expected_ids, strict=True)
+    }
+    html = industry_render.render_pages(pages, extension="html")
+    detail = html[f"{group}.html"]
+    sidebar = detail.split('aria-label="Products on this page">', 1)[1].split(
+        "</nav>", 1
+    )[0]
+    assert [
+        sidebar.index(f'href="#item-{type_id}"') for type_id in expected_ids
+    ] == sorted(sidebar.index(f'href="#item-{type_id}"') for type_id in expected_ids)
+    assert [
+        detail.index(f'<section id="item-{type_id}">') for type_id in expected_ids
+    ] == sorted(
+        detail.index(f'<section id="item-{type_id}">') for type_id in expected_ids
+    )
+    link = f'<a href="{group}.html#{group}">Group products</a>'
+    assert f"<h3>{link}</h3>" in html["index.html"]
+    assert f"<caption>{link}</caption>" in html["index.html"]
+    markdown = industry_render.render_pages(pages, extension="md")
+    assert f"### [Group products]({group}.md#{group})" in markdown["index.md"]
+
+
 def test_make_or_buy_component_and_copy_splitting(inputs: Inputs) -> None:
     """Make combines component demand, while buy values it at the Jita boundary."""
     inputs.items[4] = Item(type_id=4, name="Component")

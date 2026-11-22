@@ -764,10 +764,16 @@ Each run creates an `industry-<corporation>-<system>-<generated timestamp>`
 directory under `--to`, with `industry-report.csv` and linked `markdown/` and
 `html/` page sets. Open either index; the Profit Opportunities pages show
 history-price scenarios with at least 20% unrounded return. CSV retains full
-calculation precision; detail displays two decimals. `--quiet` hides progress, not
-warnings or errors. `--overwrite` permits replacing colliding files, but does not
-remove obsolete files. All files render before writing; filesystem failures may
-leave partial output.
+calculation precision; detail displays two decimals. Each detailed product-group
+page starts with a Sales Data Summary containing only Jita `sell_5pct` outcomes
+for its products and strategies, linked to their detail sections. The full
+per-strategy sales tables still include every hub and sale basis. `--quiet` hides
+progress, not warnings or errors. Products are sorted alphabetically
+(case-insensitive, with type IDs breaking ties) in detail pages, their sidebars,
+sales summaries, and index tables. Index table headings link to the corresponding
+product-group detail page. `--overwrite` permits replacing colliding files, but
+does not remove obsolete files. All files render before writing; filesystem
+failures may leave partial output.
 
 ## Corporation industry jobs report
 

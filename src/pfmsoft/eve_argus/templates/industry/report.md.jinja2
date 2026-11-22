@@ -7,7 +7,7 @@
 {% for section in sections %}
 <a id="{{ section.anchor }}"></a>
 
-{{ "#" * section.level }} {{ section.title | md }}
+{{ "#" * section.level }} {% if section.title_link %}[{{ section.title | md }}]({{ section.title_link | href }}){% else %}{{ section.title | md }}{% endif %}
 
 {% if section.index_anchor %}
 [Back to item index]({{ section.index_anchor | href }})

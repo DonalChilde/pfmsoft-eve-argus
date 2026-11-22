@@ -30,6 +30,11 @@ def item_name(report: Report, type_id: int) -> str:
     return f"UNKNOWN {type_id}" if item is None else item.name
 
 
+def product_sort_key(report: Report, *, type_id: int) -> tuple[str, int]:
+    """Sort products alphabetically without case bias, using IDs to break ties."""
+    return item_name(report, type_id).casefold(), type_id
+
+
 def render_csv(report: Report) -> str:
     """Export one row per product/strategy with fixed major-hub column groups."""
     rows: list[dict[str, object]] = []
@@ -125,6 +130,7 @@ class Section:
 
     title: str
     anchor: str
+    title_link: str = ""
     level: int = 2
     paragraphs: tuple[str, ...] = ()
     tables: tuple[Table, ...] = ()
@@ -228,6 +234,41 @@ def sales_row(outcome: Outcome) -> tuple[object, ...]:
         outcome.return_pct,
         outcome.depth,
         outcome.status,
+    )
+
+
+def group_sales_summary(report: Report, *, group_id: int | None) -> Table:
+    """Compare this group's strategies using only Jita sell-order outcomes."""
+    jita = next(hub for hub in MARKET_HUBS if hub.system_name == "Jita")
+    candidates = [
+        (plan, outcome)
+        for plan in sorted(
+            report.plans,
+            key=lambda plan: product_sort_key(report, type_id=plan.type_id),
+        )
+        if report.data.items[plan.type_id].group_id == group_id
+        for outcome in plan.outcomes
+        if outcome.station_id == jita.station_id and outcome.basis == "sell_5pct"
+    ]
+    return table(
+        ("Product", "Strategy", *SALES_HEADINGS[:-1], "Avg traded units/day", "Status"),
+        (
+            (
+                item_name(report, plan.type_id),
+                plan.strategy,
+                *sales_row(outcome)[:-1],
+                None if market is None else market.daily_sales,
+                outcome.status,
+            )
+            for plan, outcome in candidates
+            for market in (report.data.markets.get((jita.station_id, plan.type_id)),)
+        ),
+        caption="Sales Data Summary — Jita sell_5pct",
+        cell_links={
+            (row, column): f"item-{plan.type_id}" if column == 0 else plan.anchor
+            for row, (plan, _) in enumerate(candidates)
+            for column in (0, 1)
+        },
     )
 
 
@@ -370,12 +411,7 @@ def sections(report: Report) -> list[Section]:
     result.append(profit_opportunities(report))
     index_plans = sorted(
         report.plans,
-        key=lambda plan: (
-            data.items[plan.type_id].market_path is None,
-            data.items[plan.type_id].market_path or "",
-            data.items[plan.type_id].name,
-            plan.type_id,
-        ),
+        key=lambda plan: product_sort_key(report, type_id=plan.type_id),
     )
     index_links: dict[tuple[int, int], str] = {}
     index_anchors: dict[tuple[int, int], str] = {}
@@ -423,7 +459,10 @@ def sections(report: Report) -> list[Section]:
             ),
         )
     )
-    for type_id in sorted({p.type_id for p in report.plans}):
+    for type_id in sorted(
+        {p.type_id for p in report.plans},
+        key=lambda type_id: product_sort_key(report, type_id=type_id),
+    ):
         item = data.items[type_id]
         plans = [p for p in report.plans if p.type_id == type_id]
         result.append(
@@ -940,6 +979,7 @@ def report_pages(report: Report) -> dict[str, list[Section]]:
                     Section(
                         title=f"{group_names[group_id]} products",
                         anchor=f"index-group-{group_id if group_id is not None else 'unknown'}",
+                        title_link=f"group-{group_id if group_id is not None else 'unknown'}",
                         level=3,
                         category_id=group_categories[group_id][0],
                         category_name=group_categories[group_id][1],
@@ -980,6 +1020,7 @@ def report_pages(report: Report) -> dict[str, list[Section]]:
                     Section(
                         title=f"{item.group_name} products",
                         anchor=current,
+                        tables=(group_sales_summary(report, group_id=item.group_id),),
                     )
                 ]
         if not current:
