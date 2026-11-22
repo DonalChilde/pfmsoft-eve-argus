@@ -781,12 +781,74 @@ if neither is usable the estimate stays incomplete. Reaction outputs are always
 purchased. HTML and optional Markdown include an **Input sourcing decisions** table;
 CSV includes a third strategy row and `build_cutoff_pct`.
 
+### Optional PI factory supply
+
+Add `--build-pi` to consider Planetary Interaction factory production:
+
+```bash
+uv run eve-argus reports industry \
+  --system-id 30000142 --owned --build-pi --to ./reports
+```
+
+`--pi-p1-p2-tax` and `--pi-p2-p4-tax` accept **percentages from 0 to 100** and
+both default to **6%**. These are effective customs rates, including applicable
+owner/NPC charges and skill effects, not percentages of market value. Import
+uses the material's fixed taxable base times the rate divided by two; export
+uses its base times the rate.
+
+The producing profile purchases P1 at Jita sell 5%, imports it, and makes/exports
+P2. The upper-tier profile imports purchased or self-produced P2 and any direct
+P1 ingredients, makes P3 locally for P4, and exports the supplied P3/P4. Local P3
+does not incur export/reimport charges. P3 can also be supplied directly to
+industry. No P0 extraction, existing inventory, factory setup, capacity, or
+production schedule is modeled. PI has no blueprint, ME/TE, or NPC installation
+charges. Recipes, volumes, and customs bases come from the packaged reviewed PI
+reference transcription, not live SDE schematic data.
+
+Buy-all remains the purchased-input baseline. Make-all uses supported PI
+production; mixed sourcing applies `--build-cutoff` to **steady-state delivered
+unit costs**, including applicable customs and attributed external inbound
+transport. Internal PI transportation is excluded. Shared linear PI estimates
+are cached rather than added to the manufacturing combination search.
+
+Two accounting views are deliberately separate:
+
+- **Profitability:** consumed PI units times the steady-state production cost.
+  Inbound transport uses their attributed external Jita input value, not the
+  complete procurement bill. Customs are already included in PI production cost.
+- **PI External Shopping List:** a separate illustration for each product/strategy,
+  aggregating its selected PI routes before rounding to whole recipe cycles.
+  It shows whole purchases, customs, external inbound outlay, and production
+  leftovers. Surplus stays local when the profile has local demand; otherwise
+  it is exported as stock for other operations. This outlay is **not added to
+  profitability**, and alternative lists must not be summed.
+
+For example, a P2 recipe producing five units from 40 units of each of two P1
+inputs requires two cycles for seven P2: buy 80 of each P1, produce ten P2, and
+retain three. The industry estimate still charges only seven steady-state units.
+
+HTML and optional Markdown include PI sourcing, the separate shopping list, and
+production/leftover tables. When enabled, `industry-report.csv` adds the factory
+rates and allocated PI cost/customs/external-input value.
+`pi-procurement.csv` separately exports `purchase`, `production`, and `summary`
+rows, including profile, cycles, quantities, stock boundary, taxes, and outlay.
+Missing prices retain known quantities and customs, but leave dependent totals
+unavailable; mixed sourcing uses a priced alternative when available.
+
+Without `--build-pi`, calculations, input-price lookup scope, and output schemas
+remain unchanged. Required PI input prices are read from the same stored Jita
+order snapshot; nothing is fetched or refreshed.
+
+### Transportation and output
+
 `--transportation` estimates value-based transportation in both directions. Its
 default is `0.033` (3.3% **per leg**, not 0.033%):
 
 - Inbound: external shopping-list quantities × Jita sell-5% prices × factor,
   including copying and invention consumables. Internal manufactured transfers
-  and installation fees are not included in the transported value.
+  and installation fees are not included in the transported value. With PI
+  enabled, add the external Jita input value attributed to consumed steady-state
+  PI units, not its whole-cycle procurement purchases.
 - Outbound: full produced final-product quantity × Jita regional historical
   average × factor. Other hubs' history and spot buy/sell prices do not affect
   this estimate; component surplus is not transported separately.

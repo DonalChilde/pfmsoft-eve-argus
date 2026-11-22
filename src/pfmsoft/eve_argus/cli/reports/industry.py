@@ -61,6 +61,27 @@ def industry(
             help="Minimum percent saving to build an input in the buy/build strategy.",
         ),
     ] = 8.0,
+    build_pi: Annotated[
+        bool, typer.Option("--build-pi", help="Allow steady-state PI factory supply.")
+    ] = False,
+    pi_p1_p2_tax: Annotated[
+        float,
+        typer.Option(
+            "--pi-p1-p2-tax",
+            min=0,
+            max=100,
+            help="Effective P1-to-P2 factory customs percent.",
+        ),
+    ] = 6.0,
+    pi_p2_p4_tax: Annotated[
+        float,
+        typer.Option(
+            "--pi-p2-p4-tax",
+            min=0,
+            max=100,
+            help="Effective upper-tier factory customs percent.",
+        ),
+    ] = 6.0,
     owned: Annotated[
         bool, typer.Option("--owned", help="Select owned BPO products.")
     ] = False,
@@ -125,6 +146,11 @@ def industry(
             "Build cutoff must be finite and between 0 and 100 percent.",
             param_hint="--build-cutoff",
         )
+    pi_rates = (Decimal(str(pi_p1_p2_tax)), Decimal(str(pi_p2_p4_tax)))
+    if any(not rate.is_finite() or not 0 <= rate <= 100 for rate in pi_rates):
+        raise typer.BadParameter(
+            "PI customs percentages must be finite and between 0 and 100."
+        )
     settings = get_eve_argus_settings_from_context(ctx)
     resolved_id = settings.corporation_id if corporation_id is None else corporation_id
     if resolved_id is None or resolved_id <= 0:
@@ -155,6 +181,7 @@ def industry(
                 me=me,
                 te=te,
                 history_stale_days=history_stale,
+                build_pi=build_pi,
             )
         messenger.print("Calculating production estimates...", markup=False)
         with log_timing_block(
@@ -167,6 +194,9 @@ def industry(
                 broker_fee_rate=rates[1] / 100,
                 transportation_factor=transport_factor,
                 build_cutoff=cutoff / 100,
+                build_pi=build_pi,
+                pi_p1_p2_tax=pi_rates[0] / 100,
+                pi_p2_p4_tax=pi_rates[1] / 100,
                 generated_at=generated_at,
             )
         for warning in data.warnings:

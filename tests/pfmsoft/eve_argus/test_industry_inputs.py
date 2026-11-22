@@ -20,6 +20,40 @@ ROOT = Path(__file__).resolve().parents[3]
 NOW = datetime(2026, 1, 12, tzinfo=UTC)
 
 
+def test_pi_dependency_prices_are_opt_in_and_stop_at_p1(
+    paths: DatabasePaths,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Read the PI recipe closure from the same snapshot, without buying P0."""
+    with sqlite3.connect(paths.static) as db:
+        db.execute(
+            "INSERT INTO types(type_id, group_id, name, portion_size, published) "
+            "VALUES (2329, 1, 'Biocells', 1, 1)"
+        )
+        db.execute(
+            "UPDATE blueprint_activity_materials SET material_type_id = 2329 "
+            "WHERE blueprint_type_id = 1100 AND activity = 'manufacturing'"
+        )
+    quotes = Mock(wraps=dynamic_read.calculate_market_order_summary)
+    monkeypatch.setattr(dynamic_read, "calculate_market_order_summary", quotes)
+    for enabled in (False, True):
+        quotes.reset_mock()
+        read_inputs(
+            paths,
+            corporation_id=7,
+            system_id=999,
+            generated_at=NOW,
+            product_ids=(100,),
+            build_pi=enabled,
+        )
+        jita_types = {
+            call.kwargs["type_id"]
+            for call in quotes.call_args_list
+            if call.kwargs["location_id"] == 60003760
+        }
+        assert jita_types == ({100, 2329, 2396, 2399} if enabled else {100, 2329})
+
+
 @pytest.fixture
 def paths(tmp_path: Path) -> DatabasePaths:
     """Create independent static, dynamic and history snapshots."""

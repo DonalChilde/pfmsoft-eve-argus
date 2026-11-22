@@ -15,6 +15,15 @@ from typing import Literal
 
 from pfmsoft.eve_argus.calculations import industry_formulas as formulas
 from pfmsoft.eve_argus.models.market_hubs import MARKET_HUBS
+from pfmsoft.eve_argus.pi.industry import (
+    DEFAULT_FACTORY_TAX,
+    FactoryConfig,
+    PiAllocation,
+    PiPlanner,
+    PiProcurement,
+    PiSupply,
+)
+from pfmsoft.eve_argus.pi.models import Material as PiMaterial
 
 D = Decimal
 ZERO = D(0)
@@ -294,6 +303,30 @@ class Plan:
     input_transport_cost: Decimal | None = None
     output_transport_cost: Decimal | None = None
     input_decisions: list[InputDecision] = field(default_factory=list[InputDecision])
+    pi_inputs: list[PiAllocation] = field(default_factory=list[PiAllocation])
+    pi_decisions: list[PiAllocation] = field(default_factory=list[PiAllocation])
+    pi_procurement: PiProcurement | None = None
+
+    @property
+    def pi_cost(self) -> Decimal | None:
+        """Steady-state production attributed to PI consumed by this plan."""
+        return known_sum(allocation.cost for allocation in self.pi_inputs)
+
+    @property
+    def pi_external_value(self) -> Decimal | None:
+        """Attributed Jita inputs, not the full PI procurement illustration."""
+        return known_sum(allocation.external_value for allocation in self.pi_inputs)
+
+    @property
+    def pi_customs_cost(self) -> Decimal:
+        """Known steady-state customs included in allocated PI production cost."""
+        return sum(
+            (
+                allocation.source.customs_cost * allocation.quantity
+                for allocation in self.pi_inputs
+            ),
+            ZERO,
+        )
 
     @property
     def transportation_cost(self) -> Decimal | None:
@@ -333,6 +366,8 @@ class Report:
     broker_fee_rate: Decimal = DEFAULT_BROKER_FEE_RATE
     transportation_factor: Decimal = DEFAULT_TRANSPORTATION_FACTOR
     build_cutoff: Decimal = DEFAULT_BUILD_CUTOFF
+    pi_config: FactoryConfig | None = None
+    pi_catalog: dict[int, PiMaterial] = field(default_factory=dict[int, PiMaterial])
 
 
 class Unavailable(ValueError):
@@ -369,9 +404,26 @@ def split_runs(*, runs: int, limit: int) -> tuple[int, ...]:
 class Planner:
     """Compose the production DAG without fetching, writing, or changing sources."""
 
-    def __init__(self, data: Inputs) -> None:
+    def __init__(
+        self,
+        data: Inputs,
+        *,
+        pi_config: FactoryConfig | None = None,
+        build_cutoff: Decimal = DEFAULT_BUILD_CUTOFF,
+        transportation_factor: Decimal = DEFAULT_TRANSPORTATION_FACTOR,
+    ) -> None:
         """Index all routes and select actual original instances."""
         self.data = data
+        self.pi = (
+            None
+            if pi_config is None
+            else PiPlanner(
+                config=pi_config,
+                prices=data.input_prices,
+                cutoff=build_cutoff,
+                transportation=transportation_factor,
+            )
+        )
         self.routes: dict[int, list[Blueprint]] = defaultdict(list)
         for bp in data.blueprints.values():
             if bp.output < 1 or bp.max_runs < 1:
@@ -724,7 +776,11 @@ class Planner:
         routes = self.routes.get(type_id, [])
         if len(routes) != 1:
             return True
-        return any(self.is_subassembly(material) for material in routes[0].materials)
+        return any(
+            self.is_subassembly(material)
+            or (self.pi is not None and self.pi.can_build(material.type_id))
+            for material in routes[0].materials
+        )
 
     def graph(
         self,
@@ -803,6 +859,34 @@ class Planner:
                         )
                         purchases[material.type_id, reason] += material.quantity
             nodes = {node.type_id: node for node in plan.nodes}
+            pi_sources: dict[int, PiSupply] = {}
+            if self.pi is not None and strategy != "buy-all-inputs":
+                quantities: dict[int, int] = defaultdict(int)
+                for (t, _), quantity in purchases.items():
+                    if self.pi.can_build(t):
+                        quantities[t] += quantity
+                for t, quantity in sorted(quantities.items()):
+                    source = self.pi.supply(
+                        t, mode="make" if strategy == "make-all-inputs" else "mixed"
+                    )
+                    pi_sources[t] = source
+                    allocation = PiAllocation(source=source, quantity=quantity)
+                    plan.pi_decisions.append(allocation)
+                    if source.built:
+                        plan.pi_inputs.append(allocation)
+                    plan.warnings.extend(source.warnings)
+
+            def external_cost(
+                t: int, quantity: int
+            ) -> tuple[Decimal | None, Decimal | None]:
+                """Separate consumed input cost from its transportable Jita value."""
+                source = pi_sources.get(t)
+                if source is not None and source.built:
+                    allocation = PiAllocation(source=source, quantity=quantity)
+                    return allocation.cost, allocation.external_value
+                value = self.purchase(t, quantity, reason="input").cost
+                return value, value
+
             for node in reversed(plan.nodes):
                 for job in node_jobs[node.type_id]:
                     dependencies = list(job.dependencies)
@@ -822,11 +906,11 @@ class Planner:
                 for material in node.materials:
                     child = nodes.get(material.type_id)
                     if child is None:
-                        value = self.purchase(
-                            material.type_id, material.quantity, reason="input"
-                        ).cost
+                        value, external_value = external_cost(
+                            material.type_id, material.quantity
+                        )
                         components.append(value)
-                        external_values.append(value)
+                        external_values.append(external_value)
                     else:
                         components.append(
                             None
@@ -842,19 +926,18 @@ class Planner:
                         )
                 for job in node_jobs[node.type_id]:
                     if job.activity in ("copying", "invention"):
-                        values = [
-                            self.purchase(
-                                m.type_id, m.quantity, reason="blueprint preparation"
-                            ).cost
-                            for m in job.inputs
-                        ]
-                        components.extend(values)
-                        external_values.extend(values)
+                        for material in job.inputs:
+                            value, external_value = external_cost(
+                                material.type_id, material.quantity
+                            )
+                            components.append(value)
+                            external_values.append(external_value)
                 node.cost = known_sum(components)
                 node.external_input_value = known_sum(external_values)
             plan.shopping = [
                 self.purchase(t, q, reason=reason)
                 for (t, reason), q in sorted(purchases.items())
+                if t not in pi_sources or not pi_sources[t].built
             ]
             for line in plan.shopping:
                 if line.type_id not in self.data.items:
@@ -869,6 +952,7 @@ class Planner:
             plan.total = known_sum(
                 [line.cost for line in plan.shopping]
                 + [job.total_fee for job in plan.jobs]
+                + [allocation.cost for allocation in plan.pi_inputs]
             )
             plan.unit_cost = None if plan.total is None else plan.total / plan.produced
         except Unavailable as error:
@@ -1085,7 +1169,12 @@ def add_transportation_costs(plan: Plan, *, data: Inputs, factor: Decimal) -> No
         return
     if not plan.produced:
         return
-    external = known_sum(purchase.cost for purchase in plan.shopping)
+    external = known_sum(
+        (
+            *(purchase.cost for purchase in plan.shopping),
+            plan.pi_external_value,
+        )
+    )
     plan.input_transport_cost = None if external is None else external * factor
     jita = next(hub for hub in MARKET_HUBS if hub.system_name == "Jita")
     market = data.markets.get((jita.station_id, plan.type_id))
@@ -1110,6 +1199,9 @@ def build_report(
     broker_fee_rate: Decimal = DEFAULT_BROKER_FEE_RATE,
     transportation_factor: Decimal = DEFAULT_TRANSPORTATION_FACTOR,
     build_cutoff: Decimal = DEFAULT_BUILD_CUTOFF,
+    build_pi: bool = False,
+    pi_p1_p2_tax: Decimal = DEFAULT_FACTORY_TAX,
+    pi_p2_p4_tax: Decimal = DEFAULT_FACTORY_TAX,
     generated_at: datetime | None = None,
 ) -> Report:
     """Collect fixed and mixed-input strategies with all hub sale outcomes."""
@@ -1129,7 +1221,13 @@ def build_report(
     ):
         if not value.is_finite() or value < 0:
             raise ValueError("Prices and indices must be finite and nonnegative.")
-    planner = Planner(data)
+    config = FactoryConfig(p1_p2_tax=pi_p1_p2_tax, p2_p4_tax=pi_p2_p4_tax)
+    planner = Planner(
+        data,
+        pi_config=config if build_pi else None,
+        build_cutoff=build_cutoff,
+        transportation_factor=transportation_factor,
+    )
     plans: list[Plan] = []
     for type_id in sorted(set(product_ids)):
         for strategy in ("buy-all-inputs", "make-all-inputs", "buy-build-inputs"):
@@ -1144,6 +1242,8 @@ def build_report(
                 if strategy == "buy-build-inputs"
                 else planner.plan(type_id, strategy=strategy)
             )
+            if plan.pi_inputs and planner.pi is not None:
+                plan.pi_procurement = planner.pi.procure(tuple(plan.pi_inputs))
             add_transportation_costs(plan, data=data, factor=transportation_factor)
             unit_cost = plan.unit_cost_with_transport
             total_cost = plan.total_with_transport
@@ -1215,4 +1315,6 @@ def build_report(
         broker_fee_rate=broker_fee_rate,
         transportation_factor=transportation_factor,
         build_cutoff=build_cutoff,
+        pi_config=config if build_pi else None,
+        pi_catalog={} if planner.pi is None else planner.pi.catalog,
     )

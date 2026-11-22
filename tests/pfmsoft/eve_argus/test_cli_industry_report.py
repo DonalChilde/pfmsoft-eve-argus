@@ -16,6 +16,8 @@ from typer.testing import CliRunner
 from pfmsoft.eve_argus.cli import app
 from pfmsoft.eve_argus.cli.reports import industry as command
 from pfmsoft.eve_argus.cli.reports._industry_inputs import select_bpo_products
+from pfmsoft.eve_argus.pi.catalog import load_catalog
+from pfmsoft.eve_argus.pi.models import Tier
 from pfmsoft.eve_argus.reports import industry_render
 from pfmsoft.eve_argus.reports.industry import (
     Blueprint,
@@ -353,6 +355,153 @@ def test_mixed_known_branch_is_optimized_despite_unrelated_missing_price(
     assert any("Unpriced terminal input" in warning for warning in plan.warnings)
 
 
+@pytest.fixture
+def pi_inputs(inputs: Inputs) -> Inputs:
+    """Provide a manufactured product supplied with bulk-produced Robotics."""
+    for type_id, material in load_catalog().items():
+        inputs.items[type_id] = Item(
+            type_id=type_id,
+            name=material.name,
+            volume=material.volume,
+        )
+        inputs.input_prices[type_id] = (
+            Decimal(100) if material.tier == Tier.P1 else Decimal(100000)
+        )
+    inputs.blueprints[3] = replace(
+        inputs.blueprints[3], materials=(Material(type_id=9848, quantity=1),)
+    )
+    inputs.originals = (Original(blueprint_id=3, item_id=3, me=0, te=0),)
+    inputs.adjusted_prices[9848] = Decimal(0)
+    inputs.markets[60003760, 2] = Market(
+        station_id=60003760, type_id=2, history_price=Decimal(100)
+    )
+    return inputs
+
+
+def test_pi_industry_costs_do_not_include_surplus_procurement(
+    pi_inputs: Inputs,
+) -> None:
+    """Steady Robotics costs reach manufacturing, while the cash illustration rounds."""
+    disabled = build_report(pi_inputs, product_ids=(2,))
+    assert len(disabled.plans) == 1
+    assert disabled.plans[0].total == Decimal(1000000)
+    report = build_report(pi_inputs, product_ids=(2,), build_pi=True)
+    buy, make, mixed = report.plans
+    assert buy.total == disabled.plans[0].total
+    assert not buy.pi_inputs
+    assert not make.shopping
+    assert make.total == mixed.total == Decimal(59600) / 3 * 10
+    assert make.nodes[0].cost == make.total
+    assert make.input_transport_cost == pytest.approx(Decimal(3520))
+    assert make.output_transport_cost == Decimal(33)
+    assert make.pi_procurement is not None
+    assert make.pi_procurement.total == Decimal(238400)
+    assert make.pi_procurement.input_transport_cost == Decimal(4224)
+    robotics = next(s for s in make.pi_procurement.steps if s.type_id == 9848)
+    assert (robotics.required, robotics.produced, robotics.leftover) == (10, 12, 2)
+    allocated = mixed.total_with_transport
+    outlay = make.pi_procurement.total_with_transport
+    assert allocated is not None and outlay is not None
+    assert allocated < outlay
+
+
+def test_pi_outputs_and_procurement_csv(
+    pi_inputs: Inputs,
+    tmp_path: Path,
+) -> None:
+    """Both presentation formats and distinct CSV grains describe the same ledgers."""
+    report = build_report(pi_inputs, product_ids=(2,), build_pi=True)
+    for text in (render_html(report), render_markdown(report)):
+        assert "PI External Shopping List" in text
+        assert "PI production and leftovers" in text
+        assert "Steady-state PI allocated cost" in text
+        assert "Illustrative" in text
+    paths = write_reports(report, destination=tmp_path)
+    assert tmp_path / "pi-procurement.csv" in paths
+    rows = list(
+        csv.DictReader(
+            io.StringIO((tmp_path / "pi-procurement.csv").read_text(encoding="utf-8"))
+        )
+    )
+    production = [
+        row
+        for row in rows
+        if row["row_kind"] == "production" and row["pi_type_id"] == "9848"
+    ]
+    assert len(production) == 2
+    assert all(row["produced_units"] == "12" for row in production)
+    assert all(row["leftover_units"] == "2" for row in production)
+    summary = list(csv.DictReader(io.StringIO(render_csv(report))))
+    assert summary[1]["build_pi"] == "True"
+    assert Decimal(summary[1]["pi_p1_p2_tax_rate"]) == Decimal(".06")
+
+
+def test_pi_procurement_collision_is_preflighted(
+    pi_inputs: Inputs, tmp_path: Path
+) -> None:
+    """A procurement collision must not leave newly written report companions."""
+    target = tmp_path / "pi-procurement.csv"
+    target.write_text("existing", encoding="utf-8")
+    report = build_report(pi_inputs, product_ids=(2,), build_pi=True)
+    with pytest.raises(FileExistsError):
+        write_reports(report, destination=tmp_path)
+    assert target.read_text(encoding="utf-8") == "existing"
+    assert not (tmp_path / "industry-report.csv").exists()
+    assert not (tmp_path / "html").exists()
+    disabled = build_report(pi_inputs, product_ids=(2,))
+    paths = write_reports(disabled, destination=tmp_path)
+    assert target not in paths
+    assert target.read_text(encoding="utf-8") == "existing"
+    assert "allocated_pi_cost" not in render_csv(disabled)
+
+
+def test_pi_cli_enables_supply_and_passes_factory_rates(
+    pi_inputs: Inputs,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The CLI must pass opt-in collection and both independent rate settings."""
+    read = Mock(return_value=(pi_inputs, (2,)))
+    monkeypatch.setattr(command, "read_inputs", read)
+    monkeypatch.setattr(
+        command, "get_static_database_path", Mock(return_value=tmp_path / "sde")
+    )
+    settings = Mock(spec=EveArgusSettings)
+    settings.corporation_id = 7
+    settings.argus_dynamic_database = tmp_path / "dynamic"
+    settings.market_history_database = tmp_path / "history"
+    result = CliRunner().invoke(
+        app,
+        [
+            "reports",
+            "industry",
+            "--system-id",
+            "30000142",
+            "--to",
+            str(tmp_path),
+            "--type-id",
+            "2",
+            "--build-pi",
+            "--pi-p2-p4-tax",
+            "10",
+        ],
+        obj={SETTINGS_KEY: settings},
+    )
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert read.call_args.kwargs["build_pi"] is True
+    directory = next(tmp_path.glob("industry-*"))
+    assert (directory / "pi-procurement.csv").is_file()
+    assert not (directory / "markdown").exists()
+    rows = list(
+        csv.DictReader(
+            io.StringIO((directory / "industry-report.csv").read_text(encoding="utf-8"))
+        )
+    )
+    assert Decimal(rows[1]["pi_p1_p2_tax_rate"]) == Decimal(".06")
+    assert Decimal(rows[1]["pi_p2_p4_tax_rate"]) == Decimal(".10")
+    assert Decimal(rows[1]["allocated_pi_cost"]) == Decimal(69680) / 3 * 10
+
+
 def test_cli_requires_system_and_valid_rates(tmp_path: Path) -> None:
     """Require a system and reject invalid percentages and conflicting selections."""
     runner = CliRunner()
@@ -369,6 +518,8 @@ def test_cli_requires_system_and_valid_rates(tmp_path: Path) -> None:
         ["--system-id", "123", "--build-cutoff", "-1"],
         ["--system-id", "123", "--build-cutoff", "101"],
         ["--system-id", "123", "--build-cutoff", "nan"],
+        ["--system-id", "123", "--pi-p1-p2-tax", "nan"],
+        ["--system-id", "123", "--pi-p2-p4-tax", "101"],
         ["--system-id", "123", "--owned", "--sample"],
     ):
         assert runner.invoke(app, [*common, *flags]).exit_code == 2

@@ -16,6 +16,8 @@ from pfmsoft.eve_argus.market_history.history_summary import (
     date_range_days,
 )
 from pfmsoft.eve_argus.models.market_hubs import MARKET_HUBS
+from pfmsoft.eve_argus.pi.catalog import load_catalog
+from pfmsoft.eve_argus.pi.models import Tier
 from pfmsoft.eve_argus.reports.corp_blueprints import classify_blueprint_quantity
 from pfmsoft.eve_argus.reports.industry import (
     Blueprint,
@@ -235,6 +237,7 @@ def read_inputs(
     me: int = 10,
     te: int = 20,
     history_stale_days: int = 7,
+    build_pi: bool = False,
 ) -> tuple[Inputs, tuple[int, ...]]:
     """Read only selected snapshots; never fetch, migrate, or initialize schemas."""
     if corporation_id < 1:
@@ -518,11 +521,17 @@ def read_inputs(
         planner = Planner(data)
         needed: set[int] = set()
         seen: set[int] = set()
+        pi_catalog = load_catalog() if build_pi else {}
 
         def visit(t: int) -> None:
             if t in seen:
                 return
             seen.add(t)
+            pi_material = pi_catalog.get(t)
+            if pi_material is not None and pi_material.tier >= Tier.P2:
+                for ingredient in pi_material.inputs:
+                    needed.add(ingredient.type_id)
+                    visit(ingredient.type_id)
             for bp in planner.routes.get(t, ()):
                 needed.update(m.type_id for m in bp.copying_materials)
                 for m in bp.materials:

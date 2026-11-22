@@ -14,6 +14,7 @@ from jinja2 import Environment, PackageLoader, StrictUndefined
 from pfmsoft.eve_argus.helpers.markdown import format_markdown, markdown_cell
 from pfmsoft.eve_argus.helpers.timing import log_timing_block
 from pfmsoft.eve_argus.models.market_hubs import MARKET_HUBS
+from pfmsoft.eve_argus.pi.industry import PiSupply
 from pfmsoft.eve_argus.reports.industry import Outcome, Plan, Report, known_sum
 
 logger = logging.getLogger(__name__)
@@ -30,7 +31,7 @@ def number(value: object) -> str:
 
 def item_name(report: Report, type_id: int) -> str:
     """Resolve static identity, explicitly identifying missing names."""
-    item = report.data.items.get(type_id)
+    item = report.data.items.get(type_id) or report.pi_catalog.get(type_id)
     return f"UNKNOWN {type_id}" if item is None else item.name
 
 
@@ -75,6 +76,17 @@ def render_csv(report: Report) -> str:
             "unit_cost_with_transport": plan.unit_cost_with_transport,
             "invention_cost_basis": "ceil(1/p) attempts per required BPC",
         }
+        if report.pi_config is not None:
+            row.update(
+                {
+                    "build_pi": True,
+                    "pi_p1_p2_tax_rate": report.pi_config.p1_p2_tax,
+                    "pi_p2_p4_tax_rate": report.pi_config.p2_p4_tax,
+                    "allocated_pi_cost": plan.pi_cost,
+                    "allocated_pi_customs": plan.pi_customs_cost,
+                    "allocated_pi_external_input_value": plan.pi_external_value,
+                }
+            )
         for hub in MARKET_HUBS:
             prefix = hub.system_name.casefold()
             market = report.data.markets.get((hub.station_id, plan.type_id))
@@ -117,6 +129,99 @@ def render_csv(report: Report) -> str:
     writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
     writer.writeheader()
     writer.writerows(rows)
+    return stream.getvalue()
+
+
+def render_pi_procurement_csv(report: Report) -> str:
+    """Export whole-cycle purchases/stock separately from steady profitability."""
+    fields: tuple[str, ...] = (
+        "product_type_id",
+        "product_name",
+        "production_strategy",
+        "detail_anchor",
+        "pi_p1_p2_tax_rate",
+        "pi_p2_p4_tax_rate",
+        "row_kind",
+        "pi_type_id",
+        "pi_name",
+        "factory_profile",
+        "purchase_units",
+        "unit_price",
+        "value",
+        "volume_m3",
+        "required_units",
+        "cycles",
+        "produced_units",
+        "leftover_units",
+        "leftover_location",
+        "exported_units",
+        "import_tax",
+        "export_tax",
+        "allocated_pi_cost",
+        "procurement_cost",
+        "procurement_inbound_transport",
+        "procurement_total_with_transport",
+    )
+    stream = io.StringIO(newline="")
+    writer: csv.DictWriter[str] = csv.DictWriter(stream, fieldnames=fields)
+    writer.writeheader()
+    for plan in report.plans:
+        procurement = plan.pi_procurement
+        if procurement is None:
+            continue
+        config = report.pi_config
+        if config is None:
+            raise ValueError("PI procurement requires factory configuration.")
+        base: dict[str, object] = {
+            "product_type_id": plan.type_id,
+            "product_name": item_name(report, plan.type_id),
+            "production_strategy": plan.strategy,
+            "detail_anchor": f"{plan.anchor}-pi-shopping",
+            "pi_p1_p2_tax_rate": config.p1_p2_tax,
+            "pi_p2_p4_tax_rate": config.p2_p4_tax,
+        }
+        for purchase in procurement.shopping:
+            writer.writerow(
+                {
+                    **base,
+                    "row_kind": "purchase",
+                    "pi_type_id": purchase.type_id,
+                    "pi_name": item_name(report, purchase.type_id),
+                    "purchase_units": purchase.quantity,
+                    "unit_price": purchase.unit_price,
+                    "value": purchase.cost,
+                    "volume_m3": report.pi_catalog[purchase.type_id].volume
+                    * purchase.quantity,
+                }
+            )
+        for step in procurement.steps:
+            writer.writerow(
+                {
+                    **base,
+                    "row_kind": "production",
+                    "pi_type_id": step.type_id,
+                    "pi_name": item_name(report, step.type_id),
+                    "factory_profile": step.profile,
+                    "required_units": step.required,
+                    "cycles": step.cycles,
+                    "produced_units": step.produced,
+                    "leftover_units": step.leftover,
+                    "leftover_location": step.leftover_location.value,
+                    "exported_units": step.exported,
+                    "import_tax": step.import_tax,
+                    "export_tax": step.export_tax,
+                }
+            )
+        writer.writerow(
+            {
+                **base,
+                "row_kind": "summary",
+                "allocated_pi_cost": plan.pi_cost,
+                "procurement_cost": procurement.total,
+                "procurement_inbound_transport": procurement.input_transport_cost,
+                "procurement_total_with_transport": procurement.total_with_transport,
+            }
+        )
     return stream.getvalue()
 
 
@@ -174,13 +279,39 @@ def table(
 def dependency_tree(report: Report, plan: Plan) -> str:
     """Show shared manufacturing nodes as references, not duplicate jobs."""
     nodes = {node.type_id: node for node in plan.nodes}
+    pi_sources = {
+        allocation.source.type_id: allocation.source for allocation in plan.pi_inputs
+    }
     shown: set[int] = set()
     lines: list[str] = []
+    shown_pi: set[tuple[int, str, str]] = set()
+
+    def walk_pi(source: PiSupply, indent: str) -> None:
+        name = item_name(report, source.type_id).replace("\n", " ").replace("\r", " ")
+        key = (source.type_id, source.profile, source.boundary.value)
+        if key in shown_pi:
+            lines.append(
+                f"{indent}PI REFERENCE {name} [{source.type_id}] ({source.profile})"
+            )
+            return
+        shown_pi.add(key)
+        lines.append(
+            f"{indent}PI {'MAKE' if source.built else 'BUY'} {name} [{source.type_id}]: "
+            f"{source.profile}, {source.boundary.value}; steady unit cost {number(source.unit_cost)}"
+        )
+        for ingredient in source.inputs:
+            lines.append(
+                f"{indent}  Recipe input: {ingredient.quantity} units per cycle"
+            )
+            walk_pi(ingredient.source, indent + "    ")
 
     def walk(type_id: int, indent: str) -> None:
         name = item_name(report, type_id)
         name = name.replace("\n", " ").replace("\r", " ").replace("`", "'")
         if type_id not in nodes:
+            if type_id in pi_sources:
+                walk_pi(pi_sources[type_id], indent)
+                return
             reason = (
                 " (reaction; buy only)"
                 if type_id in report.data.reaction_products
@@ -403,6 +534,25 @@ def sections(report: Report) -> list[Section]:
                 "Every built input must meet the cutoff; lowest combined cost wins. "
                 "Equal-cost combinations prefer fewer builds. Use a known alternative "
                 "when the other is unavailable; unknowns never become free inputs.",
+                *(
+                    (
+                        f"PI factory supply enabled: P1-to-P2 customs "
+                        f"{number(report.pi_config.p1_p2_tax * 100)}%; upper-tier customs "
+                        f"{number(report.pi_config.p2_p4_tax * 100)}%. Rates are effective "
+                        "user assumptions, including applicable owner/NPC and skill effects. "
+                        "Import uses fixed taxable base × rate / 2; export uses base × rate. "
+                        "Buy P1; produce/export P2 on the producing profile. Upper-tier "
+                        "factories import P2 and direct P1, retain P3 locally for P4, and "
+                        "export supplied P3/P4. No extraction, blueprint charges, capacity, "
+                        "factory setup, or scheduling is priced. Profit uses steady unit "
+                        "supply; the separate whole-cycle PI shopping/stock illustration "
+                        "is not added to profit. Internal hauling is excluded. PI recipes, "
+                        "volumes and customs bases use the packaged reviewed transcription "
+                        "pi/markdown_docs/pi-stats.md, not live SDE schematics.",
+                    )
+                    if report.pi_config is not None
+                    else ()
+                ),
                 "Rounded-up expected-attempt costing: ceil(1/p) per required successful BPC. "
                 "All budgeted attempts consume inputs and incur fees/time. Success is not guaranteed.",
                 "Invented BPC licensed runs come from the static invention product quantity. "
@@ -632,11 +782,14 @@ def plan_sections(report: Report, plan: Plan) -> list[Section]:
     data = report.data
     by_job = {job.job_id: job for job in plan.jobs}
     nodes = {n.type_id: n for n in plan.nodes}
+    pi_sources = {a.source.type_id: a.source for a in plan.pi_inputs}
 
     def input_unit_price(*, type_id: int, activity: str) -> Decimal | None:
         child = nodes.get(type_id) if activity == "manufacturing" else None
         if child is not None:
             return None if child.cost is None else child.cost / child.required
+        if type_id in pi_sources:
+            return pi_sources[type_id].unit_cost
         return data.input_prices.get(type_id)
 
     outcomes: dict[int, list[Outcome]] = {o.station_id: [] for o in plan.outcomes}
@@ -716,6 +869,7 @@ def plan_sections(report: Report, plan: Plan) -> list[Section]:
                 ),
             )
         )
+    result.extend(pi_sections(report, plan))
     activity_groups = [
         (activity, [j for j in plan.jobs if j.activity == activity])
         for activity in ("copying", "invention", "manufacturing")
@@ -857,7 +1011,11 @@ def plan_sections(report: Report, plan: Plan) -> list[Section]:
                     item_name(report, m.type_id),
                     m.quantity,
                     volume,
-                    "internal production transfer" if child else "Jita sell 5%",
+                    "steady-state PI supply"
+                    if m.type_id in pi_sources
+                    else "internal production transfer"
+                    if child
+                    else "Jita sell 5%",
                     price,
                     value,
                 )
@@ -936,8 +1094,16 @@ def plan_sections(report: Report, plan: Plan) -> list[Section]:
             paragraphs=(
                 "No BPC/component transfer value is added again. Unknown required "
                 "inputs invalidate the total rather than producing a partial quote.",
-                "Inbound transportation = external shopping-list value at Jita "
-                "sell 5% × transportation factor. Outbound transportation = produced "
+                (
+                    "Inbound transportation = (ordinary external shopping-list value "
+                    "+ allocated steady PI external Jita input value) × transportation "
+                    "factor, not the rounded PI procurement bill. PI customs are "
+                    "included in PI supply cost; internal PI hauling is excluded. "
+                    if report.pi_config is not None
+                    else "Inbound transportation = external shopping-list value at Jita "
+                    "sell 5% × transportation factor. "
+                )
+                + "Outbound transportation = produced "
                 "units × Jita regional historical average × transportation factor. "
                 "Production cost excludes transportation; profit and return use "
                 "the total cost including both legs.",
@@ -951,6 +1117,21 @@ def plan_sections(report: Report, plan: Plan) -> list[Section]:
                             external,
                         ),
                         ("Installation charges across all jobs ISK", job_fees),
+                        *(
+                            (
+                                ("Steady-state PI allocated cost ISK", plan.pi_cost),
+                                (
+                                    "PI customs included in steady cost ISK",
+                                    plan.pi_customs_cost,
+                                ),
+                                (
+                                    "Attributed PI external Jita input value ISK",
+                                    plan.pi_external_value,
+                                ),
+                            )
+                            if report.pi_config is not None
+                            else ()
+                        ),
                         ("Allocated production cost ISK", plan.total),
                         ("Attributed produced units", plan.produced or None),
                         ("Unit cost ISK", plan.unit_cost),
@@ -965,6 +1146,153 @@ def plan_sections(report: Report, plan: Plan) -> list[Section]:
                             "Unit cost incl. transportation ISK",
                             plan.unit_cost_with_transport,
                         ),
+                    ),
+                ),
+            ),
+        )
+    )
+    return result
+
+
+def pi_sections(report: Report, plan: Plan) -> list[Section]:
+    """Present attributed unit supply separately from illustrative purchases/stock."""
+    result: list[Section] = []
+    if plan.pi_decisions:
+        result.append(
+            Section(
+                title="PI steady-state sourcing",
+                anchor=f"{plan.anchor}-pi-sourcing",
+                level=4,
+                paragraphs=(
+                    "Unit costs include upstream purchases and customs. External inbound "
+                    "transport is allocated separately. Procurement rounding does not "
+                    "change these costs or the buy/build decision.",
+                ),
+                tables=(
+                    table(
+                        (
+                            "Material",
+                            "Consumed units",
+                            "Source",
+                            "Steady unit cost ISK",
+                            "Allocated production ISK",
+                            "Reason",
+                        ),
+                        (
+                            (
+                                item_name(report, a.source.type_id),
+                                a.quantity,
+                                a.source.profile,
+                                a.source.unit_cost,
+                                a.cost,
+                                a.source.reason,
+                            )
+                            for a in sorted(
+                                plan.pi_decisions,
+                                key=lambda a: product_sort_key(
+                                    report, type_id=a.source.type_id
+                                ),
+                            )
+                        ),
+                    ),
+                ),
+            )
+        )
+    procurement = plan.pi_procurement
+    if procurement is None:
+        return result
+    result.append(
+        Section(
+            title="PI External Shopping List",
+            anchor=f"{plan.anchor}-pi-shopping",
+            level=4,
+            paragraphs=(
+                "Illustrative whole-cycle procurement for this product/strategy only. "
+                "Do not add this expenditure to steady-state profitability or sum "
+                "alternative strategy lists. No inventory, capacity, scheduling, or "
+                "internal transportation is assumed.",
+                f"Procurement purchases plus customs: {number(procurement.total)} ISK. "
+                f"External inbound transport: {number(procurement.input_transport_cost)} ISK. "
+                f"Total illustrative outlay: {number(procurement.total_with_transport)} ISK.",
+            ),
+            tables=(
+                table(
+                    (
+                        "Material",
+                        "Whole units to buy",
+                        "m3",
+                        "Jita sell 5% / unit",
+                        "Purchase ISK",
+                    ),
+                    (
+                        (
+                            item_name(report, p.type_id),
+                            p.quantity,
+                            report.pi_catalog[p.type_id].volume * p.quantity,
+                            p.unit_price,
+                            p.cost,
+                        )
+                        for p in sorted(
+                            procurement.shopping,
+                            key=lambda p: product_sort_key(report, type_id=p.type_id),
+                        )
+                    ),
+                ),
+            ),
+            raw_text="\n".join(
+                f"{item_name(report, p.type_id)}  {p.quantity}"
+                for p in sorted(
+                    procurement.shopping,
+                    key=lambda p: product_sort_key(report, type_id=p.type_id),
+                )
+            ),
+        )
+    )
+    result.append(
+        Section(
+            title="PI production and leftovers",
+            anchor=f"{plan.anchor}-pi-stock",
+            level=4,
+            paragraphs=(
+                "Required units are consumed by this illustration; excess output is "
+                "stock for other operations, not waste or an immediate profit credit. "
+                "Same-profile demands share whole cycles. Surplus stays on-planet when "
+                "there is local demand; otherwise the produced stock is exported.",
+            ),
+            tables=(
+                table(
+                    (
+                        "Material",
+                        "Factory profile",
+                        "Required / consumed",
+                        "Whole cycles",
+                        "Produced",
+                        "Left over",
+                        "Stock boundary",
+                        "Exported",
+                        "Import ISK",
+                        "Export ISK",
+                    ),
+                    (
+                        (
+                            item_name(report, s.type_id),
+                            s.profile,
+                            s.required,
+                            s.cycles,
+                            s.produced,
+                            s.leftover,
+                            s.leftover_location.value,
+                            s.exported,
+                            s.import_tax,
+                            s.export_tax,
+                        )
+                        for s in sorted(
+                            procurement.steps,
+                            key=lambda s: (
+                                product_sort_key(report, type_id=s.type_id),
+                                s.profile,
+                            ),
+                        )
                     ),
                 ),
             ),
@@ -1241,6 +1569,11 @@ def write_reports(
     paths = (
         destination / "industry-report.csv",
         *(
+            (destination / "pi-procurement.csv",)
+            if report.pi_config is not None
+            else ()
+        ),
+        *(
             destination / folder / f"{stem}.{extension}"
             for folder, extension in formats
             for stem in pages
@@ -1255,6 +1588,10 @@ def write_reports(
             raise FileExistsError(f"Report exists: {path}; use --overwrite.")
     with log_timing_block(logger=logger, label="industry.csv", level=logging.INFO):
         rendered = {destination / "industry-report.csv": render_csv(report)}
+        if report.pi_config is not None:
+            rendered[destination / "pi-procurement.csv"] = render_pi_procurement_csv(
+                report
+            )
     for folder, extension in formats:
         with log_timing_block(
             logger=logger, label=f"industry.{folder}", level=logging.INFO
