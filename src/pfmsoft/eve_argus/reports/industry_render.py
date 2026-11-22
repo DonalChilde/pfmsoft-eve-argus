@@ -2,6 +2,7 @@
 
 import csv
 import io
+import logging
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
@@ -11,8 +12,11 @@ from pathlib import Path
 from jinja2 import Environment, PackageLoader, StrictUndefined
 
 from pfmsoft.eve_argus.helpers.markdown import format_markdown, markdown_cell
+from pfmsoft.eve_argus.helpers.timing import log_timing_block
 from pfmsoft.eve_argus.models.market_hubs import MARKET_HUBS
 from pfmsoft.eve_argus.reports.industry import Outcome, Plan, Report, known_sum
+
+logger = logging.getLogger(__name__)
 
 
 def number(value: object) -> str:
@@ -237,16 +241,12 @@ def sales_row(outcome: Outcome) -> tuple[object, ...]:
     )
 
 
-def group_sales_summary(report: Report, *, group_id: int | None) -> Table:
-    """Compare this group's strategies using only Jita sell-order outcomes."""
+def group_sales_summary(report: Report, *, plans: Iterable[Plan]) -> Table:
+    """Compare alphabetically ordered group plans using Jita sell-order outcomes."""
     jita = next(hub for hub in MARKET_HUBS if hub.system_name == "Jita")
     candidates = [
         (plan, outcome)
-        for plan in sorted(
-            report.plans,
-            key=lambda plan: product_sort_key(report, type_id=plan.type_id),
-        )
-        if report.data.items[plan.type_id].group_id == group_id
+        for plan in plans
         for outcome in plan.outcomes
         if outcome.station_id == jita.station_id and outcome.basis == "sell_5pct"
     ]
@@ -413,6 +413,9 @@ def sections(report: Report) -> list[Section]:
         report.plans,
         key=lambda plan: product_sort_key(report, type_id=plan.type_id),
     )
+    plans_by_product: dict[int, list[Plan]] = defaultdict(list)
+    for plan in index_plans:
+        plans_by_product[plan.type_id].append(plan)
     index_links: dict[tuple[int, int], str] = {}
     index_anchors: dict[tuple[int, int], str] = {}
     indexed_products: set[int] = set()
@@ -459,12 +462,8 @@ def sections(report: Report) -> list[Section]:
             ),
         )
     )
-    for type_id in sorted(
-        {p.type_id for p in report.plans},
-        key=lambda type_id: product_sort_key(report, type_id=type_id),
-    ):
+    for type_id, plans in plans_by_product.items():
         item = data.items[type_id]
-        plans = [p for p in report.plans if p.type_id == type_id]
         result.append(
             Section(
                 title=item.name,
@@ -906,6 +905,12 @@ def render_html(report: Report) -> str:
 
 def report_pages(report: Report) -> dict[str, list[Section]]:
     """Partition presentation sections by static group, preserving each story."""
+    plans_by_group: dict[int | None, list[Plan]] = defaultdict(list)
+    for plan in sorted(
+        report.plans,
+        key=lambda plan: product_sort_key(report, type_id=plan.type_id),
+    ):
+        plans_by_group[report.data.items[plan.type_id].group_id].append(plan)
     pages: dict[str, list[Section]] = {
         "index": [],
         "profit-opportunities": [],
@@ -1020,7 +1025,11 @@ def report_pages(report: Report) -> dict[str, list[Section]]:
                     Section(
                         title=f"{item.group_name} products",
                         anchor=current,
-                        tables=(group_sales_summary(report, group_id=item.group_id),),
+                        tables=(
+                            group_sales_summary(
+                                report, plans=plans_by_group[item.group_id]
+                            ),
+                        ),
                     )
                 ]
         if not current:
@@ -1045,6 +1054,8 @@ def render_pages(pages: dict[str, list[Section]], *, extension: str) -> dict[str
         (content[0].title, f"{stem}.{extension}") for stem, content in pages.items()
     )
     rendered: dict[str, str] = {}
+    env = environment()
+    template = env.get_template(f"report.{extension}.jinja2")
     for stem, content in pages.items():
 
         def href(anchor: str, *, current: str = stem) -> str:
@@ -1055,7 +1066,6 @@ def render_pages(pages: dict[str, list[Section]], *, extension: str) -> dict[str
                 f"#{anchor}" if target == current else f"{target}.{extension}#{anchor}"
             )
 
-        env = environment()
         env.filters["href"] = href  # type: ignore[reportUnknownMemberType]
         grouped_navigation: dict[tuple[int | None, str], list[tuple[str, str]]] = (
             defaultdict(list)
@@ -1065,7 +1075,7 @@ def render_pages(pages: dict[str, list[Section]], *, extension: str) -> dict[str
                 grouped_navigation[section.category_id, section.category_name].append(
                     (section.title, f"#{section.anchor}")
                 )
-        text = env.get_template(f"report.{extension}.jinja2").render(
+        text = template.render(
             sections=content,
             page_title=content[0].title,
             navigation=tuple(
@@ -1107,39 +1117,55 @@ def render_pages(pages: dict[str, list[Section]], *, extension: str) -> dict[str
 
 
 def write_reports(
-    report: Report, *, destination: Path, overwrite: bool = False
+    report: Report,
+    *,
+    destination: Path,
+    overwrite: bool = False,
+    markdown: bool = False,
 ) -> tuple[Path, ...]:
-    """Render/preflight before writing; writes are not a multi-file transaction."""
+    """Write CSV/HTML and optional Markdown after rendering/preflighting all files."""
     if destination.is_symlink() or destination.exists() and not destination.is_dir():
         raise ValueError(f"Destination is not a directory: {destination}")
     for parent in destination.parents:
         if parent.exists() and not parent.is_dir():
             raise ValueError(f"Destination parent is not a directory: {parent}")
-    pages = report_pages(report)
+    with log_timing_block(
+        logger=logger, label="industry.presentation", level=logging.INFO
+    ):
+        pages = report_pages(report)
+    formats = (
+        (("markdown", "md"), ("html", "html")) if markdown else (("html", "html"),)
+    )
     paths = (
         destination / "industry-report.csv",
         *(
             destination / folder / f"{stem}.{extension}"
-            for folder, extension in (("markdown", "md"), ("html", "html"))
+            for folder, extension in formats
             for stem in pages
         ),
     )
-    for folder in (destination / "markdown", destination / "html"):
-        if folder.is_symlink() or folder.exists() and not folder.is_dir():
-            raise ValueError(f"Destination is not a directory: {folder}")
+    for folder, _ in formats:
+        directory = destination / folder
+        if directory.is_symlink() or directory.exists() and not directory.is_dir():
+            raise ValueError(f"Destination is not a directory: {directory}")
     for path in paths:
         if path.is_symlink() or path.exists() and (not overwrite or not path.is_file()):
             raise FileExistsError(f"Report exists: {path}; use --overwrite.")
-    rendered = {destination / "industry-report.csv": render_csv(report)}
-    for folder, extension in (("markdown", "md"), ("html", "html")):
-        rendered.update(
-            (destination / folder / name, text)
-            for name, text in render_pages(pages, extension=extension).items()
-        )
-    for path, text in rendered.items():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open(
-            "w" if overwrite else "x", encoding="utf-8", newline=""
-        ) as stream:
-            stream.write(text)
+    with log_timing_block(logger=logger, label="industry.csv", level=logging.INFO):
+        rendered = {destination / "industry-report.csv": render_csv(report)}
+    for folder, extension in formats:
+        with log_timing_block(
+            logger=logger, label=f"industry.{folder}", level=logging.INFO
+        ):
+            rendered.update(
+                (destination / folder / name, text)
+                for name, text in render_pages(pages, extension=extension).items()
+            )
+    with log_timing_block(logger=logger, label="industry.write", level=logging.INFO):
+        for path, text in rendered.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open(
+                "w" if overwrite else "x", encoding="utf-8", newline=""
+            ) as stream:
+                stream.write(text)
     return paths

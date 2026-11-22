@@ -2,6 +2,8 @@
 
 import csv
 import io
+import logging
+from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -23,6 +25,8 @@ from pfmsoft.eve_argus.reports.industry import (
     Market,
     Material,
     Original,
+    Planner,
+    Unavailable,
     build_report,
     rounded_attempts,
 )
@@ -85,14 +89,23 @@ def test_cli_requires_system_and_valid_rates(tmp_path: Path) -> None:
         assert runner.invoke(app, [*common, *flags]).exit_code == 2
 
 
+@pytest.mark.parametrize("markdown", [False, True])
 def test_cli_generates_linked_outputs_and_keeps_warnings(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, inputs: Inputs
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    inputs: Inputs,
+    caplog: pytest.LogCaptureFixture,
+    *,
+    markdown: bool,
 ) -> None:
     """Use selected settings and options to render one timestamped artifact set."""
     inputs.warnings.append("Synthetic warning")
     read = Mock(return_value=(inputs, (2,)))
     monkeypatch.setattr(command, "read_inputs", read)
     monkeypatch.setattr(command, "get_static_database_path", lambda _: tmp_path / "sde")
+    formatter = Mock(wraps=industry_render.format_markdown)
+    monkeypatch.setattr(industry_render, "format_markdown", formatter)
+    caplog.set_level(logging.INFO)
     settings = Mock(spec=EveArgusSettings)
     settings.corporation_id = 7
     settings.argus_dynamic_database = tmp_path / "dynamic"
@@ -113,6 +126,7 @@ def test_cli_generates_linked_outputs_and_keeps_warnings(
             "--broker-fee",
             "2",
             "--quiet",
+            *(["--markdown"] if markdown else []),
         ],
         obj={SETTINGS_KEY: settings},
     )
@@ -129,10 +143,62 @@ def test_cli_generates_linked_outputs_and_keeps_warnings(
     html = (directory / "html" / "index.html").read_text(encoding="utf-8")
     assert "group-9.html" in html
     assert (directory / "html" / "group-9.html").is_file()
-    assert (directory / "markdown" / "index.md").is_file()
+    assert (directory / "markdown" / "index.md").is_file() == markdown
+    assert (directory / "markdown").exists() == markdown
+    assert bool(formatter.call_count) == markdown
+    phase_timings = {
+        message.split()[1].removeprefix("label="): float(
+            message.split()[2].removeprefix("elapsed=")
+        )
+        for record in caplog.records
+        if (message := record.getMessage()).startswith("timing label=industry.")
+    }
+    assert set(phase_timings) == {
+        "industry.read_inputs",
+        "industry.build_report",
+        "industry.presentation",
+        "industry.csv",
+        "industry.html",
+        "industry.write",
+        *(("industry.markdown",) if markdown else ()),
+    }
+    assert all(elapsed >= 0 for elapsed in phase_timings.values())
     assumptions = (directory / "html" / "assumptions.html").read_text(encoding="utf-8")
     assert "Jita" in assumptions
     assert "station service" in assumptions.lower()
+
+
+@pytest.mark.parametrize("extension", ["html", "md"])
+def test_page_rendering_reuses_compiled_template(
+    inputs: Inputs, monkeypatch: pytest.MonkeyPatch, *, extension: str
+) -> None:
+    """Compile once for multiple pages while preserving local and remote links."""
+    pages = industry_render.report_pages(build_report(inputs, product_ids=(2,)))
+    env = industry_render.environment()
+    compile_template = Mock(wraps=env.compile)
+    monkeypatch.setattr(env, "compile", compile_template)
+    factory = Mock(return_value=env)
+    monkeypatch.setattr(industry_render, "environment", factory)
+    rendered = industry_render.render_pages(pages, extension=extension)
+    factory.assert_called_once_with()
+    assert compile_template.call_count == 1
+    assert f"group-9.{extension}#item-2" in rendered[f"index.{extension}"]
+    assert f"index.{extension}#index-item-2" in rendered[f"group-9.{extension}"]
+    assert "#production-2-buy-all-inputs" in rendered[f"group-9.{extension}"]
+
+
+def test_disabled_markdown_does_not_preflight_existing_markdown_path(
+    tmp_path: Path, inputs: Inputs
+) -> None:
+    """Only check requested formats, leaving previous Markdown artifacts intact."""
+    markdown_path = tmp_path / "markdown"
+    markdown_path.write_text("Existing artifact", encoding="utf-8")
+    report = build_report(inputs, product_ids=(2,))
+    paths = write_reports(report, destination=tmp_path)
+    assert all(path.suffix != ".md" for path in paths)
+    assert markdown_path.read_text(encoding="utf-8") == "Existing artifact"
+    with pytest.raises(ValueError, match="Destination is not a directory"):
+        write_reports(report, destination=tmp_path, markdown=True, overwrite=True)
 
 
 def test_history_staleness_boundary(inputs: Inputs) -> None:
@@ -421,6 +487,52 @@ def test_invention_costs_and_t2_ship_batch(inputs: Inputs) -> None:
     assert plan.total is not None
 
 
+@pytest.mark.parametrize("owned_routes", [0, 1, 2])
+def test_invention_lookup_indexes_once_and_preserves_ambiguity(
+    inputs: Inputs, *, owned_routes: int
+) -> None:
+    """Avoid rescanning invention records on repeated blueprint-access checks."""
+
+    class CountedInventions(tuple[Invention, ...]):
+        iterations: int = 0
+
+        def __iter__(self) -> Iterator[Invention]:
+            self.iterations += 1
+            return super().__iter__()
+
+    inputs.items[6] = Item(type_id=6, name="Invented product", family="t2")
+    blueprint = replace(inputs.blueprints[3], blueprint_id=7, product_id=6)
+    inputs.blueprints[7] = blueprint
+    route = Invention(
+        source_blueprint_id=3,
+        target_blueprint_id=7,
+        base_probability=Decimal("0.3"),
+        licensed_runs=10,
+        seconds=60,
+        materials=(),
+    )
+    inventions = CountedInventions(
+        (
+            route,
+            replace(route, source_blueprint_id=5),
+            replace(route, target_blueprint_id=999),
+        )
+    )
+    inputs.inventions = inventions
+    inputs.originals = tuple(
+        Original(blueprint_id=bp_id, item_id=bp_id, me=10, te=20)
+        for bp_id in (3, 5)[:owned_routes]
+    )
+    planner = Planner(inputs)
+    for _ in range(3):
+        if owned_routes == 1:
+            assert planner.blueprint_access(blueprint)[1] is route
+        else:
+            with pytest.raises(Unavailable, match="Missing BPO or ambiguous"):
+                planner.blueprint_access(blueprint)
+    assert inventions.iterations == 1
+
+
 def test_opportunity_threshold_uses_unrounded_return(inputs: Inputs) -> None:
     """Include the exact 20 percent boundary but not a lower history return."""
     plan = build_report(inputs, product_ids=(2,)).plans[0]
@@ -476,4 +588,23 @@ def test_render_failure_writes_nothing(
     destination = tmp_path / "report"
     with pytest.raises(ValueError, match="renderer failure"):
         write_reports(build_report(inputs, product_ids=(2,)), destination=destination)
+    assert not destination.exists()
+
+
+def test_optional_markdown_failure_writes_nothing(
+    tmp_path: Path, inputs: Inputs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Finish rendering every requested format before writing any output."""
+    monkeypatch.setattr(
+        industry_render,
+        "format_markdown",
+        Mock(side_effect=ValueError("Markdown formatting failed")),
+    )
+    destination = tmp_path / "report"
+    with pytest.raises(ValueError, match="Markdown formatting failed"):
+        write_reports(
+            build_report(inputs, product_ids=(2,)),
+            destination=destination,
+            markdown=True,
+        )
     assert not destination.exists()

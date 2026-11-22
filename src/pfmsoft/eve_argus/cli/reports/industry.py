@@ -17,7 +17,8 @@ from pfmsoft.eve_argus.cli.helpers import (
 )
 from pfmsoft.eve_argus.cli.reports._industry_inputs import DatabasePaths, read_inputs
 from pfmsoft.eve_argus.helpers.file_safe_string import file_safe_string
-from pfmsoft.eve_argus.reports.industry import Planner, build_report
+from pfmsoft.eve_argus.helpers.timing import log_timing_block
+from pfmsoft.eve_argus.reports.industry import build_report
 from pfmsoft.eve_argus.reports.industry_render import write_reports
 
 logger = logging.getLogger(__name__)
@@ -68,6 +69,12 @@ def industry(
             "--history-stale", min=0, help="History receipt age threshold in days."
         ),
     ] = 7,
+    markdown: Annotated[
+        bool,
+        typer.Option(
+            "--markdown", help="Also generate Markdown pages (slower); CSV/HTML always."
+        ),
+    ] = False,
     overwrite: Annotated[
         bool, typer.Option("--overwrite", help="Replace existing report files.")
     ] = False,
@@ -102,28 +109,35 @@ def industry(
     destination = to / f"industry-{resolved_id}-{system_id}-{timestamp}"
     try:
         messenger.print("Reading stored industry and market snapshots...", markup=False)
-        data, selected = read_inputs(
-            DatabasePaths(
-                static=get_static_database_path(settings),
-                dynamic=settings.argus_dynamic_database,
-                history=settings.market_history_database,
-            ),
-            corporation_id=resolved_id,
-            system_id=system_id,
-            generated_at=generated_at,
-            product_ids=tuple(type_id or ()),
-            selection="owned" if owned else "not-owned" if not_owned else "sample",
-            me=me,
-            te=te,
-            history_stale_days=history_stale,
-        )
-        report = build_report(
-            data,
-            product_ids=selected,
-            sales_tax_rate=rates[0] / 100,
-            broker_fee_rate=rates[1] / 100,
-            generated_at=generated_at,
-        )
+        with log_timing_block(
+            logger=logger, label="industry.read_inputs", level=logging.INFO
+        ):
+            data, selected = read_inputs(
+                DatabasePaths(
+                    static=get_static_database_path(settings),
+                    dynamic=settings.argus_dynamic_database,
+                    history=settings.market_history_database,
+                ),
+                corporation_id=resolved_id,
+                system_id=system_id,
+                generated_at=generated_at,
+                product_ids=tuple(type_id or ()),
+                selection="owned" if owned else "not-owned" if not_owned else "sample",
+                me=me,
+                te=te,
+                history_stale_days=history_stale,
+            )
+        messenger.print("Calculating production estimates...", markup=False)
+        with log_timing_block(
+            logger=logger, label="industry.build_report", level=logging.INFO
+        ):
+            report = build_report(
+                data,
+                product_ids=selected,
+                sales_tax_rate=rates[0] / 100,
+                broker_fee_rate=rates[1] / 100,
+                generated_at=generated_at,
+            )
         for warning in data.warnings:
             errors.print(f"Warning: {warning}", markup=False)
         for source in data.sources:
@@ -132,14 +146,17 @@ def industry(
                     f"Warning: stale source: {source.label}, {source.received_at}",
                     markup=False,
                 )
-        planner = Planner(data)
         for plan in report.plans:
             for warning in plan.warnings:
                 errors.print(
-                    f"Warning [{planner.identity(plan.type_id)}/{plan.strategy}]: {warning}",
+                    f"Warning [{data.items[plan.type_id].name} ({plan.type_id})/"
+                    f"{plan.strategy}]: {warning}",
                     markup=False,
                 )
-        paths = write_reports(report, destination=destination, overwrite=overwrite)
+        messenger.print("Rendering and writing report files...", markup=False)
+        paths = write_reports(
+            report, destination=destination, overwrite=overwrite, markdown=markdown
+        )
     except (OSError, sqlite3.Error, ValueError, TemplateError) as error:
         logger.error("Industry report failed: %s", error)
         errors.print(f"Error: {error}", markup=False, soft_wrap=True)

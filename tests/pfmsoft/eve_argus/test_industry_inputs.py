@@ -13,6 +13,7 @@ from typer.testing import CliRunner
 from pfmsoft.eve_argus.cli import app
 from pfmsoft.eve_argus.cli.reports import industry as command
 from pfmsoft.eve_argus.cli.reports._industry_inputs import DatabasePaths, read_inputs
+from pfmsoft.eve_argus.dynamic import read as dynamic_read
 from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -138,6 +139,52 @@ def test_snapshot_scopes_and_selected_system(paths: DatabasePaths) -> None:
     assert [hashlib.sha256(path.read_bytes()).digest() for path in files] == before
 
 
+def test_invention_price_closure_includes_source_and_preparation_inputs(
+    paths: DatabasePaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep source EIV, copying and invention inputs while excluding other recipes."""
+    with sqlite3.connect(paths.static) as db:
+        db.executescript("""
+            INSERT INTO types(type_id, group_id, name, portion_size, published,
+                tech_level) VALUES
+                (3, 1, 'Copying input', 1, 1, 1),
+                (4, 1, 'Invention input', 1, 1, 1),
+                (5, 1, 'Invented input', 1, 1, 1),
+                (6, 1, 'Unrelated input', 1, 1, 1),
+                (200, 1, 'Invented product', 1, 1, 2),
+                (300, 1, 'Unrelated product', 1, 1, 1),
+                (1200, 1, 'Invented blueprint', 1, 1, 2),
+                (1300, 1, 'Unrelated blueprint', 1, 1, 1);
+            INSERT INTO blueprints VALUES (1200, 100), (1300, 100);
+            INSERT INTO blueprint_activities VALUES
+                (1100, 'invention', 60), (1200, 'manufacturing', 600),
+                (1300, 'manufacturing', 600), (1300, 'copying', 60);
+            INSERT INTO blueprint_activity_products
+                (blueprint_type_id, activity, product_type_id, quantity, probability)
+                VALUES (1100, 'invention', 1200, 10, 0.3),
+                       (1200, 'manufacturing', 200, 1, NULL),
+                       (1300, 'manufacturing', 300, 1, NULL);
+            INSERT INTO blueprint_activity_materials VALUES
+                (1100, 'copying', 3, 1), (1100, 'invention', 4, 1),
+                (1200, 'manufacturing', 5, 2),
+                (1300, 'manufacturing', 6, 2);
+        """)
+    summary = Mock(wraps=dynamic_read.calculate_market_order_summary)
+    monkeypatch.setattr(dynamic_read, "calculate_market_order_summary", summary)
+    data, selected = read_inputs(
+        paths, corporation_id=7, system_id=999, generated_at=NOW, product_ids=(200,)
+    )
+    assert selected == (200,)
+    assert [call.kwargs["type_id"] for call in summary.call_args_list] == [
+        1,
+        3,
+        4,
+        5,
+        200,
+    ]
+    assert data.input_prices[1] == 4
+
+
 def test_invalid_system_and_missing_history(
     paths: DatabasePaths, tmp_path: Path
 ) -> None:
@@ -188,6 +235,7 @@ def test_real_cli_with_synthetic_snapshots(
             "999",
             "--type-id",
             "100",
+            "--markdown",
             "--quiet",
         ],
         obj={SETTINGS_KEY: settings},

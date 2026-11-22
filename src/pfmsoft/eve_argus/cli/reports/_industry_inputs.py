@@ -515,6 +515,7 @@ def read_inputs(
         if any(t not in items for t in selected):
             raise ValueError("Requested product type not found in static data.")
         # Bound price lookups to the selected dependency closure, including source EIV.
+        planner = Planner(data)
         needed: set[int] = set()
         seen: set[int] = set()
 
@@ -522,19 +523,18 @@ def read_inputs(
             if t in seen:
                 return
             seen.add(t)
-            for bp in bps.values():
-                if bp.product_id != t:
-                    continue
+            for bp in planner.routes.get(t, ()):
                 needed.update(m.type_id for m in bp.copying_materials)
                 for m in bp.materials:
                     needed.add(m.type_id)
                     visit(m.type_id)
-                for route in inventions:
-                    if route.target_blueprint_id == bp.blueprint_id:
-                        needed.update(m.type_id for m in route.materials)
-                        source_bp = bps.get(route.source_blueprint_id)
-                        if source_bp:
-                            visit(source_bp.product_id)
+                for route in planner.inventions_by_target.get(bp.blueprint_id, ()):
+                    needed.update(m.type_id for m in route.materials)
+                    source_bp = bps.get(route.source_blueprint_id)
+                    if source_bp:
+                        visit(source_bp.product_id)
+
+        selected_set = set(selected)
 
         for t in selected:
             visit(t)
@@ -550,7 +550,7 @@ def read_inputs(
                     source(response, label=f"{hub.system_name} station orders")
                 )
             for t in sorted(
-                set(selected) | (needed if hub.system_name == "Jita" else set())
+                selected_set | (needed if hub.system_name == "Jita" else set())
             ):
                 buy, sell = (
                     (None, None)
@@ -564,7 +564,7 @@ def read_inputs(
                 )
                 if hub.system_name == "Jita" and sell is not None:
                     data.input_prices[t] = sell.five_price
-                if t not in selected:
+                if t not in selected_set:
                     continue
                 market = (
                     history_market(

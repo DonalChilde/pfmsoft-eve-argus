@@ -761,8 +761,8 @@ and broker fees to sell and history scenarios. Return is profit divided by
 production cost. Prices and depth are indicative, not execution guarantees.
 
 Each run creates an `industry-<corporation>-<system>-<generated timestamp>`
-directory under `--to`, with `industry-report.csv` and linked `markdown/` and
-`html/` page sets. Open either index; the Profit Opportunities pages show
+directory under `--to`, with `industry-report.csv` and linked `html/` pages.
+Open the HTML index; the Profit Opportunities pages show
 history-price scenarios with at least 20% unrounded return. CSV retains full
 calculation precision; detail displays two decimals. Each detailed product-group
 page starts with a Sales Data Summary containing only Jita `sell_5pct` outcomes
@@ -774,6 +774,17 @@ sales summaries, and index tables. Index table headings link to the correspondin
 product-group detail page. `--overwrite` permits replacing colliding files, but
 does not remove obsolete files. All files render before writing; filesystem
 failures may leave partial output.
+
+Markdown is opt-in: add `--markdown` to also generate linked `markdown/` pages.
+Markdown tables still use the shared formatter, which can add substantial time
+for large owned-BPO reports. Without the flag, no Markdown pages are rendered,
+formatted, or written; existing Markdown artifacts are left untouched.
+
+INFO-level timing logs record input loading (`industry.read_inputs`), production
+calculations (`industry.build_report`), presentation (`industry.presentation`),
+CSV/HTML rendering (`industry.csv`, `industry.html`), optional Markdown rendering
+(`industry.markdown`), and file writing (`industry.write`). `--quiet` suppresses
+console progress, not logging, warnings, or errors.
 
 ## Corporation industry jobs report
 

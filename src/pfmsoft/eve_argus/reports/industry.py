@@ -330,6 +330,9 @@ class Planner:
                     f"Invalid recipe output/copy limit: {self.identity(bp.blueprint_id)}"
                 )
             self.routes[bp.product_id].append(bp)
+        self.inventions_by_target: dict[int, list[Invention]] = defaultdict(list)
+        for invention in data.inventions:
+            self.inventions_by_target[invention.target_blueprint_id].append(invention)
         self.originals: dict[int, Original] = {}
         for original in sorted(
             data.originals, key=lambda o: (-o.me, -o.te, -o.quantity, o.item_id or 0)
@@ -365,9 +368,8 @@ class Planner:
         if item.family.startswith("t2"):
             routes = [
                 route
-                for route in self.data.inventions
-                if route.target_blueprint_id == bp.blueprint_id
-                and route.source_blueprint_id in self.originals
+                for route in self.inventions_by_target.get(bp.blueprint_id, ())
+                if route.source_blueprint_id in self.originals
             ]
             if len(routes) != 1:
                 raise Unavailable(
