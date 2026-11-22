@@ -19,6 +19,7 @@ D = Decimal
 ZERO = D(0)
 DEFAULT_SALES_TAX_RATE = D("0.036")
 DEFAULT_BROKER_FEE_RATE = D("0.01")
+DEFAULT_TRANSPORTATION_FACTOR = D("0.033")
 Strategy = Literal["buy-all-inputs", "make-all-inputs"]
 
 
@@ -231,7 +232,7 @@ class Purchase:
 
 @dataclass(slots=True, kw_only=True, frozen=True)
 class Outcome:
-    """One station sale-price basis, with a fixed production cost."""
+    """One station sale-price basis, with fixed production and transport costs."""
 
     station_id: int
     basis: str
@@ -263,6 +264,24 @@ class Plan:
     outcomes: list[Outcome] = field(default_factory=list[Outcome])
     total: Decimal | None = None
     unit_cost: Decimal | None = None
+    input_transport_cost: Decimal | None = None
+    output_transport_cost: Decimal | None = None
+
+    @property
+    def transportation_cost(self) -> Decimal | None:
+        """Require both transportation legs before presenting their total."""
+        return known_sum((self.input_transport_cost, self.output_transport_cost))
+
+    @property
+    def total_with_transport(self) -> Decimal | None:
+        """Include transport without replacing the underlying production cost."""
+        return known_sum((self.total, self.transportation_cost))
+
+    @property
+    def unit_cost_with_transport(self) -> Decimal | None:
+        """Allocate both transport legs across the entire produced output."""
+        total = self.total_with_transport
+        return None if total is None or not self.produced else total / self.produced
 
     @property
     def status(self) -> str:
@@ -277,13 +296,14 @@ class Plan:
 
 @dataclass(slots=True, kw_only=True, frozen=True)
 class Report:
-    """Canonical model rendered once into all three artifacts."""
+    """Canonical model rendered into CSV, HTML, and optional Markdown."""
 
     data: Inputs
     plans: tuple[Plan, ...]
     generated_at: datetime
     sales_tax_rate: Decimal = DEFAULT_SALES_TAX_RATE
     broker_fee_rate: Decimal = DEFAULT_BROKER_FEE_RATE
+    transportation_factor: Decimal = DEFAULT_TRANSPORTATION_FACTOR
 
 
 class Unavailable(ValueError):
@@ -803,18 +823,45 @@ class Planner:
         return plan
 
 
+def add_transportation_costs(plan: Plan, *, data: Inputs, factor: Decimal) -> None:
+    """Value external inputs at sell 5% and produced output at Jita history."""
+    if factor == 0:
+        plan.input_transport_cost = plan.output_transport_cost = ZERO
+        return
+    if not plan.produced:
+        return
+    external = known_sum(purchase.cost for purchase in plan.shopping)
+    plan.input_transport_cost = None if external is None else external * factor
+    jita = next(hub for hub in MARKET_HUBS if hub.system_name == "Jita")
+    market = data.markets.get((jita.station_id, plan.type_id))
+    price = None if market is None else market.history_price
+    if price is None:
+        plan.warnings.append(
+            "Missing Jita historical average for outbound transportation: "
+            f"{data.items[plan.type_id].name} ({plan.type_id}). "
+            "Transport-inclusive profit is unavailable."
+        )
+        return
+    if not price.is_finite() or price < 0:
+        raise ValueError("Jita historical average must be finite and nonnegative.")
+    plan.output_transport_cost = price * plan.produced * factor
+
+
 def build_report(
     data: Inputs,
     *,
     product_ids: tuple[int, ...],
     sales_tax_rate: Decimal = DEFAULT_SALES_TAX_RATE,
     broker_fee_rate: Decimal = DEFAULT_BROKER_FEE_RATE,
+    transportation_factor: Decimal = DEFAULT_TRANSPORTATION_FACTOR,
     generated_at: datetime | None = None,
 ) -> Report:
     """Collect both strategies and all hub outcomes from explicit inputs."""
     for rate in (sales_tax_rate, broker_fee_rate):
         if not rate.is_finite() or not 0 <= rate <= 1:
             raise ValueError("Sale fee fractions must be finite and in [0, 1].")
+    if not transportation_factor.is_finite() or transportation_factor < 0:
+        raise ValueError("Transportation factor must be finite and nonnegative.")
     if not product_ids or any(t not in data.items for t in product_ids):
         raise ValueError("Select known product type IDs.")
     for value in (
@@ -831,6 +878,9 @@ def build_report(
             if strategy == "make-all-inputs" and not planner.has_subassemblies(type_id):
                 continue
             plan = planner.plan(type_id, strategy=strategy)
+            add_transportation_costs(plan, data=data, factor=transportation_factor)
+            unit_cost = plan.unit_cost_with_transport
+            total_cost = plan.total_with_transport
             for hub in MARKET_HUBS:
                 market = data.markets.get((hub.station_id, type_id))
                 for basis in ("buy_5pct", "sell_5pct", "history_average"):
@@ -849,9 +899,7 @@ def build_report(
                     )
                     net = None if price is None else price * (1 - fee_rate)
                     profit = (
-                        None
-                        if net is None or plan.unit_cost is None
-                        else net - plan.unit_cost
+                        None if net is None or unit_cost is None else net - unit_cost
                     )
                     total_profit = None if profit is None else profit * plan.produced
                     status = "available"
@@ -859,6 +907,8 @@ def build_report(
                         status = "missing price"
                     elif plan.total is None:
                         status = "incomplete production cost"
+                    elif total_cost is None:
+                        status = "missing transportation estimate"
                     elif depth is not None and depth < plan.produced:
                         status = "indicative; insufficient 5% depth"
                     elif basis == "history_average":
@@ -885,8 +935,8 @@ def build_report(
                             profit_per_unit=profit,
                             total_profit=total_profit,
                             return_pct=None
-                            if total_profit is None or not plan.total
-                            else 100 * total_profit / plan.total,
+                            if total_profit is None or not total_cost
+                            else 100 * total_profit / total_cost,
                             status=status,
                         )
                     )
@@ -897,4 +947,5 @@ def build_report(
         generated_at=generated_at if generated_at is not None else datetime.now(UTC),
         sales_tax_rate=sales_tax_rate,
         broker_fee_rate=broker_fee_rate,
+        transportation_factor=transportation_factor,
     )

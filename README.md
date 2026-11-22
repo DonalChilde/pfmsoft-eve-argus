@@ -754,11 +754,38 @@ The two strategies buy all direct inputs or manufacture supported subassemblies;
 the latter is omitted when redundant. Inputs are valued at Jita primary-station
 sell 5%; reaction products are purchased. Copying, invention and manufacturing
 fees are included, using the selected system's indices. Estimates exclude existing
-inventory, hauling, BPO acquisition/research, decryptors and scheduling. Invention
+inventory, BPO acquisition/research, decryptors and scheduling. Invention
 costs use rounded-up expected attempts, not a success guarantee. `--sales-tax`
 defaults to 3.6% and `--broker-fee` to 1%; sales tax applies to all sale bases,
-and broker fees to sell and history scenarios. Return is profit divided by
-production cost. Prices and depth are indicative, not execution guarantees.
+and broker fees to sell and history scenarios. Prices and depth are indicative,
+not execution guarantees.
+
+`--transportation` estimates value-based transportation in both directions. Its
+default is `0.033` (3.3% **per leg**, not 0.033%):
+
+- Inbound: external shopping-list quantities × Jita sell-5% prices × factor,
+  including copying and invention consumables. Internal manufactured transfers
+  and installation fees are not included in the transported value.
+- Outbound: full produced final-product quantity × Jita regional historical
+  average × factor. Other hubs' history and spot buy/sell prices do not affect
+  this estimate; component surplus is not transported separately.
+
+Both legs apply to every hub and sale basis. Profit subtracts production and
+transportation costs; return divides profit by their combined cost. Production
+cost remains separately available. Missing Jita history leaves outbound
+transportation, transport-inclusive totals, profit, and return unavailable, with
+a warning rather than a spot-price fallback. `--transportation 0` disables both
+legs without requiring history. These are estimates, not hauling quotes.
+
+CSV adds `transportation_factor`, `input_transport_cost`, `output_transport_cost`,
+`transportation_cost`, `allocated_cost_with_transport`, and
+`unit_cost_with_transport`; `allocated_cost` and `unit_cost` remain production-only.
+HTML and optional Markdown show transport-inclusive summary costs and both legs
+in each strategy's cost reconciliation. Sales Data, group sales summaries, and
+Profit Opportunities tables show inbound, outbound, and total transportation
+costs per batch beside sales tax and broker fees. These are repeated scenario
+comparisons, not additional transportation charges. CSV unknowns remain empty
+cells.
 
 Each run creates an `industry-<corporation>-<system>-<generated timestamp>`
 directory under `--to`, with `industry-report.csv` and linked `html/` pages.

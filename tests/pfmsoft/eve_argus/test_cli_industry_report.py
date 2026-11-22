@@ -84,12 +84,17 @@ def test_cli_requires_system_and_valid_rates(tmp_path: Path) -> None:
         ["--system-id", "0"],
         ["--system-id", "123", "--sales-tax", "-1"],
         ["--system-id", "123", "--broker-fee", "101"],
+        ["--system-id", "123", "--transportation", "-0.01"],
+        ["--system-id", "123", "--transportation", "nan"],
+        ["--system-id", "123", "--transportation", "inf"],
         ["--system-id", "123", "--owned", "--sample"],
     ):
         assert runner.invoke(app, [*common, *flags]).exit_code == 2
 
 
-@pytest.mark.parametrize("markdown", [False, True])
+@pytest.mark.parametrize(
+    ("markdown", "transportation"), [(False, None), (True, "0.05"), (False, "0")]
+)
 def test_cli_generates_linked_outputs_and_keeps_warnings(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -97,6 +102,7 @@ def test_cli_generates_linked_outputs_and_keeps_warnings(
     caplog: pytest.LogCaptureFixture,
     *,
     markdown: bool,
+    transportation: str | None,
 ) -> None:
     """Use selected settings and options to render one timestamped artifact set."""
     inputs.warnings.append("Synthetic warning")
@@ -127,6 +133,11 @@ def test_cli_generates_linked_outputs_and_keeps_warnings(
             "2",
             "--quiet",
             *(["--markdown"] if markdown else []),
+            *(
+                ["--transportation", transportation]
+                if transportation is not None
+                else []
+            ),
         ],
         obj={SETTINGS_KEY: settings},
     )
@@ -140,6 +151,11 @@ def test_cli_generates_linked_outputs_and_keeps_warnings(
         rows = list(csv.DictReader(file))
     assert rows[0]["sales_tax_rate"] == "0.05"
     assert rows[0]["broker_fee_rate"] == "0.02"
+    assert Decimal(rows[0]["transportation_factor"]) == Decimal(
+        transportation or "0.033"
+    )
+    if transportation != "0":
+        assert "Missing Jita historical average" in result.output
     html = (directory / "html" / "index.html").read_text(encoding="utf-8")
     assert "group-9.html" in html
     assert (directory / "html" / "group-9.html").is_file()
@@ -225,7 +241,7 @@ def test_fees_and_missing_prices(inputs: Inputs) -> None:
         sell=Decimal("1000"),
         history_price=Decimal("1000"),
     )
-    report = build_report(inputs, product_ids=(2,))
+    report = build_report(inputs, product_ids=(2,), transportation_factor=Decimal(0))
     plan = report.plans[0]
     buy, sell, history = plan.outcomes[:3]
     assert buy.net_per_unit == Decimal("964")
@@ -239,8 +255,171 @@ def test_fees_and_missing_prices(inputs: Inputs) -> None:
     inputs.input_prices.clear()
     incomplete = build_report(inputs, product_ids=(2,)).plans[0]
     assert incomplete.total is None
+    assert incomplete.input_transport_cost is None
+    assert incomplete.transportation_cost is None
     assert all(outcome.total_profit is None for outcome in incomplete.outcomes)
     assert any("Missing Jita" in warning for warning in incomplete.warnings)
+
+
+def test_transportation_uses_external_inputs_and_jita_history(inputs: Inputs) -> None:
+    """Charge each leg once, irrespective of sale hub or spot-price movements."""
+    inputs.markets[60003760, 2] = Market(
+        station_id=60003760,
+        type_id=2,
+        buy=Decimal("200"),
+        sell=Decimal("1000"),
+        history_price=Decimal("100"),
+    )
+    inputs.markets[60008494, 2] = Market(
+        station_id=60008494,
+        type_id=2,
+        sell=Decimal("2000"),
+        history_price=Decimal("300"),
+    )
+    report = build_report(
+        inputs, product_ids=(2,), sales_tax_rate=Decimal(0), broker_fee_rate=Decimal(0)
+    )
+    plan = report.plans[0]
+    assert plan.total == Decimal("376.75")
+    assert plan.input_transport_cost == Decimal("11.880")
+    assert plan.output_transport_cost == Decimal("33.000")
+    assert plan.transportation_cost == Decimal("44.880")
+    assert plan.total_with_transport == Decimal("421.630")
+    assert plan.unit_cost_with_transport == Decimal("42.163")
+    for outcome in plan.outcomes:
+        if outcome.price is None:
+            continue
+        assert outcome.profit_per_unit == outcome.price - Decimal("42.163")
+        assert outcome.total_profit == (outcome.price - Decimal("42.163")) * 10
+        assert outcome.return_pct == (
+            100 * (outcome.price - Decimal("42.163")) * 10 / Decimal("421.630")
+        )
+    row = next(csv.DictReader(io.StringIO(render_csv(report))))
+    assert Decimal(row["input_transport_cost"]) == Decimal("11.880")
+    assert Decimal(row["output_transport_cost"]) == Decimal("33.000")
+    assert Decimal(row["allocated_cost_with_transport"]) == Decimal("421.630")
+    assert Decimal(row["unit_cost_with_transport"]) == Decimal("42.163")
+    for text in (render_html(report), render_markdown(report)):
+        assert "Inbound transportation ISK" in text
+        assert "Outbound transportation ISK" in text
+        assert "Total cost incl. transportation ISK" in text
+        assert "421.63" in text
+    inputs.markets[60003760, 2] = replace(
+        inputs.markets[60003760, 2], sell=Decimal("1")
+    )
+    repriced = build_report(inputs, product_ids=(2,)).plans[0]
+    assert repriced.output_transport_cost == plan.output_transport_cost
+    assert repriced.total_with_transport == plan.total_with_transport
+
+
+@pytest.mark.parametrize(
+    ("factor", "history_price", "expected"),
+    [
+        (Decimal("0.033"), Decimal("100"), ("11.88", "33.00", "44.88")),
+        (Decimal("0.033"), None, ("11.88", "Unavailable", "Unavailable")),
+        (Decimal(0), None, ("0.00", "0.00", "0.00")),
+    ],
+)
+def test_sales_tables_show_transport_costs_beside_fees(
+    inputs: Inputs,
+    *,
+    factor: Decimal,
+    history_price: Decimal | None,
+    expected: tuple[str, str, str],
+) -> None:
+    """Include both transport legs and their total in every fee-bearing table."""
+    inputs.markets[60003760, 2] = Market(
+        station_id=60003760,
+        type_id=2,
+        sell=Decimal("1000"),
+        history_price=history_price,
+    )
+    report = build_report(inputs, product_ids=(2,), transportation_factor=factor)
+    pages = industry_render.report_pages(report)
+    headings = (
+        "Inbound transport/batch",
+        "Outbound transport/batch",
+        "Total transport/batch",
+    )
+    fee_tables = [
+        table
+        for content in pages.values()
+        for section in content
+        for table in section.tables
+        if "Sales tax/batch" in table.headings
+    ]
+    assert len(fee_tables) > 1
+    for table in fee_tables:
+        broker_column = table.headings.index("Broker fee/batch")
+        assert table.headings[broker_column + 1 : broker_column + 4] == headings
+        for row in table.rows:
+            assert len(row) == len(table.headings)
+            assert row[broker_column + 1 : broker_column + 4] == expected
+    for extension in ("html", "md"):
+        rendered = industry_render.render_pages(pages, extension=extension)
+        for text in rendered.values():
+            if "Sales tax/batch" in text:
+                assert all(heading in text for heading in headings)
+
+
+@pytest.mark.parametrize("factor", [Decimal("0.033"), Decimal(0)])
+def test_missing_transport_history_preserves_production_cost(
+    inputs: Inputs, *, factor: Decimal
+) -> None:
+    """Missing outbound valuation is unknown unless transportation is disabled."""
+    inputs.markets[60003760, 2] = Market(
+        station_id=60003760, type_id=2, sell=Decimal("1000")
+    )
+    inputs.markets[60008494, 2] = Market(
+        station_id=60008494,
+        type_id=2,
+        sell=Decimal("2000"),
+        history_price=Decimal("300"),
+    )
+    report = build_report(inputs, product_ids=(2,), transportation_factor=factor)
+    plan = report.plans[0]
+    assert plan.total == Decimal("376.75")
+    assert plan.status == "complete"
+    sell = next(outcome for outcome in plan.outcomes if outcome.basis == "sell_5pct")
+    if factor:
+        assert plan.input_transport_cost == Decimal("11.880")
+        assert plan.output_transport_cost is None
+        assert plan.total_with_transport is None
+        assert sell.profit_per_unit is None
+        assert sell.total_profit is None
+        assert sell.return_pct is None
+        assert all(outcome.total_profit is None for outcome in plan.outcomes)
+        assert sell.status == "missing transportation estimate"
+        assert any("Missing Jita historical average" in w for w in plan.warnings)
+        assert not profit_opportunities(report).tables[0].rows
+        row = next(csv.DictReader(io.StringIO(render_csv(report))))
+        assert Decimal(row["allocated_cost"]) == Decimal("376.75")
+        assert row["allocated_cost_with_transport"] == ""
+        assert row["jita_sell_5pct_profit_per_unit"] == ""
+    else:
+        assert plan.input_transport_cost == plan.output_transport_cost == 0
+        assert plan.total_with_transport == plan.total
+        assert sell.profit_per_unit == Decimal("954") - Decimal("37.675")
+        assert not any("transportation" in w for w in plan.warnings)
+
+
+@pytest.mark.parametrize(
+    "factor", [Decimal("-0.01"), Decimal("NaN"), Decimal("Infinity")]
+)
+def test_invalid_transportation_factors(inputs: Inputs, *, factor: Decimal) -> None:
+    """Reject invalid fractions before performing report calculations."""
+    with pytest.raises(ValueError, match="Transportation factor"):
+        build_report(inputs, product_ids=(2,), transportation_factor=factor)
+
+
+@pytest.mark.parametrize("price", [Decimal("-1"), Decimal("NaN"), Decimal("Infinity")])
+def test_invalid_transport_history_prices(inputs: Inputs, *, price: Decimal) -> None:
+    """Reject invalid outbound valuation instead of producing a transport quote."""
+    inputs.markets[60003760, 2] = Market(
+        station_id=60003760, type_id=2, history_price=price
+    )
+    with pytest.raises(ValueError, match="Jita historical average must"):
+        build_report(inputs, product_ids=(2,))
 
 
 def test_blueprint_ties_and_output_safety(tmp_path: Path, inputs: Inputs) -> None:
@@ -418,7 +597,9 @@ def test_make_or_buy_component_and_copy_splitting(inputs: Inputs) -> None:
     inputs.items[4] = Item(type_id=4, name="Component")
     inputs.items[5] = Item(type_id=5, name="Component blueprint")
     inputs.blueprints[3] = replace(
-        inputs.blueprints[3], materials=(Material(type_id=4, quantity=2),)
+        inputs.blueprints[3],
+        materials=(Material(type_id=4, quantity=2),),
+        copying_materials=(Material(type_id=1, quantity=1),),
     )
     inputs.blueprints[5] = Blueprint(
         blueprint_id=5,
@@ -432,6 +613,9 @@ def test_make_or_buy_component_and_copy_splitting(inputs: Inputs) -> None:
     inputs.originals += (Original(blueprint_id=5, item_id=10, me=0, te=0),)
     inputs.adjusted_prices[4] = Decimal("15")
     inputs.input_prices[4] = Decimal("100")
+    inputs.markets[60003760, 2] = Market(
+        station_id=60003760, type_id=2, history_price=Decimal("100")
+    )
     buy, make = build_report(inputs, product_ids=(2,)).plans
     component = next(node for node in make.nodes if node.type_id == 4)
     assert component.required == 18
@@ -441,12 +625,15 @@ def test_make_or_buy_component_and_copy_splitting(inputs: Inputs) -> None:
         for job in make.jobs
         if job.activity == "manufacturing" and job.blueprint_id == 5
     ] == [2, 2, 1]
-    assert {line.type_id for line in buy.shopping} == {4}
+    assert {line.type_id for line in buy.shopping} == {1, 4}
     assert {line.type_id for line in make.shopping} == {1}
     assert make.total == sum(line.cost for line in make.shopping) + sum(
         job.total_fee for job in make.jobs
     )
     assert make.nodes[0].cost == make.total
+    assert buy.input_transport_cost == Decimal("66")
+    assert make.input_transport_cost == Decimal("16.5")
+    assert buy.output_transport_cost == make.output_transport_cost == Decimal("33")
     inputs.originals = inputs.originals[:1]
     unavailable = build_report(inputs, product_ids=(2,)).plans[1]
     assert unavailable.total is None
@@ -457,6 +644,9 @@ def test_invention_costs_and_t2_ship_batch(inputs: Inputs) -> None:
     """Budget attempts per BPC and use invented runs, not a fictional T2 BPO."""
     inputs.items[6] = Item(type_id=6, name="T2 ship", family="t2-ship-rig")
     inputs.items[7] = Item(type_id=7, name="T2 blueprint")
+    inputs.blueprints[3] = replace(
+        inputs.blueprints[3], copying_materials=(Material(type_id=1, quantity=1),)
+    )
     inputs.blueprints[7] = Blueprint(
         blueprint_id=7,
         product_id=6,
@@ -477,6 +667,9 @@ def test_invention_costs_and_t2_ship_batch(inputs: Inputs) -> None:
         ),
     )
     inputs.indices["invention"] = Decimal("0.03")
+    inputs.markets[60003760, 6] = Market(
+        station_id=60003760, type_id=6, history_price=Decimal("50")
+    )
     plan = build_report(inputs, product_ids=(6,)).plans[0]
     assert plan.reference_runs == plan.produced == 1
     assert plan.nodes[0].me == 2 and plan.nodes[0].te == 4
@@ -485,6 +678,8 @@ def test_invention_costs_and_t2_ship_batch(inputs: Inputs) -> None:
     assert all(job.blueprint_id != 7 for job in plan.jobs if job.activity == "copying")
     assert rounded_attempts(Decimal("0.4")) == 3
     assert plan.total is not None
+    assert plan.input_transport_cost == Decimal("5.28")
+    assert plan.output_transport_cost == Decimal("1.65")
 
 
 @pytest.mark.parametrize("owned_routes", [0, 1, 2])
@@ -543,7 +738,11 @@ def test_opportunity_threshold_uses_unrounded_return(inputs: Inputs) -> None:
         history_price=plan.unit_cost * Decimal("1.2"),
     )
     report = build_report(
-        inputs, product_ids=(2,), sales_tax_rate=Decimal(0), broker_fee_rate=Decimal(0)
+        inputs,
+        product_ids=(2,),
+        sales_tax_rate=Decimal(0),
+        broker_fee_rate=Decimal(0),
+        transportation_factor=Decimal(0),
     )
     assert report.plans[0].outcomes[2].return_pct == 20
     assert len(profit_opportunities(report).tables[0].rows) == 1
@@ -552,7 +751,11 @@ def test_opportunity_threshold_uses_unrounded_return(inputs: Inputs) -> None:
         history_price=plan.unit_cost * Decimal("1.199999"),
     )
     report = build_report(
-        inputs, product_ids=(2,), sales_tax_rate=Decimal(0), broker_fee_rate=Decimal(0)
+        inputs,
+        product_ids=(2,),
+        sales_tax_rate=Decimal(0),
+        broker_fee_rate=Decimal(0),
+        transportation_factor=Decimal(0),
     )
     assert not profit_opportunities(report).tables[0].rows
 

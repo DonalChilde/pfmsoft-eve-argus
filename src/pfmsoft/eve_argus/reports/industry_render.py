@@ -66,6 +66,12 @@ def render_csv(report: Report) -> str:
             "detail_anchor": plan.anchor,
             "sales_tax_rate": report.sales_tax_rate,
             "broker_fee_rate": report.broker_fee_rate,
+            "transportation_factor": report.transportation_factor,
+            "input_transport_cost": plan.input_transport_cost,
+            "output_transport_cost": plan.output_transport_cost,
+            "transportation_cost": plan.transportation_cost,
+            "allocated_cost_with_transport": plan.total_with_transport,
+            "unit_cost_with_transport": plan.unit_cost_with_transport,
             "invention_cost_basis": "ceil(1/p) attempts per required BPC",
         }
         for hub in MARKET_HUBS:
@@ -214,6 +220,9 @@ SALES_HEADINGS = (
     "Price/unit",
     "Sales tax/batch",
     "Broker fee/batch",
+    "Inbound transport/batch",
+    "Outbound transport/batch",
+    "Total transport/batch",
     "Net/unit",
     "Profit/unit",
     "Profit/batch",
@@ -223,8 +232,8 @@ SALES_HEADINGS = (
 )
 
 
-def sales_row(outcome: Outcome) -> tuple[object, ...]:
-    """Share sale scenario values between detail and opportunity tables."""
+def sales_row(outcome: Outcome, *, plan: Plan) -> tuple[object, ...]:
+    """Share sale fees and batch transport costs across all sales tables."""
     hub = next(h for h in MARKET_HUBS if h.station_id == outcome.station_id)
     return (
         hub.system_name,
@@ -232,6 +241,9 @@ def sales_row(outcome: Outcome) -> tuple[object, ...]:
         outcome.price,
         outcome.sales_tax,
         outcome.broker_fee,
+        plan.input_transport_cost,
+        plan.output_transport_cost,
+        plan.transportation_cost,
         outcome.net_per_unit,
         outcome.profit_per_unit,
         outcome.total_profit,
@@ -256,7 +268,7 @@ def group_sales_summary(report: Report, *, plans: Iterable[Plan]) -> Table:
             (
                 item_name(report, plan.type_id),
                 plan.strategy,
-                *sales_row(outcome)[:-1],
+                *sales_row(outcome, plan=plan)[:-1],
                 None if market is None else market.daily_sales,
                 outcome.status,
             )
@@ -295,18 +307,18 @@ def profit_opportunities(report: Report) -> Section:
     rows: list[tuple[object, ...]] = []
     for _, plan, outcome in candidates:
         market = report.data.markets.get((outcome.station_id, plan.type_id))
-        sale = sales_row(outcome)
+        sale = sales_row(outcome, plan=plan)
         rows.append(
             (
                 item_name(report, plan.type_id),
                 plan.strategy,
                 sale[0],
                 None if market is None else market.daily_sales,
-                plan.unit_cost,
+                plan.unit_cost_with_transport,
                 sale[2],
                 None if market is None else market.sell,
                 None if market is None else market.sell_depth,
-                *sale[3:9],
+                *sale[3:-2],
                 "Sell 5% price below history average"
                 if market is not None
                 and market.sell is not None
@@ -320,7 +332,7 @@ def profit_opportunities(report: Report) -> Section:
         anchor="profit-opportunities",
         paragraphs=(
             "Scenarios with at least 20% return against history_average prices "
-            "after sale fees, highest return first. "
+            "after sale fees and both transport legs, highest return first. "
             "Average traded units/day is regional, not hub-local. "
             "Sell 5% price and depth describe current stored sell orders; profit "
             "and return still use history_average. History proxies remain "
@@ -334,11 +346,11 @@ def profit_opportunities(report: Report) -> Section:
                     "Strategy",
                     "Hub",
                     "Avg traded Units/day",
-                    "Unit cost ISK",
+                    "Unit cost incl. transport ISK",
                     "History avg Price/unit",
                     "Sell 5% Price/unit",
                     "5% depth",
-                    *SALES_HEADINGS[3:9],
+                    *SALES_HEADINGS[3:-2],
                     "Status",
                 ),
                 rows,
@@ -373,18 +385,28 @@ def sections(report: Report) -> list[Section]:
                 "NPC job tax 0.25%, SCC 4%, Alpha surcharge 0%; selected-system activity-specific indices.",
                 "Sales tax applies to all sale bases. Broker fees apply to sell_5pct "
                 "and history_average, but not sales to buy orders (buy_5pct).",
+                f"Transportation factor per leg: {report.transportation_factor} "
+                f"({number(report.transportation_factor * 100)}%). Inbound uses "
+                "external purchased inputs at Jita sell 5%, including copying/invention "
+                "consumables; internal transfers and installation fees are not transported. "
+                "Outbound uses the full produced output at Jita regional historical "
+                "average, never a spot price or another hub's history. Both legs apply "
+                "to every sale scenario. Zero disables transportation. Missing Jita "
+                "history leaves production cost available but transport-inclusive "
+                "cost, profit and return unavailable.",
                 "Rounded-up expected-attempt costing: ceil(1/p) per required successful BPC. "
                 "All budgeted attempts consume inputs and incur fees/time. Success is not guaranteed.",
                 "Invented BPC licensed runs come from the static invention product quantity. "
                 "Ten-run reference batches, except T2 ships/rigs use those licensed runs. Combine component "
                 "demand per product/strategy; charge whole batches without surplus credit.",
-                "Ignore existing BPCs/inventory. Exclude historical BPO purchase/research, hauling, "
+                "Ignore existing BPCs/inventory. Exclude historical BPO purchase/research, "
                 "relisting and scheduling. Job-hours are not elapsed completion time.",
                 "History: ten calendar days ending at each region/type's latest available completed "
                 "day. Missing days stay visible; observed volume is divided by ten. "
                 "Zero-volume history has no usable sale price.",
                 "Prices are indicative, not execution quotes. Regional history is not hub-local. "
-                "Return is profit / allocated production cost; assume the entire reference output sells.",
+                "Return is profit / total cost including transportation; "
+                "assume the entire reference output sells.",
                 "Monetary calculations use unrounded Decimal amounts. Display uses two decimals; "
                 "CSV retains calculation precision. Client whole-ISK rounding can differ. "
                 "Durations use reference float formulas converted via str, never float currency.",
@@ -437,6 +459,9 @@ def sections(report: Report) -> list[Section]:
                         "m3",
                         "Batch cost ISK",
                         "Unit cost ISK",
+                        "Transport ISK",
+                        "Total cost incl. transport ISK",
+                        "Unit cost incl. transport ISK",
                         "Job-hours",
                         "Status",
                     ),
@@ -451,6 +476,9 @@ def sections(report: Report) -> list[Section]:
                             else volume * p.produced,
                             p.total,
                             p.unit_cost,
+                            p.transportation_cost,
+                            p.total_with_transport,
+                            p.unit_cost_with_transport,
                             sum((j.duration for j in p.jobs), Decimal(0)) / 3600,
                             p.status,
                         )
@@ -479,6 +507,9 @@ def sections(report: Report) -> list[Section]:
                             "m3",
                             "Batch cost ISK",
                             "Unit cost ISK",
+                            "Transport ISK",
+                            "Total cost incl. transport ISK",
+                            "Unit cost incl. transport ISK",
                             "Job-hours",
                             "Status",
                         ),
@@ -493,6 +524,9 @@ def sections(report: Report) -> list[Section]:
                                 else item.volume * p.produced,
                                 p.total,
                                 p.unit_cost,
+                                p.transportation_cost,
+                                p.total_with_transport,
+                                p.unit_cost_with_transport,
                                 sum((j.duration for j in p.jobs), Decimal(0)) / 3600,
                                 p.status,
                             )
@@ -606,7 +640,7 @@ def plan_sections(report: Report, plan: Plan) -> list[Section]:
             summary_anchor=f"summary-{plan.anchor}",
             level=3,
             paragraphs=(
-                f"Estimate status: {plan.status}. "
+                f"Production estimate status: {plan.status}. "
                 "Blueprints and manufactured inputs below are internal transfers, "
                 "not extra shopping-list purchases.",
                 *plan.warnings,
@@ -617,7 +651,7 @@ def plan_sections(report: Report, plan: Plan) -> list[Section]:
                     (*SALES_HEADINGS[:-1], "Avg traded units/day", "Status"),
                     (
                         (
-                            *sales_row(o)[:-1],
+                            *sales_row(o, plan=plan)[:-1],
                             None if market is None else market.daily_sales,
                             o.status,
                         )
@@ -850,6 +884,11 @@ def plan_sections(report: Report, plan: Plan) -> list[Section]:
             paragraphs=(
                 "No BPC/component transfer value is added again. Unknown required "
                 "inputs invalidate the total rather than producing a partial quote.",
+                "Inbound transportation = external shopping-list value at Jita "
+                "sell 5% × transportation factor. Outbound transportation = produced "
+                "units × Jita regional historical average × transportation factor. "
+                "Production cost excludes transportation; profit and return use "
+                "the total cost including both legs.",
             ),
             tables=(
                 table(
@@ -863,6 +902,17 @@ def plan_sections(report: Report, plan: Plan) -> list[Section]:
                         ("Allocated production cost ISK", plan.total),
                         ("Attributed produced units", plan.produced or None),
                         ("Unit cost ISK", plan.unit_cost),
+                        ("Inbound transportation ISK", plan.input_transport_cost),
+                        ("Outbound transportation ISK", plan.output_transport_cost),
+                        ("Total transportation ISK", plan.transportation_cost),
+                        (
+                            "Total cost incl. transportation ISK",
+                            plan.total_with_transport,
+                        ),
+                        (
+                            "Unit cost incl. transportation ISK",
+                            plan.unit_cost_with_transport,
+                        ),
                     ),
                 ),
             ),

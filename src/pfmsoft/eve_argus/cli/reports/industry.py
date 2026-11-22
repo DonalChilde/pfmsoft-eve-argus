@@ -44,6 +44,14 @@ def industry(
     broker_fee: Annotated[
         float, typer.Option("--broker-fee", min=0, max=100, help="Broker fee percent.")
     ] = 1.0,
+    transportation: Annotated[
+        float,
+        typer.Option(
+            "--transportation",
+            min=0,
+            help="Value-based transport factor per leg: 0.033 = 3.3%; 0 disables it.",
+        ),
+    ] = 0.033,
     owned: Annotated[
         bool, typer.Option("--owned", help="Select owned BPO products.")
     ] = False,
@@ -96,6 +104,12 @@ def industry(
         raise typer.BadParameter(
             "Sale fee percentages must be finite and between 0 and 100."
         )
+    transport_factor = Decimal(str(transportation))
+    if not transport_factor.is_finite() or transport_factor < 0:
+        raise typer.BadParameter(
+            "Transportation factor must be finite and nonnegative.",
+            param_hint="--transportation",
+        )
     settings = get_eve_argus_settings_from_context(ctx)
     resolved_id = settings.corporation_id if corporation_id is None else corporation_id
     if resolved_id is None or resolved_id <= 0:
@@ -136,6 +150,7 @@ def industry(
                 product_ids=selected,
                 sales_tax_rate=rates[0] / 100,
                 broker_fee_rate=rates[1] / 100,
+                transportation_factor=transport_factor,
                 generated_at=generated_at,
             )
         for warning in data.warnings:
