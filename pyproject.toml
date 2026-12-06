@@ -4,14 +4,14 @@ version = "0.1.0"
 description = "Collate Eve info using the pfmsoft family of apps."
 readme = "README.md"
 authors = [{ name = "Chad Lowe", email = "pfmsoft.dev@gmail.com" }]
-requires-python = ">=3.14"
+requires-python = ">=3.15"
 dependencies = [
     "jinja2>=3.1.6",
     "markdown-it-py>=4.2.0",
     "mdformat>=1.0.0",
     "mdformat-gfm>=1.0.0",
     "pfmsoft-eve-link>=0.4.10",
-    "pfmsoft-eve-sd>=0.4.6",
+    "pfmsoft-eve-sd>=0.5.0",
     "pfmsoft-eve-snippets>=0.1.8",
     "pydantic>=2.13.5",
     "whenever>=0.11",
