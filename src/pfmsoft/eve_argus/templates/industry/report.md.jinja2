@@ -1,0 +1,62 @@
+# {{ page_title | default("Industry report") | md }}
+
+{% for title, href in navigation | default(()) %}
+- [{{ title | md }}]({{ href }})
+{% endfor %}
+
+{% for title, anchor, table_links in hub_navigation | default(()) %}
+- [{{ title | md }}]({{ anchor | href }})
+{% for label, table_anchor in table_links %}
+  - [{{ label | md }}]({{ table_anchor | href }})
+{% endfor %}
+{% endfor %}
+
+{% for section in sections %}
+<a id="{{ section.anchor }}"></a>
+
+{{ "#" * section.level }} {% if section.title_link %}[{{ section.title | md }}]({{ section.title_link | href }}){% else %}{{ section.title | md }}{% endif %}
+
+{% if section.index_anchor %}
+[Back to item index]({{ section.index_anchor | href }})
+
+{% endif %}
+{% if section.summary_anchor %}
+[Back to Strategy Summaries]({{ section.summary_anchor | href }})
+
+{% endif %}
+{% for paragraph in section.paragraphs %}
+{{ paragraph | md }}
+
+{% endfor %}
+{% if section.tree %}
+```text
+{{ section.tree }}
+```
+
+{% endif %}
+{% for table in section.tables %}
+{% set numeric_columns = table.numeric_columns %}
+{% if table.anchor %}
+<a id="{{ table.anchor }}"></a>
+
+{% endif %}
+{% if table.caption %}
+**{% if table.anchor %}[{{ table.caption | md }}]({{ table.anchor | href }}){% else %}{{ table.caption | md }}{% endif %}**
+
+{% endif %}
+| {{ table.headings | map('md') | join(' | ') }} |
+| {% for heading in table.headings %}{{ '---:' if loop.index0 in numeric_columns else '---' }}{% if not loop.last %} | {% endif %}{% endfor %} |
+{% for row in table.rows %}
+{% set row_index = loop.index0 %}
+| {% for cell in row %}{% set key = (row_index, loop.index0) %}{% if key in table.cell_anchors %}<a id="{{ table.cell_anchors[key] }}"></a>{% endif %}{% if key in table.cell_links %}[{{ cell | md }}]({{ table.cell_links[key] | href }}){% else %}{{ cell | md }}{% endif %} | {% endfor %}
+
+{% endfor %}
+
+{% endfor %}
+{% if section.raw_text %}
+```text
+{{ section.raw_text }}
+```
+
+{% endif %}
+{% endfor %}

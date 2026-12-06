@@ -17,6 +17,22 @@ from pfmsoft.eve_argus.pi.models import (
 )
 
 
+def import_tax(*, material: Material, quantity: int, tax_rate: Decimal) -> Decimal:
+    """Launchpad import charge using the material's fixed customs base."""
+    validate_tax_rate(tax_rate)
+    if type(quantity) is not int or quantity < 0:
+        raise ValueError("Customs quantity must be a nonnegative integer.")
+    return quantity * material.taxable_base * tax_rate / 2
+
+
+def export_tax(*, material: Material, quantity: int, tax_rate: Decimal) -> Decimal:
+    """Launchpad export charge using the material's fixed customs base."""
+    validate_tax_rate(tax_rate)
+    if type(quantity) is not int or quantity < 0:
+        raise ValueError("Customs quantity must be a nonnegative integer.")
+    return quantity * material.taxable_base * tax_rate
+
+
 def mined_source(
     *,
     catalog: Mapping[int, Material],
@@ -94,7 +110,7 @@ def calculate_stage(
     input_costs: list[InputCost] = []
     missing: list[str] = []
     acquisition_cost = Decimal(0)
-    import_tax = Decimal(0)
+    total_import_tax = Decimal(0)
     for item in product.inputs:
         material = get_material(catalog, type_id=item.type_id)
         if material.tier >= product.tier:
@@ -111,7 +127,7 @@ def calculate_stage(
                 f"Customs tax_rate mismatch for source {source.source_id}."
             )
         charge = (
-            item.quantity * material.taxable_base * tax_rate / 2
+            import_tax(material=material, quantity=item.quantity, tax_rate=tax_rate)
             if source.boundary == CostBoundary.OFF_PLANET
             else Decimal(0)
         )
@@ -122,7 +138,7 @@ def calculate_stage(
             missing.append(f"{source.source_id}: {source.unavailable_reason}")
         else:
             acquisition_cost += cost
-        import_tax += charge
+        total_import_tax += charge
         input_costs.append(
             InputCost(
                 quantity=item.quantity,
@@ -131,18 +147,22 @@ def calculate_stage(
                 import_tax=charge,
             )
         )
-    export_tax = (
-        product.output_quantity * product.taxable_base * tax_rate
+    total_export_tax = (
+        export_tax(
+            material=product, quantity=product.output_quantity, tax_rate=tax_rate
+        )
         if export_output
         else Decimal(0)
     )
-    total_cost = None if missing else acquisition_cost + import_tax + export_tax
+    total_cost = (
+        None if missing else acquisition_cost + total_import_tax + total_export_tax
+    )
     return StageCost(
         output_quantity=product.output_quantity,
         inputs=tuple(input_costs),
         acquisition_cost=None if missing else acquisition_cost,
-        import_tax=import_tax,
-        export_tax=export_tax,
+        import_tax=total_import_tax,
+        export_tax=total_export_tax,
         total_cost=total_cost,
         output=SourcePrice(
             source_id=scenario_id,

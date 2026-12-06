@@ -718,6 +718,215 @@ existing filename helper; generation time does not affect filenames. Use
 not errors or stale-data warnings. All formats render before writes begin;
 filesystem errors may still leave partial output and return a nonzero exit status.
 
+## Industry production report
+
+```bash
+uv run eve-argus reports industry \
+  --system-id 30000142 --corporation-id 98196252 --owned --to ./reports
+```
+
+Estimate BPC-based production and sale outcomes using stored snapshots, without
+fetching or network name lookups. `--system-id` is required and may identify any
+known solar system. The report assumes an NPC station, Omega and relevant skills
+at level 5; **the user must verify that the station services are available**.
+The corporation ID can be omitted when configured.
+
+Choose one selection: `--owned` for supported owned BPO products and their
+invention results; `--not-owned` for eligible missing BPOs and their invention
+results with hypothetical access; `--sample` for up to four representative owned
+routes (the default); or repeat `--type-id` for exact product IDs. For hypothetical
+BPOs only, `--me` and `--te` default to 10 and 20. The unowned eligibility
+heuristic is not proof that a BPO can be purchased; its purchase and research costs
+are excluded.
+
+Import static data with `eve-argus static import-db --from <eve-sd.sqlite>` and
+populate snapshots separately using `fetch corporation-blueprints`, `fetch
+markets-prices`, `fetch industry-systems`, `fetch market-orders --hubs`, and
+`fetch market-history --hubs --industry-types`. A missing required snapshot fails;
+missing individual prices, blueprints or histories remain explicitly unavailable.
+Sources are selected independently, stale data warns without refreshing, and the
+report records their provenance. History uses ten calendar days ending at each
+region/type's latest completed stored date; missing days are shown and volume is
+divided by ten. History is stale when its receipt is older than `--history-stale`
+days (default 7), irrespective of expiry. Regional history is not hub-local.
+
+The fixed strategies buy all direct inputs or manufacture supported subassemblies.
+The third strategy, `buy-build-inputs`, mixes purchased and manufactured inputs.
+Make-all and mixed strategies are omitted when there are no expandable inputs.
+Inputs are valued at Jita primary-station
+sell 5%; reaction products are purchased. Copying, invention and manufacturing
+fees are included, using the selected system's indices. Estimates exclude existing
+inventory, BPO acquisition/research, decryptors and scheduling. Invention
+costs use rounded-up expected attempts, not a success guarantee. `--sales-tax`
+defaults to 3.6% and `--broker-fee` to 1%; sales tax applies to all sale bases,
+and broker fees to sell and history scenarios. Prices and depth are indicative,
+not execution guarantees.
+
+`--build-cutoff` accepts 0-100 percent and defaults to **8%** for the mixed
+strategy. The final product is always manufactured. At the default cutoff, each
+built input's whole-batch cost must be at most 92% of buying its aggregated
+required quantity at Jita sell 5%, using unrounded Decimal
+costs. Both alternatives include inbound transportation; building also includes
+copying, invention, installation fees, and required external consumables. Final
+output transportation is common to all choices and is excluded from this comparison.
+
+The planner evaluates nested buy/build combinations, combining shared-component
+demand before rounding batches and giving no credit for surplus. It selects the
+lowest-cost combination satisfying the cutoff for every built input. Independent
+branches are searched separately; large connected groups of shared manufacturing
+inputs can still require an exponential number of combinations. Equal-cost
+combinations prefer fewer builds, with type IDs providing deterministic ordering.
+When only one alternative has a complete estimate, it is used with an explanation;
+if neither is usable the estimate stays incomplete. Reaction outputs are always
+purchased. HTML and optional Markdown include an **Input sourcing decisions** table;
+CSV includes a third strategy row and `build_cutoff_pct`.
+
+### Optional PI factory supply
+
+Add `--build-pi` to consider Planetary Interaction factory production:
+
+```bash
+uv run eve-argus reports industry \
+  --system-id 30000142 --owned --build-pi --to ./reports
+```
+
+`--pi-p1-p2-tax` and `--pi-p2-p4-tax` accept **percentages from 0 to 100** and
+both default to **6%**. These are effective customs rates, including applicable
+owner/NPC charges and skill effects, not percentages of market value. Import
+uses the material's fixed taxable base times the rate divided by two; export
+uses its base times the rate.
+
+The producing profile purchases P1 at Jita sell 5%, imports it, and makes/exports
+P2. The upper-tier profile imports purchased or self-produced P2 and any direct
+P1 ingredients, makes P3 locally for P4, and exports the supplied P3/P4. Local P3
+does not incur export/reimport charges. P3 can also be supplied directly to
+industry. No P0 extraction, existing inventory, factory setup, capacity, or
+production schedule is modeled. PI has no blueprint, ME/TE, or NPC installation
+charges. Recipes, volumes, and customs bases come from the packaged reviewed PI
+reference transcription, not live SDE schematic data.
+
+Buy-all remains the purchased-input baseline. Make-all uses supported PI
+production; mixed sourcing applies `--build-cutoff` to **steady-state delivered
+unit costs**, including applicable customs and attributed external inbound
+transport. Internal PI transportation is excluded. Shared linear PI estimates
+are cached rather than added to the manufacturing combination search.
+
+Two accounting views are deliberately separate:
+
+- **Profitability:** consumed PI units times the steady-state production cost.
+  Inbound transport uses their attributed external Jita input value, not the
+  complete procurement bill. Customs are already included in PI production cost.
+- **PI External Shopping List:** a separate illustration for each product/strategy,
+  aggregating its selected PI routes before rounding to whole recipe cycles.
+  It shows whole purchases, customs, external inbound outlay, and production
+  leftovers. Surplus stays local when the profile has local demand; otherwise
+  it is exported as stock for other operations. This outlay is **not added to
+  profitability**, and alternative lists must not be summed.
+
+For example, a P2 recipe producing five units from 40 units of each of two P1
+inputs requires two cycles for seven P2: buy 80 of each P1, produce ten P2, and
+retain three. The industry estimate still charges only seven steady-state units.
+
+HTML and optional Markdown include PI sourcing, the separate shopping list, and
+production/leftover tables. When enabled, `industry-report.csv` adds the factory
+rates and allocated PI cost/customs/external-input value.
+`pi-procurement.csv` separately exports `purchase`, `production`, and `summary`
+rows, including profile, cycles, quantities, stock boundary, taxes, and outlay.
+Missing prices retain known quantities and customs, but leave dependent totals
+unavailable; mixed sourcing uses a priced alternative when available.
+
+Without `--build-pi`, calculations, input-price lookup scope, and output schemas
+remain unchanged. Required PI input prices are read from the same stored Jita
+order snapshot; nothing is fetched or refreshed.
+
+### Transportation and output
+
+`--transportation` estimates value-based transportation in both directions. Its
+default is `0.033` (3.3% **per leg**, not 0.033%):
+
+- Inbound: external shopping-list quantities × Jita sell-5% prices × factor,
+  including copying and invention consumables. Internal manufactured transfers
+  and installation fees are not included in the transported value. With PI
+  enabled, add the external Jita input value attributed to consumed steady-state
+  PI units, not its whole-cycle procurement purchases.
+- Outbound: full produced final-product quantity × Jita regional historical
+  average × factor. Other hubs' history and spot buy/sell prices do not affect
+  this estimate; component surplus is not transported separately.
+
+Both legs apply to every hub and sale basis. Profit subtracts production and
+transportation costs; return divides profit by their combined cost. Production
+cost remains separately available. Missing Jita history leaves outbound
+transportation, transport-inclusive totals, profit, and return unavailable, with
+a warning rather than a spot-price fallback. `--transportation 0` disables both
+legs without requiring history. These are estimates, not hauling quotes.
+
+CSV adds `transportation_factor`, `input_transport_cost`, `output_transport_cost`,
+`transportation_cost`, `allocated_cost_with_transport`, and
+`unit_cost_with_transport`; `allocated_cost` and `unit_cost` remain production-only.
+HTML and optional Markdown show transport-inclusive summary costs and both legs
+in each strategy's cost reconciliation. Sales Data, group sales summaries, and
+Profit Opportunities tables show inbound, outbound, and total transportation
+costs per batch beside sales tax and broker fees. These are repeated scenario
+comparisons, not additional transportation charges. CSV unknowns remain empty
+cells.
+
+Each run creates an `industry-<corporation>-<system>-<generated timestamp>`
+directory under `--to`, with `industry-report.csv` and linked `html/` pages.
+Open the HTML index; the Profit Opportunities pages show
+sell 5% price scenarios with at least 20% unrounded return **and regional average
+daily traded units strictly greater than the produced batch quantity**. Missing
+sales volume does not qualify. Opportunity tables include the product group
+immediately after the product name, and Profit/unit, Profit/batch, Profit in
+market/day ISK, and Return % immediately after average traded units/day.
+**Profit in market/day ISK** is unrounded profit/unit multiplied by average
+regional traded units/day: the potential daily profit from supplying the entire
+day's demand at the stored sell 5% price, after sale fees and both
+transport legs. It does not account for production capacity or price impact and
+is not a guaranteed hub-local sales forecast.
+Opportunity profits, returns, ranking, and sale fees use sell 5% prices; missing
+sell prices do not fall back to history. Outbound transportation still uses Jita
+historical-average valuation. Status warns when sell 5% is below the historical
+average or **strictly more than 20% above it**, comparing unrounded prices.
+Each hub has separate **No invention required**
+and **Invention required** tables, determined by the final product's blueprint
+route; invention for intermediate inputs does not change its grouping. Table labels
+are direct links, with per-table links under each hub in the HTML sidebar and
+Markdown navigation. CSV retains full
+calculation precision; detail displays two decimals. Each detailed product-group
+page starts with a Sales Data Summary containing only Jita `sell_5pct` outcomes
+for its products and strategies, linked to their detail sections. The full
+per-strategy sales tables still include every hub and sale basis. `--quiet` hides
+progress, not warnings or errors. Products are sorted alphabetically
+(case-insensitive, with type IDs breaking ties) in detail pages, their sidebars,
+sales summaries, and index tables. Index table headings link to the corresponding
+product-group detail page. `--overwrite` permits replacing colliding files, but
+does not remove obsolete files. All files render before writing; filesystem
+failures may leave partial output.
+
+Numeric columns in industry HTML and Markdown tables are right-aligned, including
+their headers. Displayed integers and decimals use comma grouping (including 5%
+depth); integer counts retain whole-number formatting, and decimals retain two
+decimal places. Raw sort keys and CSV values are unchanged.
+
+All industry HTML tables support sorting by clicking a column header: first click
+ascending, next click descending. Each table sorts independently, using unrounded
+numeric values and case-insensitive text comparisons; unavailable or empty cells
+remain last in both directions. An arrow indicates the active sort direction.
+Initial report ordering is unchanged until a header is clicked. Sorting is
+embedded in each HTML file, works offline with `file://`, and requires no external
+scripts or server. Markdown and CSV ordering are unaffected.
+
+Markdown is opt-in: add `--markdown` to also generate linked `markdown/` pages.
+Markdown tables still use the shared formatter, which can add substantial time
+for large owned-BPO reports. Without the flag, no Markdown pages are rendered,
+formatted, or written; existing Markdown artifacts are left untouched.
+
+INFO-level timing logs record input loading (`industry.read_inputs`), production
+calculations (`industry.build_report`), presentation (`industry.presentation`),
+CSV/HTML rendering (`industry.csv`, `industry.html`), optional Markdown rendering
+(`industry.markdown`), and file writing (`industry.write`). `--quiet` suppresses
+console progress, not logging, warnings, or errors.
+
 ## Corporation industry jobs report
 
 Generate JSON, CSV, and Markdown from a corporation's latest stored jobs snapshot:
