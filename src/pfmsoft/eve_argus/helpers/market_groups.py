@@ -1,10 +1,12 @@
 """Helpers for filtering market-group type IDs by ancestor paths."""
 
-from pfmsoft.eve_argus.static.models import MarketGroupsDataset
+from collections.abc import Mapping
+
+from pfmsoft.eve_argus.static.derived_market_groups import DerivedMarketGroup
 
 
 def filter_type_ids_by_market_path(
-    market_groups: MarketGroupsDataset,
+    market_groups: Mapping[int, DerivedMarketGroup],
     include: set[int] | None = None,
     exclude: set[int] | None = None,
 ) -> set[int]:
@@ -19,7 +21,7 @@ def filter_type_ids_by_market_path(
     the include filter is applied first, followed by the exclude filter.
 
     Args:
-        market_groups: A dictionary of market group IDs to MarketGroupsRecord objects.
+        market_groups: Market-group IDs mapped to release-derived relationships.
         include: An optional set of market_group_ids to include. None means include all.
         exclude: An optional set of market_group_ids to exclude. None means exclude none.
 
@@ -35,16 +37,16 @@ def filter_type_ids_by_market_path(
     result: set[int] = set()
     if include is None:
         for market_group in market_groups.values():
-            result.update(market_group.types)
+            result.update(market_group.type_ids)
     else:
         for market_group in market_groups.values():
-            if include.isdisjoint(market_group.int_path):
+            if include.isdisjoint(market_group.path_ids):
                 continue
-            result.update(market_group.types)
+            result.update(market_group.type_ids)
 
     if exclude is not None:
         for market_group in market_groups.values():
-            if exclude.isdisjoint(market_group.int_path):
+            if exclude.isdisjoint(market_group.path_ids):
                 continue
-            result.difference_update(market_group.types)
+            result.difference_update(market_group.type_ids)
     return result

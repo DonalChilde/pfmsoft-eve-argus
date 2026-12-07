@@ -7,10 +7,10 @@ The eve-sd 0.6.0 migration is in progress. The generated msgspec package in
 SDE release `20261207T110646Z`. The lifecycle commands manage
 `eve-static-db.sqlite` in the application directory and rebuild a
 release-keyed market-group cache in the dynamic database. Market-group and type
-exports, market-order selection files, and the price, history, planetary
+exports, market-order and market-history selection, and the price, history, planetary
 operations, station trades, hub trades, scrapmetal, corporation-blueprints, and
-corporation-jobs reports use the new database; other consumers still use the
-legacy store and have not yet been migrated.
+corporation-jobs reports use the new database. Some consumers, including the
+industry report, still use the legacy store and have not yet been migrated.
 
 ```bash
 uv run eve-argus static create --download
@@ -320,6 +320,10 @@ errors list unknown, unpublished, and nonmarket IDs separately.
 Market-order file regions are validated against the current local static release
 before fetching; incompatible static data produces an error instead of fetching.
 Explicit `--region-id` and `--hubs` selections do not require static data.
+Market-history selection and failure labels use one current local static release.
+Its required static inputs are read before requests begin, without holding the
+static lifecycle lock during ESI calls. An incompatible schema or a stale derived
+market-group cache stops applicable selections with an error.
 
 Industry selection requires a populated static blueprints dataset. It collects
 each blueprint's own type ID, materials, and products from copying, invention,

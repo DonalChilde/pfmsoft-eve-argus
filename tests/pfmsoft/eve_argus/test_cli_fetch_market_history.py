@@ -1,5 +1,6 @@
 """Tests for the single-pair market-history fetch command."""
 
+from contextlib import nullcontext
 from dataclasses import dataclass
 from unittest.mock import AsyncMock, Mock
 
@@ -33,8 +34,11 @@ def environment(monkeypatch: pytest.MonkeyPatch) -> CommandEnvironment:
     manager.__aenter__ = AsyncMock(return_value=resources)
     manager.__aexit__ = AsyncMock(return_value=False)
     monkeypatch.setattr(command, "EveArgusResources", Mock(return_value=manager))
-    monkeypatch.setattr(command.static_read, "types", Mock(return_value={}))
-    monkeypatch.setattr(command.static_read, "map_regions", Mock(return_value={}))
+    snapshot = Mock()
+    snapshot.records.return_value = []
+    monkeypatch.setattr(
+        command, "open_snapshot", Mock(return_value=nullcontext(snapshot))
+    )
     updater = AsyncMock()
     monkeypatch.setattr(bulk, "update_market_history", updater)
     return CommandEnvironment(
