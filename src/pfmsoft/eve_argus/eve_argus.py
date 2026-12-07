@@ -41,12 +41,6 @@ class EveArgusResources:
             compatibility_date=self._settings.compatibility_date
         )
         await self._esi_link.__aenter__()
-        static_store = StaticStore(store_path=self._settings.static_database_store)
-        static_db_path = static_store.get_file_path_for_entry(
-            build_number=self._settings.static_database_build_number
-        )
-        # The store manager should ensure that the static database file exists before attempting to connect.
-        self._argus_static_db_connection = create_read_write_connection(static_db_path)
         self._argus_dynamic_db_connection = create_read_write_connection(
             self._settings.argus_dynamic_database,
             init_sql=load_argus_dynamic_table_definitions(),
@@ -103,9 +97,17 @@ class EveArgusResources:
     @property
     def argus_static_db_connection(self) -> sqlite3.Connection:
         """Get the Argus static database connection."""
-        if self._argus_static_db_connection is None:
+        if self._argus_dynamic_db_connection is None:
             raise RuntimeError(
                 "EveArgusResources is not initialized. Use 'async with' to initialize."
+            )
+        if self._argus_static_db_connection is None:
+            static_store = StaticStore(store_path=self._settings.static_database_store)
+            static_db_path = static_store.get_file_path_for_entry(
+                build_number=self._settings.static_database_build_number
+            )
+            self._argus_static_db_connection = create_read_write_connection(
+                static_db_path
             )
         return self._argus_static_db_connection
 

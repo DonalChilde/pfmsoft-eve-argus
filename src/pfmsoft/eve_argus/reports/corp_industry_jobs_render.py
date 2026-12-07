@@ -97,11 +97,13 @@ def build_markdown_context(report: CorporationJobsReport) -> CorporationJobsCont
                 installer_id=installer_id,
                 installer_name=rows[0].installer_name,
                 manufacturing=_counts(by_category["manufacturing"]),
-                research=_counts([
-                    row
-                    for category in ("copying", "invention", "me", "te")
-                    for row in by_category[category]
-                ]),
+                research=_counts(
+                    [
+                        row
+                        for category in ("copying", "invention", "me", "te")
+                        for row in by_category[category]
+                    ]
+                ),
                 copying=_counts(by_category["copying"]),
                 invention=_counts(by_category["invention"]),
                 me=_counts(by_category["me"]),
@@ -143,6 +145,7 @@ def render_corporation_jobs_csv(report: CorporationJobsReport) -> str:
     """
     metadata: dict[str, str | bool | None] = {
         "corporation_name": report.corporation_name,
+        "static_release_id": report.static_release_id,
         "received_at": report.received_at,
         "expires_at": report.expires_at,
         "argus_expires_at": report.argus_expires_at,

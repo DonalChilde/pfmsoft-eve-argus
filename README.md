@@ -2,7 +2,67 @@
 
 ## Static database access
 
-The static database access layer follows the same separation as market history:
+The eve-sd 0.6.0 migration is in progress. The generated msgspec package in
+[`esd/eve_sde_msgspec`](src/pfmsoft/eve_argus/esd/eve_sde_msgspec) represents
+SDE release `20261207T110646Z`. The lifecycle commands manage
+`eve-static-db.sqlite` in the application directory and rebuild a
+release-keyed market-group cache in the dynamic database. Market-group and type
+exports, market-order selection files, and the price, history, planetary
+operations, station trades, hub trades, scrapmetal, corporation-blueprints, and
+corporation-jobs reports use the new database; other consumers still use the
+legacy store and have not yet been migrated.
+
+```bash
+uv run eve-argus static create --download
+# Or create from a complete, previously downloaded release:
+uv run eve-argus static create --from /path/to/release
+# Alternatively initialize an empty database, then populate it:
+uv run eve-argus static init
+uv run eve-argus static sync --from /path/to/release
+uv run eve-argus static sync
+uv run eve-argus static releases
+uv run eve-argus static rollback --release RELEASE_ID
+uv run eve-argus static reset --from /path/to/release
+uv run eve-argus static reset --download
+```
+
+Create and init refuse to overwrite a database. Reset replaces it with a
+freshly populated database and discards its retained release history. Local
+release files do not identify their tenant; supply files for the database's
+tenant. Use only Argus commands to modify the Argus static database. The
+standalone eve-sd CLI can still download release files separately.
+
+Argus static CLI commands serialize through the dynamic database. Until all
+consumers are migrated to that coordination, close other programs and database
+connections before resetting, including read-only SQLite connections: a reader
+need not create a sidecar file. Reset also refuses existing SQLite sidecars.
+The new `open_snapshot` access boundary pins the current release under that
+same lock, validates requested records, and rejects a derived cache from
+another release. Consumers must finish using it before the context closes; any
+dynamic writes made in the context must use its connection without committing
+or rolling back it independently. Other consumers have not yet been migrated
+to this boundary.
+If a sync or rollback changes the current release but rebuilding fails, the
+command reports the active release; correct the issue or explicitly roll back
+to a compatible retained release. A reset validates its staged database before
+replacement. A failure after replacement may require the same manual recovery.
+
+To update the generated models, use a populated eve-sd database:
+
+```bash
+uv run eve-sd db models --db /path/to/sde.sqlite --to /path/to/output \
+  --format msgspec --exercise
+```
+
+Copy the resulting `eve_sde_msgspec` package into
+`src/pfmsoft/eve_argus/esd/`, run `uv run ruff check --fix` and
+`uv run ruff format` on that package, and run the relevant converter and
+application tests. Review changes affecting datasets Argus uses. Model updates
+are released in a new Argus point version.
+
+The legacy static database access layer, still used by unmigrated consumers,
+follows the same separation as market history. Some legacy import modules are
+incompatible with eve-sd 0.6.0 and remain to be replaced:
 
 - [static.read](src/pfmsoft/eve_argus/static/read.py) executes read queries and
   returns typed datasets, for example `read.types(connection)`. Types, groups,
@@ -37,6 +97,7 @@ or network requests. It uses the latest locally stored The Forge order
 snapshot (Jita **system** and The Forge region) and per-material ten-day
 Forge history windows where available. `--overwrite` replaces an existing
 report; `--quiet` keeps warnings and errors visible.
+Its embedded price and history reports include the current static release ID.
 
 Factory Planner compares two colony layouts using the workbook's building and
 link budgets. Change the Command Center, planet radius, optional extra link
@@ -145,21 +206,21 @@ original Python calculation assumptions.
 uv run eve-argus export market-groups --to ./exports
 ```
 
-Exports all market groups from the configured **Argus static database** (market
-groups are not stored in the dynamic database). Uses the configured static build,
-or the latest build in the store manifest when unspecified. The source is opened
-read-only; no network requests, credentials, or data refresh are required.
+Exports all market groups from the locally current release of the Argus static
+database, including paths and published type membership from the dynamic cache.
+The export uses a coordinated snapshot; no network requests, credentials, or
+data refresh are required.
 
 The destination directory is created if needed and receives:
 
-- `market-groups-build-{N}.json`: the complete dataset keyed by market-group ID,
+- `market-groups-release-{RELEASE}.json`: the complete dataset keyed by market-group ID,
   with native JSON arrays for `int_path`, `str_path`, and `types`.
-- `market-groups-build-{N}.csv`: one row per market group, with all record fields.
+- `market-groups-release-{RELEASE}.csv`: one row per market group, with all record fields.
   `str_path` uses the default `/`-joined string path. The other container fields
   (`int_path`, `types`) contain JSON strings, including `[]` for empty containers,
   rather than Python representations.
 
-`{N}` is the build number from the selected database's SDE metadata.
+`{RELEASE}` is the locally current release ID, including after rollback.
 Both outputs are UTF-8. JSON is ordered by market-group ID; CSV rows are sorted
 by the rendered `str_path` string. CSV uses standard quoting
 and LF record terminators, preserves embedded newlines, writes booleans as
@@ -176,15 +237,16 @@ and return a nonzero exit status.
 uv run eve-argus export types --to ./exports
 ```
 
-Exports published types from the configured **Argus static database** to
-`types-build-{N}.csv`, where `{N}` is the build number from the selected
-database's SDE metadata. Use `--include-unpublished` to include unpublished
+Exports published types from the locally current static release to
+`types-release-{RELEASE}.csv`. Use `--include-unpublished` to include unpublished
 types. The CSV is UTF-8, has one row per type sorted by type ID, and includes
 group and category IDs/names, market-group and meta-group names, and the
-slash-separated market-group path. `description` is the final column.
+slash-separated market-group path. SDE fields use their generated names
+(such as `typeID` and `groupID`); linked names and paths use snake case.
+`description` is the final column. Missing optional fields are empty cells.
 
-The source is opened read-only; no network requests, credentials, or data
-refresh are required. The destination directory is created if needed. Use
+The export uses a coordinated snapshot; no network requests, credentials, or
+data refresh are required. The destination directory is created if needed. Use
 `--overwrite` to replace an existing export and `--quiet` to suppress success
 messages without hiding errors.
 
@@ -255,6 +317,9 @@ order. Every region must exist in the static map-regions dataset, and every
 history type must be published and listed in a market group. Malformed files and
 invalid IDs are usage errors (exit status 2) reported before any requests; ID
 errors list unknown, unpublished, and nonmarket IDs separately.
+Market-order file regions are validated against the current local static release
+before fetching; incompatible static data produces an error instead of fetching.
+Explicit `--region-id` and `--hubs` selections do not require static data.
 
 Industry selection requires a populated static blueprints dataset. It collects
 each blueprint's own type ID, materials, and products from copying, invention,
@@ -445,10 +510,10 @@ The command uses each selected region's latest stored order snapshot, calculates
 summaries without fetching or saving data, and emits CSV and JSON files. Region
 scope filenames use the region name; system scope filenames use the system name.
 Both use the sanitized source receipt timestamp. The JSON uses schema version
-`2`; for region-scoped reports, `system_id` and `system_name` are null. The filter
+`3`; for region-scoped reports, `system_id` and `system_name` are null. The filter
 factor must be finite and greater than 1; it defaults to `100.00`.
 
-The report includes type and market-group IDs/names, market paths,
+The report includes the `static_release_id`, type and market-group IDs/names, market paths,
 independently nullable buy/sell summaries, source metadata, and freshness. Types
 with neither side are omitted; a missing side is not a zero price. Prices are
 exact decimal strings, not binary floats; absent values are null in JSON and
@@ -460,7 +525,7 @@ are included in each output.
 Argus expiry overrides source expiry; absent expiry means unknown freshness.
 Expired snapshots remain exportable with visible warnings. `--quiet` hides
 progress, not errors or stale-data warnings. Use `--overwrite` to replace
-existing files. Inputs are read-only and no market orders are fetched by the
+existing files. Inputs are not modified and no market orders are fetched by the
 report command; fetch required orders with `fetch market-orders --region-id`
 or `fetch market-orders --hubs`.
 
@@ -485,8 +550,8 @@ Without `--start-date`, each type uses its own latest possible history date,
 derived from that type's latest stored history receipt. Consequently, rows in
 one region report may have different date bounds.
 
-The JSON uses schema version `1` and contains report metadata (`generated_at`,
-region ID/name, period, and optional start date) plus records sorted by
+The JSON uses schema version `2` and contains report metadata (`generated_at`,
+`static_release_id`, region ID/name, period, and optional start date) plus records sorted by
 `type_id`. Each type row includes its market-group ID/name and market path IDs
 and names, actual newest/oldest window dates, missing-day count, volume-weighted
 high/average/low prices, average daily order count and volume, and source
@@ -526,8 +591,10 @@ orders in each hub system (Jita, Amarr, Dodixie, Hek, Rens) and reprocessed at
 that hub for a profit. It also writes per-unit price points for sourcing items
 elsewhere. Eligible items are published, listed on the market, outside the Raw,
 Gas Cloud, and Reaction material market trees, and have fixed materials. Recovered
-quantities are `floor(quantity * yield / 100)` per portion. Inputs are opened
-read-only; nothing is fetched.
+quantities are `floor(quantity * yield / 100)` per portion. Inputs are not
+modified; nothing is fetched. All formats identify the static release; both JSON
+report types use schema version `2`. An eligible item with a missing or invalid
+portion size causes an error rather than an unreliable calculation.
 
 Per hub, from the newest regional order snapshot:
 
@@ -592,10 +659,11 @@ uv run eve-argus reports station-trades --to ./reports \
 
 Finds items to buy with a buy order and relist with a sell order at each hub's
 primary station (Jita IV - Moon 4, Amarr VIII, Dodixie IX - Moon 20, Hek VIII -
-Moon 12, Rens VI - Moon 8). Inputs are opened read-only; nothing is fetched.
+Moon 12, Rens VI - Moon 8). Inputs are not modified; nothing is fetched.
 Three files per station share the stem
 `station-trades-<system>-<station_id>-<file_safe_received_at>` (`.md`, `.csv`,
-`.json`).
+`.json`). Each format identifies the current static release; the JSON uses
+schema version `2`.
 
 For each published market type with active orders at the station:
 
@@ -637,10 +705,11 @@ uv run eve-argus reports hub-trades --to ./reports \
 
 Finds items to buy from sell orders at one hub's primary station, haul, and sell
 immediately into buy orders at another hub's primary station. Each hub is a
-source in turn, and the other four are its destinations. Inputs are opened
-read-only; nothing is fetched. Three files per source share the stem
+source in turn, and the other four are its destinations. Inputs are not
+modified; nothing is fetched. Three files per source share the stem
 `hub-trades-from-<system>-<station_id>-<file_safe_generated_at>` (`.md`,
-`.csv`, `.json`).
+`.csv`, `.json`). Each format identifies the current static release; the JSON
+uses schema version `2`.
 
 For each published market type with station sells at the source and station
 buys at a destination:
@@ -679,14 +748,14 @@ uv run eve-argus reports corporation-blueprints --corporation-id 98196252 --to .
 
 Uses the latest stored blueprint snapshot for the explicit or configured
 corporation, without refreshing inventory. Populate it separately with
-`uv run eve-argus fetch corporation-blueprints`. Types and market groups must
-already exist in the configured static database.
+`uv run eve-argus fetch corporation-blueprints`. Types and derived market
+groups must exist for the current local static release.
 
 Four files share the stem
 `corporation-blueprints-<corporation_id>-<file_safe_received_at>`:
 
-- `.json`: source metadata, all enriched inventory, original summaries, missing
-  BPOs, and name-resolution diagnostics.
+- `.json`: source metadata, static release ID, all enriched inventory, original
+  summaries, missing BPOs, and name-resolution diagnostics.
 - `.md`: freshness, owned-original summaries and missing BPOs by market path,
   plus separate detailed originals/stacks and copies tables.
 - `-owned.csv`: one row per original/stack/copy source record, including raw
@@ -702,10 +771,13 @@ originals; other values are errors. Copy runs are not item counts. Summary ME/TE
 comes from one actual original, selected by highest ME, TE, raw quantity, then
 smallest item ID.
 
-CSV columns are fixed, optional values use empty cells, paths use `/`, and empty
-views retain headers. JSON preserves nulls and raw fields. An empty snapshot has
+All formats identify the static release used. CSV columns are fixed, optional
+values use empty cells, paths use `/`, and empty views retain headers. JSON
+preserves nulls and raw fields. An empty snapshot has
 no inventory but still lists all eligible missing originals. Missing snapshots
 are errors; expired snapshots remain usable with stale-data notices.
+An incompatible static schema or a derived cache from another release stops the
+report before name lookup or file writes; repair the static data or roll back.
 
 Only corporation and station-range location IDs are sent to public name lookup.
 Private/container locations remain `UNKNOWN`, with IDs and flags preserved.
@@ -939,7 +1011,10 @@ Omit `--corporation-id` to use the configured corporation. The report command do
 not refresh jobs; populate the dynamic database separately with
 `uv run eve-argus fetch corporation-jobs`. A missing snapshot is an error; an empty
 snapshot produces a valid report. Expired snapshots are reported with a warning.
-Static types, market groups, and industry activities must already be available.
+Static types, derived market groups, and industry activities must already be
+available for the current local static release. An incompatible schema or a
+derived cache from another release stops the report before name lookup or file
+writes; repair the static data or roll back.
 Public name lookups require ESI access; private location names remain `UNKNOWN`,
 with their IDs preserved. Lookup errors are reported rather than hidden.
 Name-resolution diagnostics remain in JSON and application logs, but are not
@@ -960,7 +1035,8 @@ Use `--overwrite` to replace files from an earlier run of the same snapshot.
 are rendered before writing; filesystem errors can still leave partial output and
 are reported with a nonzero exit status.
 
-JSON includes source metadata and enriched jobs, with costs encoded as decimal
+All formats identify the static release used. JSON includes source metadata and
+enriched jobs, with costs encoded as decimal
 strings and absent values as null. CSV repeats metadata per job, uses empty cells
 for absent values, slash-separated market paths, and headers only for empty
 snapshots. Markdown includes source freshness, character summaries, and status

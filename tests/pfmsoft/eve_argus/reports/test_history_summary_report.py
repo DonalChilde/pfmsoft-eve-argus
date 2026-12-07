@@ -3,6 +3,7 @@
 import csv
 import json
 import sqlite3
+from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass
 from io import StringIO
@@ -16,12 +17,12 @@ from whenever import Instant
 
 from pfmsoft.eve_argus.cli import app
 from pfmsoft.eve_argus.cli.reports import history_summary as command
+from pfmsoft.eve_argus.dynamic import util as dynamic_util
 from pfmsoft.eve_argus.helpers.file_safe_string import file_safe_string
 from pfmsoft.eve_argus.market_history import util as history_util
 from pfmsoft.eve_argus.market_history.helpers import first_possible_date
 from pfmsoft.eve_argus.models.market_hubs import MARKET_HUBS
 from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings
-from pfmsoft.eve_argus.static.util import load_table_definitions as static_definitions
 
 REGION_ID = MARKET_HUBS[0].region_id
 REGION_NAME = MARKET_HUBS[0].region_name
@@ -73,10 +74,14 @@ def _insert_history(
 
 
 @pytest.fixture
-def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ReportEnvironment:
+def environment(
+    tmp_path: Path,
+    make_report_sde: Callable[
+        [Path, dict[str, tuple[str, list[dict[str, object]]]]], Path
+    ],
+) -> ReportEnvironment:
     """Create databases with two types, one complete market path, and history rows."""
     history_path = tmp_path / "market-history.sqlite"
-    static_path = tmp_path / "static.sqlite"
     with closing(sqlite3.connect(history_path)) as connection:
         connection.executescript(history_util.load_table_definitions())
         _insert_history(
@@ -116,46 +121,55 @@ def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ReportEnviro
         )
         connection.commit()
 
-    with closing(sqlite3.connect(static_path)) as connection:
-        connection.executescript(static_definitions())
-        connection.execute(
-            "INSERT INTO categories (category_id, name, published) "
-            "VALUES (4, 'Materials', 1)"
-        )
-        connection.execute(
-            """INSERT INTO groups
-            (group_id, anchorable, anchored, category_id, fittable_non_singleton,
-             name, published, use_base_price)
-            VALUES (1, 0, 0, 4, 0, 'Minerals', 1, 0)"""
-        )
-        connection.execute(
-            """INSERT INTO market_groups
-            (market_group_id, description, has_types, name, int_path, str_path, types)
-            VALUES (10, '', 1, 'Minerals', '[10]', '["Minerals"]', '[34]')"""
-        )
-        connection.executemany(
-            """INSERT INTO types
-            (type_id, group_id, market_group_id, name, portion_size, published)
-            VALUES (?, 1, ?, ?, 1, 1)""",
-            [(34, 10, "Tritanium"), (35, None, "Pyerite")],
-        )
-        for region_id, region_name in {
-            hub.region_id: hub.region_name for hub in MARKET_HUBS
-        }.items():
-            connection.execute(
-                """INSERT INTO map_regions
-                (region_id, description, name, nebula_id, position_x, position_y,
-                 position_z)
-                VALUES (?, '', ?, 1, 0, 0, 0)""",
-                (region_id, region_name),
-            )
-        connection.commit()
+    dynamic_path = tmp_path / "dynamic.sqlite"
+    with closing(sqlite3.connect(dynamic_path)) as connection:
+        connection.executescript(dynamic_util.load_table_definitions())
+    region_names = {hub.region_id: hub.region_name for hub in MARKET_HUBS}
+    static_path = make_report_sde(
+        dynamic_path,
+        {
+            "marketGroups": (
+                "marketGroupID",
+                [{"marketGroupID": 10, "name": {"en": "Minerals"}, "hasTypes": True}],
+            ),
+            "types": (
+                "typeID",
+                [
+                    {
+                        "typeID": 34,
+                        "groupID": 1,
+                        "name": {"en": "Tritanium"},
+                        "marketGroupID": 10,
+                        "published": True,
+                    },
+                    {
+                        "typeID": 35,
+                        "groupID": 1,
+                        "name": {"en": "Pyerite"},
+                        "published": True,
+                    },
+                ],
+            ),
+            "mapRegions": (
+                "regionID",
+                [
+                    {
+                        "regionID": region_id,
+                        "name": {"en": name},
+                        "constellationIDs": [],
+                        "nebulaID": 1,
+                        "position": {"x": 0, "y": 0, "z": 0},
+                    }
+                    for region_id, name in region_names.items()
+                ],
+            ),
+        },
+    )
 
     settings = Mock(spec=EveArgusSettings)
     settings.market_history_database = history_path
-    monkeypatch.setattr(
-        command, "get_static_database_path", lambda _settings: static_path
-    )
+    settings.application_directory = tmp_path
+    settings.argus_dynamic_database = dynamic_path
     return ReportEnvironment(
         settings=cast(EveArgusSettings, settings),
         history_path=history_path,
@@ -194,7 +208,8 @@ def test_history_summary_formats_keep_window_and_market_path(
     json_path = next(destination.glob("history-summary-The_Forge-3d-2026-10-20-*.json"))
     csv_path = json_path.with_suffix(".csv")
     report = json.loads(json_path.read_text())
-    assert report["schema_version"] == 1
+    assert report["schema_version"] == 2
+    assert report["static_release_id"] == "20260101T000000Z"
     assert report["report"] == "history-summary"
     assert report["region_id"] == REGION_ID
     assert report["region_name"] == REGION_NAME
@@ -232,6 +247,7 @@ def test_history_summary_formats_keep_window_and_market_path(
     assert pyerite["market_path_ids"] is None
 
     csv_rows = list(csv.DictReader(StringIO(csv_path.read_text())))
+    assert {row["static_release_id"] for row in csv_rows} == {"20260101T000000Z"}
     assert [int(row["type_id"]) for row in csv_rows] == [34, 35]
     assert csv_rows[0]["average_price"] == "2.55"
     assert csv_rows[0]["market_path_ids"] == "10"
@@ -239,6 +255,68 @@ def test_history_summary_formats_keep_window_and_market_path(
     assert csv_rows[1]["received_at"] == RECEIVED_OLD
     assert csv_rows[1]["market_path_ids"] == ""
     assert file_safe_string(report["generated_at"]) in json_path.name
+
+
+def test_history_summary_rejects_stale_derived_data(
+    environment: ReportEnvironment, tmp_path: Path
+) -> None:
+    """Never render a report using paths from another release."""
+    with closing(sqlite3.connect(environment.settings.argus_dynamic_database)) as db:
+        with db:
+            db.execute("UPDATE sde_market_groups_state SET release_id = 'old-release'")
+    destination = tmp_path / "stale-cache"
+
+    result = invoke(environment, destination, "--region-id", str(REGION_ID), "--quiet")
+
+    assert result.exit_code == 1
+    assert "old-release" in result.stderr
+    assert "20260101T000000Z" in result.stderr
+    assert "rollback" in result.stderr
+    assert not destination.exists()
+
+
+def test_history_summary_reports_incompatible_region_schema(
+    tmp_path: Path,
+    make_report_sde: Callable[
+        [Path, dict[str, tuple[str, list[dict[str, object]]]]], Path
+    ],
+) -> None:
+    """Identify a used dataset whose records cannot be decoded."""
+    dynamic_path = tmp_path / "dynamic.sqlite"
+    history_path = tmp_path / "market-history.sqlite"
+    with closing(sqlite3.connect(dynamic_path)) as connection:
+        connection.executescript(dynamic_util.load_table_definitions())
+    with closing(sqlite3.connect(history_path)) as connection:
+        connection.executescript(history_util.load_table_definitions())
+    static_path = make_report_sde(
+        dynamic_path,
+        {
+            "marketGroups": ("marketGroupID", []),
+            "types": ("typeID", []),
+            "mapRegions": (
+                "regionID",
+                [{"regionID": REGION_ID, "name": {"en": 123}}],
+            ),
+        },
+    )
+    settings = Mock(spec=EveArgusSettings)
+    settings.market_history_database = history_path
+    settings.application_directory = tmp_path
+    settings.argus_dynamic_database = dynamic_path
+    environment = ReportEnvironment(
+        settings=cast(EveArgusSettings, settings),
+        history_path=history_path,
+        static_path=static_path,
+    )
+    destination = tmp_path / "invalid-record"
+
+    result = invoke(environment, destination, "--region-id", str(REGION_ID), "--quiet")
+
+    assert result.exit_code == 1
+    assert "mapRegions" in result.stderr
+    assert "20260101T000000Z" in result.stderr
+    assert "roll back" in result.stderr
+    assert not destination.exists()
 
 
 def test_history_summary_default_uses_per_type_windows(

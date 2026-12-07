@@ -7,6 +7,7 @@ from typing import Literal
 
 from whenever import Instant
 
+from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import TypesRecord
 from pfmsoft.eve_argus.market_history.history_summary import (
     calculate_history_summary,
 )
@@ -14,7 +15,10 @@ from pfmsoft.eve_argus.market_history.models import (
     HistorySummaryRecord,
     MarketHistoryRecord,
 )
-from pfmsoft.eve_argus.static.models import MarketGroupsDataset, TypesDataset
+from pfmsoft.eve_argus.static.derived_market_groups import (
+    DerivedMarketGroup,
+    resolve_market_path,
+)
 
 
 @dataclass(slots=True, kw_only=True, frozen=True)
@@ -55,42 +59,15 @@ class HistorySummaryRow:
 class HistorySummaryReport:
     """One region's generated history summary export."""
 
-    schema_version: Literal[1]
+    schema_version: Literal[2]
     report: Literal["history-summary"]
     generated_at: str
+    static_release_id: str
     region_id: int
     region_name: str
     period_days: int
     start_date: str | None
     records: tuple[HistorySummaryRow, ...]
-
-
-def _validate_static_path(
-    *,
-    type_id: int,
-    types: TypesDataset,
-    market_groups: MarketGroupsDataset,
-) -> tuple[int | None, str | None, tuple[int, ...] | None, tuple[str, ...] | None]:
-    """Resolve and validate one type's static market-group path."""
-    type_record = types.get(type_id)
-    if type_record is None or type_record.type_id != type_id:
-        raise ValueError(f"Missing or inconsistent static type {type_id}.")
-    group_id = type_record.market_group_id
-    if group_id is None:
-        return None, None, None, None
-    group = market_groups.get(group_id)
-    if group is None or group.market_group_id != group_id:
-        raise ValueError(f"Missing or inconsistent static market group {group_id}.")
-    if (
-        not group.int_path
-        or len(group.int_path) != len(group.str_path)
-        or group.int_path[-1] != group.market_group_id
-        or group.str_path[-1] != group.name
-    ):
-        raise ValueError(
-            f"Invalid static market path for group {group.market_group_id}."
-        )
-    return group_id, group.name, group.int_path, group.str_path
 
 
 def _validate_record(
@@ -111,8 +88,8 @@ def _collect_row(
     *,
     source: HistorySummaryInput,
     region_id: int,
-    types: TypesDataset,
-    market_groups: MarketGroupsDataset,
+    types: dict[int, TypesRecord],
+    market_groups: dict[int, DerivedMarketGroup],
     generated_at: Instant,
 ) -> HistorySummaryRow:
     """Build one row, preserving latest provenance when its window is empty."""
@@ -154,7 +131,7 @@ def _collect_row(
         if metadata is not None
         else None
     )
-    group_id, group_name, path_ids, path_names = _validate_static_path(
+    group_id, group_name, path_ids, path_names = resolve_market_path(
         type_id=source.type_id,
         types=types,
         market_groups=market_groups,
@@ -162,7 +139,7 @@ def _collect_row(
     type_record = types[source.type_id]
     return HistorySummaryRow(
         type_id=source.type_id,
-        type_name=type_record.name,
+        type_name=type_record.name.en,
         market_group_id=group_id,
         market_group_name=group_name,
         market_path_ids=path_ids,
@@ -189,8 +166,9 @@ def collect_history_summary_report(
     period_days: int,
     start_date: str | None,
     summaries: tuple[HistorySummaryInput, ...],
-    types: TypesDataset,
-    market_groups: MarketGroupsDataset,
+    types: dict[int, TypesRecord],
+    market_groups: dict[int, DerivedMarketGroup],
+    static_release_id: str,
     generated_at: Instant,
 ) -> HistorySummaryReport:
     """Collect a deterministically ordered, statically enriched regional report.
@@ -211,9 +189,10 @@ def collect_history_summary_report(
     if len(type_ids) != len(set(type_ids)):
         raise ValueError("Duplicate type IDs in history summary inputs.")
     return HistorySummaryReport(
-        schema_version=1,
+        schema_version=2,
         report="history-summary",
         generated_at=generated_at.format_iso(),
+        static_release_id=static_release_id,
         region_id=region_id,
         region_name=region_name,
         period_days=period_days,

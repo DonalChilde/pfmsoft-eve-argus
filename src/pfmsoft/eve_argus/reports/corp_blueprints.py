@@ -2,6 +2,7 @@
 
 import logging
 from collections import defaultdict
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from typing import Literal
 
@@ -13,12 +14,16 @@ from pfmsoft.eve_argus.dynamic.models import (
     CorporationBlueprintsDataset,
     ResponseMetadata,
 )
+from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import TypesRecord
 from pfmsoft.eve_argus.esi import fetch, validate
 from pfmsoft.eve_argus.esi.models import (
     PostUniverseNamesCategory,
     PostUniverseNamesDetail,
 )
-from pfmsoft.eve_argus.static.models import MarketGroupsDataset, TypesDataset
+from pfmsoft.eve_argus.static.derived_market_groups import (
+    DerivedMarketGroup,
+    resolve_market_path,
+)
 
 logger = logging.getLogger(__name__)
 type BlueprintKind = Literal["original", "stack", "copy"]
@@ -69,6 +74,7 @@ class CorporationBlueprintsReport(ResponseMetadata):
 
     corporation_id: int
     corporation_name: str
+    static_release_id: str
     generated_at: str
     is_stale: bool | None
     inventory: tuple[CorporationBlueprintReportRow, ...]
@@ -111,22 +117,20 @@ def collect_universe_name_ids(blueprints: CorporationBlueprintsDataset) -> set[i
 
 def _comparison_universe(
     *,
-    types: TypesDataset,
-    market_groups: MarketGroupsDataset,
+    types: Mapping[int, TypesRecord],
+    market_groups: Mapping[int, DerivedMarketGroup],
 ) -> set[int]:
     root = market_groups.get(2)
-    if root is None or root.int_path != (2,):
+    if root is None or root.path_ids != (2,) or len(root.path_names) != 1:
         raise ValueError("Missing or invalid static blueprint market group root 2.")
     eligible: set[int] = set()
     for type_id, record in types.items():
-        if record.type_id != type_id:
+        if record.typeID != type_id:
             raise ValueError(f"Static type key {type_id} disagrees with record ID.")
-        if record.market_group_id is None:
-            continue
-        group = market_groups.get(record.market_group_id)
-        if group is None:
-            raise ValueError(f"Missing static market group {record.market_group_id}.")
-        if record.published and 2 in group.int_path:
+        _, _, path_ids, _ = resolve_market_path(
+            type_id=type_id, types=types, market_groups=market_groups
+        )
+        if record.published is True and path_ids is not None and 2 in path_ids:
             eligible.add(type_id)
     return eligible
 
@@ -180,16 +184,17 @@ def _summarize_originals(
 async def collect_corporation_blueprints_report(
     *,
     blueprints: CorporationBlueprintsDataset,
-    types: TypesDataset,
-    market_groups: MarketGroupsDataset,
+    types: Mapping[int, TypesRecord],
+    market_groups: Mapping[int, DerivedMarketGroup],
+    static_release_id: str,
     esi_link: EsiLink,
     schema: EsiSchema,
     generated_at: Instant,
 ) -> CorporationBlueprintsReport:
     """Enrich a supplied snapshot and derive originals without database or file access.
 
-    Load types with only_published=False. All owned types remain visible, but missing
-    originals are compared only against published types beneath market group 2.
+    All owned types remain visible, but missing originals are compared only
+    against published types beneath market group 2.
     Unsupported or omitted location names are UNKNOWN with diagnostics in JSON/logs.
 
     Raises:
@@ -249,10 +254,8 @@ async def collect_corporation_blueprints_report(
     rows: list[CorporationBlueprintReportRow] = []
     for row in sorted(blueprints.records.values(), key=lambda row: row.item_id):
         type_record = types[row.type_id]
-        group = (
-            market_groups[type_record.market_group_id]
-            if type_record.market_group_id is not None
-            else None
+        group_id, _, _, path_names = resolve_market_path(
+            type_id=row.type_id, types=types, market_groups=market_groups
         )
         name = (
             names.get(row.location_id)
@@ -267,10 +270,10 @@ async def collect_corporation_blueprints_report(
         rows.append(
             CorporationBlueprintReportRow(
                 **asdict(row),
-                type_name=type_record.name,
-                published=type_record.published,
-                market_group_id=type_record.market_group_id,
-                market_path=group.str_path if group else None,
+                type_name=type_record.name.en,
+                published=type_record.published is True,
+                market_group_id=group_id,
+                market_path=path_names,
                 location_name=name.name if name else "UNKNOWN",
                 blueprint_kind=kind,
                 item_count=count,
@@ -281,16 +284,22 @@ async def collect_corporation_blueprints_report(
     missing: list[MissingBpoRow] = []
     for type_id in eligible - {row.type_id for row in summaries}:
         type_record = types[type_id]
-        group_id = type_record.market_group_id
-        if group_id is None:
+        group_id, _, _, path_names = resolve_market_path(
+            type_id=type_id, types=types, market_groups=market_groups
+        )
+        if group_id is None or path_names is None:
             raise ValueError(f"Eligible blueprint type {type_id} has no market group.")
         missing.append(
             MissingBpoRow(
                 type_id=type_id,
-                name=type_record.name,
+                name=type_record.name.en,
                 market_group_id=group_id,
-                market_path=market_groups[group_id].str_path,
-                base_price=type_record.base_price,
+                market_path=path_names,
+                base_price=(
+                    float(type_record.basePrice)
+                    if isinstance(type_record.basePrice, (int, float))
+                    else None
+                ),
             )
         )
     expiry = blueprints.argus_expires_at or blueprints.expires_at
@@ -299,6 +308,7 @@ async def collect_corporation_blueprints_report(
     return CorporationBlueprintsReport(
         corporation_id=blueprints.corporation_id,
         corporation_name=corporation.name,
+        static_release_id=static_release_id,
         response_metadata_id=blueprints.response_metadata_id,
         received_at=blueprints.received_at,
         expires_at=blueprints.expires_at,

@@ -39,8 +39,3 @@ def write_outputs(
         ) as stream:
             stream.write(content)
         messenger.print(f"Wrote {path}", markup=False)
-
-
-def export_file_name(*, stem: str, build_number: int, suffix: str) -> str:
-    """Return a static export filename that identifies its SDE build."""
-    return f"{stem}-build-{build_number}.{suffix}"

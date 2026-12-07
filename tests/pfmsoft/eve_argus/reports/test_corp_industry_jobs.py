@@ -5,6 +5,7 @@ import csv
 import json
 import re
 import sqlite3
+from collections.abc import Callable
 from contextlib import closing
 from dataclasses import asdict, fields, replace
 from decimal import Decimal
@@ -13,6 +14,7 @@ from pathlib import Path
 from typing import Literal
 from unittest.mock import AsyncMock, Mock
 
+import msgspec
 import pytest
 from pfmsoft.eve_link import EsiLink, EsiResponse, EsiSchema, FailedEsiResponse
 from typer.testing import CliRunner
@@ -21,6 +23,11 @@ from whenever import Instant
 from pfmsoft.eve_argus.dynamic.models import (
     CorporationIndustryJobRow,
     CorporationIndustryJobsDataset,
+)
+from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import (
+    IndustryActivitiesRecord,
+    Localized,
+    TypesRecord,
 )
 from pfmsoft.eve_argus.esi import fetch
 from pfmsoft.eve_argus.esi.models import GetCorporationsCorporationIdIndustryJobs
@@ -36,11 +43,9 @@ from pfmsoft.eve_argus.reports.corp_industry_jobs_render import (
     render_corporation_jobs_markdown,
 )
 from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings
-from pfmsoft.eve_argus.static.models import (
-    IndustryActivityRecord,
-    MarketGroupsRecord,
-    TypesRecord,
-)
+from pfmsoft.eve_argus.static.derived_market_groups import DerivedMarketGroup
+
+RELEASE = "20260101T000000Z"
 
 
 @pytest.fixture
@@ -166,32 +171,12 @@ def test_empty_snapshot_still_resolves_the_corporation(
 def type_record() -> TypesRecord:
     """Return an unpublished type with a blueprint market group."""
     return TypesRecord(
-        type_id=81072,
-        name="Blueprint | test\nname",
-        market_group_id=10,
-        base_price=None,
-        capacity=None,
-        description=None,
-        faction_id=None,
-        graphic_id=None,
-        category_id=9,
-        group_id=1,
-        icon_id=None,
-        is_dynamic_type=None,
-        is_repackable=None,
-        mass=None,
-        meta_group_id=None,
-        meta_level=None,
-        packaged_volume=None,
-        portion_size=1,
+        typeID=81072,
+        name=Localized(en="Blueprint | test\nname"),
+        marketGroupID=10,
+        groupID=1,
+        portionSize=1,
         published=False,
-        race_id=None,
-        radius=None,
-        ship_tree_group_id=None,
-        sound_id=None,
-        tech_level=None,
-        variation_parent_type_id=None,
-        volume=None,
     )
 
 
@@ -220,27 +205,22 @@ def collect(
     return asyncio.run(
         collect_corporation_jobs_report(
             jobs=jobs,
-            types={type_record.type_id: type_record},
+            types={type_record.typeID: type_record},
             market_groups={
-                10: MarketGroupsRecord(
-                    market_group_id=10,
-                    description="",
-                    has_types=True,
-                    icon_id=None,
-                    int_path=(1, 10),
-                    str_path=("Blueprints", "Components"),
-                    name="Components",
-                    parent_group_id=1,
-                    types=(type_record.type_id,),
+                10: DerivedMarketGroup(
+                    path_ids=(1, 10),
+                    path_names=("Blueprints", "Components"),
+                    type_ids=(),
                 )
             },
             industry_activities={
-                4: IndustryActivityRecord(
-                    activity_id=4,
+                4: IndustryActivitiesRecord(
+                    activityID=4,
                     description="",
                     name="Material efficiency research",
                 )
             },
+            static_release_id=RELEASE,
             esi_link=Mock(spec=EsiLink),
             schema=Mock(spec=EsiSchema),
             generated_at=Instant.parse_iso("2026-10-18T00:00:00Z"),
@@ -260,8 +240,8 @@ def test_collect_preserves_source_and_enriches_once(
         assert getattr(row, field.name) == getattr(
             next(iter(jobs.records.values())), field.name
         )
-    assert row.blueprint_name == type_record.name
-    assert row.product_name == type_record.name
+    assert row.blueprint_name == type_record.name.en
+    assert row.product_name == type_record.name.en
     assert row.activity_name == "Material efficiency research"
     assert row.blueprint_market_path == ("Blueprints", "Components")
     assert row.blueprint_market_group_id == 10
@@ -322,7 +302,7 @@ def test_active_remaining_and_null_fields(
     )
     row = collect(
         replace(jobs, records={job.job_id: job}),
-        replace(type_record, market_group_id=None),
+        msgspec.structs.replace(type_record, marketGroupID=msgspec.UNSET),
     ).jobs[0]
     assert row.remaining_seconds == 3661
     assert row.product_name is None
@@ -386,7 +366,7 @@ def test_missing_static_data_is_explicit(
         case "activity":
             job = replace(job, activity_id=999)
         case "market_group":
-            type_record = replace(type_record, market_group_id=999)
+            type_record = msgspec.structs.replace(type_record, marketGroupID=999)
     with pytest.raises(ValueError, match="999"):
         collect(replace(jobs, records={job.job_id: job}), type_record)
 
@@ -403,7 +383,8 @@ def test_renderers_preserve_records_precision_and_metadata(
     assert parsed["jobs"][0]["licensed_runs"] is None
     assert parsed["jobs"][0]["blueprint_market_path"] == ["Blueprints", "Components"]
     rows = list(csv.DictReader(StringIO(render_corporation_jobs_csv(report))))
-    assert rows[0]["blueprint_name"] == type_record.name
+    assert rows[0]["blueprint_name"] == type_record.name.en
+    assert parsed["static_release_id"] == rows[0]["static_release_id"] == RELEASE
     assert rows[0]["cost"] == "12.34"
     assert rows[0]["expires_at"] == report.expires_at
     assert rows[0]["blueprint_market_path"] == "Blueprints/Components"
@@ -411,6 +392,7 @@ def test_renderers_preserve_records_precision_and_metadata(
     markdown = render_corporation_jobs_markdown(report)
     assert "Blueprint \\| test<br>name" in markdown
     assert report.received_at in markdown
+    assert RELEASE in markdown
     assert report.expires_at is not None
     assert report.expires_at in markdown
     assert "STALE" in markdown
@@ -666,6 +648,9 @@ def test_cli_end_to_end_with_real_collection_and_renderers(
     names_fetch: AsyncMock,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    make_report_sde: Callable[
+        [Path, dict[str, tuple[str, list[dict[str, object]]]]], Path
+    ],
     empty: bool,
 ) -> None:
     """Read real snapshots, enrich once, and write matching outputs via the root CLI."""
@@ -673,7 +658,8 @@ def test_cli_end_to_end_with_real_collection_and_renderers(
     from pfmsoft.eve_argus.cli.reports import corporation_jobs as command
     from pfmsoft.eve_argus.dynamic import util, write
 
-    with closing(sqlite3.connect(":memory:")) as connection:
+    dynamic_path = tmp_path / "dynamic.sqlite"
+    with closing(sqlite3.connect(dynamic_path)) as connection:
         connection.executescript(util.load_table_definitions())
         source = GetCorporationsCorporationIdIndustryJobs.model_validate(
             {
@@ -691,50 +677,120 @@ def test_cli_end_to_end_with_real_collection_and_renderers(
             }
         )
         write.corporation_industry_jobs(connection, latest)
+        make_report_sde(
+            dynamic_path,
+            {
+                "marketGroups": (
+                    "marketGroupID",
+                    [
+                        {
+                            "marketGroupID": 1,
+                            "name": {"en": "Blueprints"},
+                            "hasTypes": False,
+                        },
+                        {
+                            "marketGroupID": 10,
+                            "name": {"en": "Components"},
+                            "parentGroupID": 1,
+                            "hasTypes": True,
+                        },
+                    ],
+                ),
+                "types": ("typeID", [msgspec.to_builtins(type_record)]),
+                "industryActivities": (
+                    "activityID",
+                    [{"activityID": 4, "description": "", "name": "ME research"}],
+                ),
+            },
+        )
         resources = Mock()
         resources.argus_dynamic_db_connection = connection
         manager = Mock()
         manager.__aenter__ = AsyncMock(return_value=resources)
         manager.__aexit__ = AsyncMock(return_value=False)
         monkeypatch.setattr(command, "EveArgusResources", Mock(return_value=manager))
-        monkeypatch.setattr(
-            command.static_read,
-            "types",
-            Mock(
-                return_value={
-                    type_record.type_id: replace(type_record, market_group_id=None),
-                }
-            ),
-        )
-        monkeypatch.setattr(command.static_read, "market_groups", Mock(return_value={}))
-        monkeypatch.setattr(
-            command.static_read,
-            "industry_activities",
-            Mock(
-                return_value={
-                    4: IndustryActivityRecord(
-                        activity_id=4, description="", name="ME research"
-                    ),
-                }
-            ),
-        )
         settings = Mock(spec=EveArgusSettings)
         settings.corporation_id = jobs.corporation_id
+        settings.application_directory = tmp_path
+        settings.argus_dynamic_database = dynamic_path
+        name_responses = names_fetch.return_value
+
+        async def lookup_without_static_lock(
+            *_args: object, **_kwargs: object
+        ) -> object:
+            with closing(sqlite3.connect(dynamic_path, timeout=0)) as writer:
+                writer.execute("BEGIN IMMEDIATE")
+                writer.rollback()
+            return name_responses
+
+        names_fetch.side_effect = lookup_without_static_lock
+        args = ["reports", "corporation-jobs", "--to", str(tmp_path)]
         result = CliRunner().invoke(
             app,
-            ["reports", "corporation-jobs", "--to", str(tmp_path)],
+            args,
             obj={SETTINGS_KEY: settings},
         )
+        assert result.exit_code == 0, result.output
+        report_paths = list(tmp_path.glob("corporation-jobs-*"))
+        contents = {path: path.read_text() for path in report_paths}
+        with connection:
+            connection.execute(
+                "UPDATE sde_market_groups_state SET release_id = 'stale'"
+            )
+        stale = CliRunner().invoke(
+            app, [*args, "--overwrite", "--quiet"], obj={SETTINGS_KEY: settings}
+        )
+        assert stale.exit_code == 1
+        assert "Derived market groups are for release stale" in stale.stderr
+        assert names_fetch.await_count == 1
+        assert {path: path.read_text() for path in report_paths} == contents
+        with connection:
+            connection.execute(
+                "UPDATE sde_market_groups_state SET release_id = ?", (RELEASE,)
+            )
+        with (
+            closing(sqlite3.connect(tmp_path / "eve-static-db.sqlite")) as static,
+            static,
+        ):
+            static.execute(
+                """
+                UPDATE records_int SET record_json = ?
+                WHERE record_key = 4
+                  AND content_id = (
+                      SELECT content_id FROM release_datasets
+                      WHERE release_id = ? AND dataset_name = 'industryActivities'
+                  )
+                """,
+                (
+                    msgspec.json.encode(
+                        {"activityID": 4, "name": 9, "description": ""}
+                    ),
+                    RELEASE,
+                ),
+            )
+        invalid = CliRunner().invoke(
+            app, [*args, "--overwrite", "--quiet"], obj={SETTINGS_KEY: settings}
+        )
+        assert invalid.exit_code == 1
+        assert (
+            f"Cannot validate industryActivities for release {RELEASE}"
+            in invalid.stderr
+        )
+        assert names_fetch.await_count == 1
+        assert {path: path.read_text() for path in report_paths} == contents
     assert result.exit_code == 0, result.output
     parsed = json.loads(next(tmp_path.glob("*.json")).read_text())
     csv_rows = list(csv.DictReader(StringIO(next(tmp_path.glob("*.csv")).read_text())))
     markdown = next(tmp_path.glob("*.md")).read_text()
     assert parsed["response_metadata_id"] == 2
+    assert parsed["static_release_id"] == RELEASE
     assert parsed["received_at"] == jobs.received_at
     assert len(parsed["jobs"]) == len(csv_rows) == (0 if empty else 1)
     if empty:
         assert "No industry jobs" in markdown
     else:
         assert parsed["jobs"][0]["cost"] == csv_rows[0]["cost"] == "12.34"
+        assert csv_rows[0]["static_release_id"] == RELEASE
         assert str(parsed["jobs"][0]["job_id"]) in markdown
+    assert RELEASE in markdown
     names_fetch.assert_awaited_once()

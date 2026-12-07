@@ -3,11 +3,11 @@
 import json
 import sqlite3
 from collections.abc import Iterator
-from contextlib import closing
+from contextlib import closing, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 from jinja2 import UndefinedError
@@ -30,7 +30,7 @@ class CommandEnvironment:
     connection: sqlite3.Connection
     settings: EveArgusSettings
     collector: AsyncMock
-    type_reader: Mock
+    snapshot: Mock
 
 
 @pytest.fixture
@@ -49,10 +49,17 @@ def environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[CommandEnvironment]
         manager.__aenter__ = AsyncMock(return_value=resources)
         manager.__aexit__ = AsyncMock(return_value=False)
         monkeypatch.setattr(command, "EveArgusResources", Mock(return_value=manager))
-        for name in ("types", "market_groups", "industry_activities"):
-            monkeypatch.setattr(command.static_read, name, Mock(return_value={}))
-        type_reader = command.static_read.types
-        assert isinstance(type_reader, Mock)
+        snapshot = Mock()
+        snapshot.dynamic_connection = connection
+        snapshot.release_id = "20260101T000000Z"
+        snapshot.records.return_value = []
+        snapshot.market_groups.return_value = {}
+        monkeypatch.setattr(
+            command,
+            "open_snapshot",
+            Mock(return_value=nullcontext(snapshot)),
+            raising=False,
+        )
 
         async def collect_report(**kwargs: object) -> CorporationJobsReport:
             jobs = kwargs["jobs"]
@@ -60,6 +67,7 @@ def environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[CommandEnvironment]
             return CorporationJobsReport(
                 corporation_id=jobs.corporation_id,
                 corporation_name="Test Corp",
+                static_release_id=snapshot.release_id,
                 response_metadata_id=jobs.response_metadata_id,
                 received_at=jobs.received_at,
                 expires_at=jobs.expires_at,
@@ -76,7 +84,7 @@ def environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[CommandEnvironment]
             connection=connection,
             settings=settings,
             collector=collector,
-            type_reader=type_reader,
+            snapshot=snapshot,
         )
 
 
@@ -132,7 +140,10 @@ def test_latest_snapshot_writes_three_timestamped_files(
     assert parsed["jobs"] == []
     environment.collector.assert_awaited_once()
     assert environment.collector.call_args.kwargs["jobs"].response_metadata_id == 1
-    assert environment.type_reader.call_args.kwargs["only_published"] is False
+    assert environment.snapshot.records.call_args_list == [
+        call("types", converter=command.converters.types),
+        call("industryActivities", converter=command.converters.industryActivities),
+    ]
 
 
 def test_explicit_corporation_overrides_default(

@@ -4,6 +4,7 @@ import csv
 import json
 import re
 import sqlite3
+from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass, replace
 from decimal import Decimal
@@ -11,6 +12,7 @@ from io import StringIO
 from pathlib import Path
 from unittest.mock import Mock
 
+import msgspec
 import pytest
 from typer.testing import CliRunner, Result
 from whenever import Instant
@@ -19,6 +21,11 @@ from pfmsoft.eve_argus.cli import app
 from pfmsoft.eve_argus.dynamic import models
 from pfmsoft.eve_argus.dynamic import util as dynamic_util
 from pfmsoft.eve_argus.dynamic.order_summary import calculate_dataset_summaries
+from pfmsoft.eve_argus.esd.eve_sde_msgspec import converters
+from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import (
+    TypeMaterialsRecord,
+    TypesRecord,
+)
 from pfmsoft.eve_argus.helpers.file_safe_string import file_safe_string
 from pfmsoft.eve_argus.market_history import util as history_util
 from pfmsoft.eve_argus.market_history.models import HistorySummaryRecord
@@ -41,14 +48,10 @@ from pfmsoft.eve_argus.reports.scrapmetal_render import (
     render_scrapmetal_price_points_json,
 )
 from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings
-from pfmsoft.eve_argus.static import read as static_read
-from pfmsoft.eve_argus.static.models import (
-    MarketGroupsDataset,
-    TypeMaterialsDataset,
-    TypesDataset,
+from pfmsoft.eve_argus.static.derived_market_groups import (
+    DerivedMarketGroup,
+    derive_market_groups,
 )
-from pfmsoft.eve_argus.static.store import ManifestEntry, StaticManifest
-from pfmsoft.eve_argus.static.util import load_table_definitions
 
 RECEIVED = "2026-10-18T10:00:00Z"
 GENERATED = Instant.parse_iso("2026-10-18T12:00:00Z")
@@ -57,7 +60,7 @@ AMARR = MARKET_HUBS[1]
 OPTIONS = ScrapmetalOptions(min_profit=Decimal(100), max_slippage=Decimal(20))
 
 # (type_id, market_group_id, name, portion_size, published, volume, packaged_volume)
-TYPES = [
+TYPES: list[tuple[int, int | None, str, int, int, float, float | None]] = [
     (34, 18, "Tritanium", 1, 1, 0.01, None),
     (35, 18, "Pyerite", 1, 1, 0.01, None),
     (36, 18, "Mexallon", 1, 1, 0.01, None),
@@ -71,7 +74,7 @@ TYPES = [
     (106, 10, "Tiny Item", 1, 1, 5.0, None),
 ]
 # (type_id, material_type_id, quantity)
-MATERIALS = [
+MATERIALS: list[tuple[int, int, int]] = [
     (100, 34, 200),
     (100, 35, 20),
     (101, 34, 10),
@@ -83,67 +86,81 @@ MATERIALS = [
 ]
 
 
-def populate_static(connection: sqlite3.Connection) -> None:
-    """Use production tables/readers for eligibility, materials, and market paths."""
-    connection.executescript(load_table_definitions())
-    connection.execute(
-        "INSERT INTO categories (category_id, name, published) VALUES (4, 'Stuff', 1)"
-    )
-    connection.execute(
-        """INSERT INTO groups
-        (group_id, anchorable, anchored, category_id, fittable_non_singleton,
-         name, published, use_base_price)
-        VALUES (1, 0, 0, 4, 0, 'Things', 1, 0)"""
-    )
-    connection.executemany(
-        """INSERT INTO market_groups
-        (market_group_id, description, has_types, name, int_path, str_path, types)
-        VALUES (?, '', 1, ?, ?, ?, '[]')""",
-        [
-            (1031, "Raw Materials", "[1031]", '["Raw Materials"]'),
-            (18, "Minerals", "[1031, 18]", '["Raw Materials", "Minerals"]'),
-            (9, "Ship Equipment", "[9]", '["Ship Equipment"]'),
-            (10, "Weapons", "[9, 10]", '["Ship Equipment", "Weapons"]'),
-        ],
-    )
-    connection.executemany(
-        """INSERT INTO types
-        (type_id, group_id, market_group_id, name, portion_size, published, volume,
-         packaged_volume)
-        VALUES (?, 1, ?, ?, ?, ?, ?, ?)""",
-        TYPES,
-    )
-    connection.executemany(
-        "INSERT INTO type_materials (type_id) VALUES (?)",
-        sorted({(type_id,) for type_id, _, _ in MATERIALS}),
-    )
-    connection.executemany(
-        """INSERT INTO type_material_components (type_id, material_type_id, quantity)
-        VALUES (?, ?, ?)""",
-        MATERIALS,
-    )
-    connection.commit()
+def static_datasets() -> dict[str, tuple[str, list[dict[str, object]]]]:
+    """Provide SDE records with representative materials and market paths."""
+    groups: list[tuple[int, str, int | None]] = [
+        (1031, "Raw Materials", None),
+        (18, "Minerals", 1031),
+        (9, "Ship Equipment", None),
+        (10, "Weapons", 9),
+    ]
+    return {
+        "marketGroups": (
+            "marketGroupID",
+            [
+                {
+                    "marketGroupID": group_id,
+                    "name": {"en": name},
+                    "hasTypes": True,
+                    **({"parentGroupID": parent} if parent is not None else {}),
+                }
+                for group_id, name, parent in groups
+            ],
+        ),
+        "types": (
+            "typeID",
+            [
+                {
+                    "typeID": type_id,
+                    "groupID": 1,
+                    "name": {"en": name},
+                    "portionSize": portion_size,
+                    "published": bool(published),
+                    "volume": volume,
+                    **({"marketGroupID": group} if group is not None else {}),
+                    **({"packagedVolume": packaged} if packaged is not None else {}),
+                }
+                for type_id, group, name, portion_size, published, volume, packaged in TYPES
+            ],
+        ),
+        "typeMaterials": (
+            "typeID",
+            [
+                {
+                    "typeID": type_id,
+                    "materials": [
+                        {"materialTypeID": material_id, "quantity": quantity}
+                        for item_id, material_id, quantity in MATERIALS
+                        if item_id == type_id
+                    ],
+                }
+                for type_id in sorted({item_id for item_id, _, _ in MATERIALS})
+            ],
+        ),
+    }
 
 
 @dataclass(slots=True, kw_only=True, frozen=True)
 class Static:
-    """Real static models read through production readers."""
+    """Generated records and their derived market paths."""
 
-    types: TypesDataset
-    type_materials: TypeMaterialsDataset
-    market_groups: MarketGroupsDataset
+    types: dict[int, TypesRecord]
+    type_materials: dict[int, TypeMaterialsRecord]
+    market_groups: dict[int, DerivedMarketGroup]
 
 
 @pytest.fixture
 def static() -> Static:
-    """Load static models from an in-memory database."""
-    with closing(sqlite3.connect(":memory:")) as connection:
-        populate_static(connection)
-        return Static(
-            types=static_read.types(connection, only_published=False),
-            type_materials=static_read.type_materials(connection),
-            market_groups=static_read.market_groups(connection),
-        )
+    """Validate test records with generated converters."""
+    datasets = static_datasets()
+    types = [converters.types(row) for row in datasets["types"][1]]
+    groups = [converters.marketGroups(row) for row in datasets["marketGroups"][1]]
+    materials = [converters.typeMaterials(row) for row in datasets["typeMaterials"][1]]
+    return Static(
+        types={record.typeID: record for record in types},
+        type_materials={record.typeID: record for record in materials},
+        market_groups=derive_market_groups(groups=groups, types=types),
+    )
 
 
 # (type_id, is_buy, price, volume_remain, in hub system)
@@ -259,6 +276,7 @@ def deals(
         market_groups=static.market_groups,
         history=None if history_records is None else history_records.get,
         options=options,
+        static_release_id="20260101T000000Z",
         generated_at=GENERATED,
     )
 
@@ -469,7 +487,8 @@ def test_zero_volume_history_price_is_not_used(static: Static) -> None:
 def test_report_metadata_and_order(static: Static) -> None:
     """Rows group by scenario, ranked first by margin; staleness uses expiry."""
     report = deals(static)
-    assert report.schema_version == 1
+    assert report.schema_version == 2
+    assert report.static_release_id == "20260101T000000Z"
     assert report.system_name == "Jita" and report.region_id == JITA.region_id
     assert report.received_at == RECEIVED
     assert report.generated_at == GENERATED.format_iso()
@@ -502,6 +521,7 @@ def test_mismatched_inputs_rejected(static: Static) -> None:
             market_groups=static.market_groups,
             history=None,
             options=OPTIONS,
+            static_release_id="20260101T000000Z",
             generated_at=GENERATED,
         )
     with pytest.raises(ValueError):
@@ -515,6 +535,7 @@ def test_mismatched_inputs_rejected(static: Static) -> None:
             market_groups=static.market_groups,
             history=None,
             options=OPTIONS,
+            static_release_id="20260101T000000Z",
             generated_at=GENERATED,
         )
 
@@ -523,7 +544,8 @@ def test_deals_renderers(static: Static) -> None:
     """CSV/JSON keep every row; Markdown ranks per scenario and explains limits."""
     report = deals(static)
     parsed = json.loads(render_scrapmetal_deals_json(report))
-    assert parsed["schema_version"] == 1
+    assert parsed["schema_version"] == 2
+    assert parsed["static_release_id"] == "20260101T000000Z"
     assert parsed["options"]["min_profit"] == "100"
     assert parsed["records"][0]["profit"] == "129.00"
     assert parsed["records"][2]["profit"] is None
@@ -531,12 +553,14 @@ def test_deals_renderers(static: Static) -> None:
     assert "\r" not in rendered
     rows = list(csv.DictReader(StringIO(rendered)))
     assert len(rows) == 6
+    assert {row["static_release_id"] for row in rows} == {"20260101T000000Z"}
     assert rows[0]["system_name"] == "Jita"
     assert rows[0]["market_path_names"] == "Ship Equipment/Weapons"
     assert rows[0]["materials"] == "Tritanium x110;Pyerite x11"
     assert rows[0]["output_slippage_percent"] == "13.26"
     assert rows[2]["profit"] == "" and rows[2]["status"] == "incomplete"
     markdown = render_scrapmetal_deals_markdown(report)
+    assert "20260101T000000Z" in markdown
     assert markdown.startswith("# Scrapmetal Reprocessing Deals: Jita\n")
     assert "Sell materials to buy orders (immediate)" in markdown
     assert "Post material sell orders at 5% sell price" in markdown
@@ -582,9 +606,11 @@ def test_price_points(static: Static) -> None:
         type_materials=static.type_materials,
         market_groups=static.market_groups,
         yield_percent=Decimal(55),
+        static_release_id="20260101T000000Z",
         generated_at=GENERATED,
     )
-    assert report.schema_version == 1
+    assert report.schema_version == 2
+    assert report.static_release_id == "20260101T000000Z"
     assert [hub.system_name for hub in report.hubs] == ["Jita", "Amarr"]
     assert report.hubs[0].orders_received_at == RECEIVED
     assert report.hubs[0].history_newest_date == "2026-10-17"
@@ -610,6 +636,30 @@ def test_price_points(static: Static) -> None:
     assert tiny.values[0].buy == Decimal("0.00")
 
 
+@pytest.mark.parametrize(
+    ("volume", "expected"), [(msgspec.UNSET, None), (0, 0.0), (1.5, 1.5)]
+)
+def test_price_points_preserve_optional_volume(
+    static: Static, volume: int | float | msgspec.UnsetType, expected: float | None
+) -> None:
+    """Distinguish a missing volume from a supplied zero or positive volume."""
+    types = dict(static.types)
+    types[101] = msgspec.structs.replace(types[101], volume=volume)
+    report = collect_scrapmetal_price_points(
+        hubs=(),
+        types=types,
+        type_materials=static.type_materials,
+        market_groups=static.market_groups,
+        yield_percent=Decimal(55),
+        static_release_id="20260101T000000Z",
+        generated_at=GENERATED,
+    )
+    assert (
+        next(item for item in report.records if item.type_id == 101).unit_volume_m3
+        == expected
+    )
+
+
 def test_price_point_renderers(static: Static) -> None:
     """Wide CSV with per-hub values and source metadata; JSON keeps nesting."""
     jita = orders()
@@ -619,11 +669,13 @@ def test_price_point_renderers(static: Static) -> None:
         type_materials=static.type_materials,
         market_groups=static.market_groups,
         yield_percent=Decimal(55),
+        static_release_id="20260101T000000Z",
         generated_at=GENERATED,
     )
     rows = list(csv.DictReader(StringIO(render_scrapmetal_price_points_csv(report))))
     assert list(rows[0]) == [
         "generated_at",
+        "static_release_id",
         "yield_percent",
         "type_id",
         "type_name",
@@ -639,10 +691,12 @@ def test_price_point_renderers(static: Static) -> None:
         "jita_history_newest_date",
     ]
     gun = rows[2]
+    assert {row["static_release_id"] for row in rows} == {"20260101T000000Z"}
     assert gun["jita_sell"] == "145.20" and gun["jita_hist"] == ""
     assert gun["jita_orders_received_at"] == RECEIVED
     assert gun["market_path_names"] == "Ship Equipment/Weapons"
     parsed = json.loads(render_scrapmetal_price_points_json(report))
+    assert parsed["static_release_id"] == "20260101T000000Z"
     assert parsed["hubs"][0]["system_name"] == "Jita"
     assert parsed["records"][2]["values"][0]["sell"] == "145.20"
 
@@ -657,28 +711,20 @@ class Environment:
 
 
 @pytest.fixture
-def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Environment:
+def environment(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    make_report_sde: Callable[
+        [Path, dict[str, tuple[str, list[dict[str, object]]]]], Path
+    ],
+) -> Environment:
     """Set up real databases and forbid network resource initialization."""
     dynamic_path = tmp_path / "dynamic.sqlite"
-    static_path = tmp_path / "static.sqlite"
     with closing(sqlite3.connect(dynamic_path)) as connection:
         connection.executescript(dynamic_util.load_table_definitions())
-    with closing(sqlite3.connect(static_path)) as connection:
-        populate_static(connection)
-    (tmp_path / "manifest.json").write_text(
-        StaticManifest(
-            entries={
-                1: ManifestEntry(
-                    build_number=1,
-                    release_date="2026-10-17",
-                    file_name=static_path.name,
-                )
-            }
-        ).serialize()
-    )
+    make_report_sde(dynamic_path, static_datasets())
     settings = Mock(spec=EveArgusSettings)
-    settings.static_database_store = tmp_path
-    settings.static_database_build_number = None
+    settings.application_directory = tmp_path
     settings.argus_dynamic_database = dynamic_path
     settings.market_history_database = tmp_path / "history.sqlite"
     monkeypatch.setattr(
@@ -815,6 +861,7 @@ def test_cli_writes_all_outputs_without_history(
     parsed = json.loads(
         (destination / f"scrapmetal-deals-Jita-{stamp}.json").read_text()
     )
+    assert parsed["static_release_id"] == "20260101T000000Z"
     assert parsed["options"]["sales_tax"] == "5"
     assert parsed["history_newest_date"] is None
     gun = next(
@@ -826,6 +873,78 @@ def test_cli_writes_all_outputs_without_history(
     points = next(destination.glob("scrapmetal-price-points-*.csv")).read_text()
     header = points.splitlines()[0].split(",")
     assert "rens_hist" in header and "amarr_orders_received_at" in header
+    assert {row["static_release_id"] for row in csv.DictReader(StringIO(points))} == {
+        "20260101T000000Z"
+    }
+
+
+def test_cli_rejects_stale_derived_data(
+    environment: Environment, tmp_path: Path
+) -> None:
+    """Reject derived paths from another release before writing reports."""
+    save_orders(environment)
+    with closing(sqlite3.connect(environment.dynamic_path)) as connection:
+        with connection:
+            connection.execute(
+                "UPDATE sde_market_groups_state SET release_id = 'old-release'"
+            )
+    destination = tmp_path / "stale"
+    result = invoke(environment, destination, "--quiet")
+    assert result.exit_code == 1
+    assert "old-release" in result.stderr
+    assert "20260101T000000Z" in result.stderr
+    assert "rollback" in result.stderr
+    assert not destination.exists()
+
+
+@pytest.mark.parametrize("portion_size", [msgspec.UNSET, 0, -1])
+def test_missing_or_invalid_portion_size_is_rejected(
+    static: Static, portion_size: int | msgspec.UnsetType
+) -> None:
+    """Do not calculate reprocessing with an unknown or invalid denominator."""
+    types = dict(static.types)
+    types[100] = msgspec.structs.replace(types[100], portionSize=portion_size)
+    with pytest.raises(ValueError, match=r"type 100.*portionSize.*roll back"):
+        eligible_input_ids(
+            types=types,
+            type_materials=static.type_materials,
+            market_groups=static.market_groups,
+        )
+
+
+def test_cli_reports_incompatible_material_records(
+    tmp_path: Path,
+    make_report_sde: Callable[
+        [Path, dict[str, tuple[str, list[dict[str, object]]]]], Path
+    ],
+) -> None:
+    """Report the affected dataset and release when conversion fails."""
+    dynamic_path = tmp_path / "dynamic.sqlite"
+    with closing(sqlite3.connect(dynamic_path)) as connection:
+        connection.executescript(dynamic_util.load_table_definitions())
+    datasets = static_datasets()
+    datasets["typeMaterials"] = (
+        "typeID",
+        [{"typeID": 100, "materials": [{"materialTypeID": 34, "quantity": "bad"}]}],
+    )
+    make_report_sde(dynamic_path, datasets)
+    settings = Mock(spec=EveArgusSettings)
+    settings.application_directory = tmp_path
+    settings.argus_dynamic_database = dynamic_path
+    settings.market_history_database = tmp_path / "missing-history.sqlite"
+    environment = Environment(
+        settings=settings,
+        dynamic_path=dynamic_path,
+        history_path=settings.market_history_database,
+    )
+    save_orders(environment)
+    destination = tmp_path / "invalid"
+    result = invoke(environment, destination, "--quiet")
+    assert result.exit_code == 1
+    assert "typeMaterials" in result.stderr
+    assert "20260101T000000Z" in result.stderr
+    assert "roll back" in result.stderr
+    assert not destination.exists()
 
 
 def test_cli_uses_history_when_available(

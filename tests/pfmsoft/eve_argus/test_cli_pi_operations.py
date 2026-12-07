@@ -5,7 +5,6 @@ import re
 from contextlib import nullcontext
 from decimal import Decimal
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -14,6 +13,7 @@ from typer.testing import CliRunner
 from pfmsoft.eve_argus.cli import app
 from pfmsoft.eve_argus.cli.reports import planetary_operations as command
 from pfmsoft.eve_argus.dynamic.models import MarketOrderRecord, MarketOrdersResponse
+from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import Localized, TypesRecord
 from pfmsoft.eve_argus.pi.catalog import load_catalog
 from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings
 
@@ -78,27 +78,22 @@ def test_standalone_report_uses_latest_orders_and_keeps_scope_separate(
     connection = Mock(side_effect=lambda *args, **kwargs: nullcontext(object()))
     monkeypatch.setattr(command, "db_connection_manager", connection)
     monkeypatch.setattr(
-        command, "get_static_database_path", lambda _: tmp_path / "sde.db"
-    )
-    monkeypatch.setattr(
         command.dynamic_read,
         "market_orders_responses",
         Mock(return_value=(response, other_response)),
     )
     monkeypatch.setattr(command.dynamic_read, "market_orders_filtered", filtered)
-    monkeypatch.setattr(
-        command.static_read,
-        "types",
-        Mock(
-            return_value={
-                type_id: SimpleNamespace(
-                    type_id=type_id, name=material.name, market_group_id=None
-                )
-                for type_id, material in catalog.items()
-            }
-        ),
-    )
-    monkeypatch.setattr(command.static_read, "market_groups", Mock(return_value={}))
+    snapshot = Mock()
+    snapshot.release_id = "20260101T000000Z"
+    snapshot.records.return_value = [
+        (
+            type_id,
+            TypesRecord(typeID=type_id, groupID=1, name=Localized(en=material.name)),
+        )
+        for type_id, material in catalog.items()
+    ]
+    snapshot.market_groups.return_value = {}
+    monkeypatch.setattr(command, "open_snapshot", lambda _: nullcontext(snapshot))
 
     output = tmp_path / "operations.html"
     original = tmp_path / "index.html"
@@ -187,6 +182,8 @@ def test_standalone_report_uses_latest_orders_and_keeps_scope_separate(
     }
     data = json.loads(html.split("const marketReports = ", 1)[1].split(";\n", 1)[0])
     assert len(data["jita"]["records"]) == len(data["forge-history"]["records"]) == 83
+    assert data["jita"]["static_release_id"] == "20260101T000000Z"
+    assert data["forge-history"]["static_release_id"] == "20260101T000000Z"
     forge_row = next(
         row for row in data["forge-prices"]["records"] if row["type_id"] == 2393
     )

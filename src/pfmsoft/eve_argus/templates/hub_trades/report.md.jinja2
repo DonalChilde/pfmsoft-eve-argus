@@ -5,6 +5,7 @@ them immediately into buy orders at another hub's primary station.
 
 - **Source station:** {{ cell(source.hub.station_name) }} (`{{ source.hub.station_id }}`)
 - **Generated at (UTC):** `{{ report.generated_at }}`
+- **Static release:** `{{ report.static_release_id }}`
 - **Costs:** sales tax {{ number(options.sales_tax_percent) }}%; transport {{ number(options.transport_per_m3) }} ISK/m³; minimum profit {{ number(options.min_profit) }} ISK per row; no broker fees
 {% if include_ids or exclude_ids %}
 - **Market-group filters:** include {{ include_ids or "all" }}; exclude {{ exclude_ids or "none" }} ({{ report.filtered_out_count }} candidate types filtered out)

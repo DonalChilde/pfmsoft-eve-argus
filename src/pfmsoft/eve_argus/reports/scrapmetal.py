@@ -27,16 +27,18 @@ from pfmsoft.eve_argus.dynamic.models import (
     OrderSummaryDataset,
     ResponseMetadata,
 )
-from pfmsoft.eve_argus.market_history.models import HistorySummaryRecord
-from pfmsoft.eve_argus.models.market_hubs import MarketHub
-from pfmsoft.eve_argus.static.models import (
-    MarketGroupsDataset,
-    TypeMaterialsDataset,
-    TypesDataset,
+from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import (
+    TypeMaterialsRecord,
     TypesRecord,
 )
+from pfmsoft.eve_argus.market_history.models import HistorySummaryRecord
+from pfmsoft.eve_argus.models.market_hubs import MarketHub
+from pfmsoft.eve_argus.static.derived_market_groups import (
+    DerivedMarketGroup,
+    resolve_market_path,
+)
 
-SCHEMA_VERSION: Literal[1] = 1
+SCHEMA_VERSION: Literal[2] = 2
 EXCLUDED_MARKET_GROUP_IDS = frozenset({1031, 1032, 1034})
 """Raw Materials, Gas Clouds Materials, and Reaction Materials market trees."""
 MAX_PORTIONS = 50_000
@@ -161,12 +163,13 @@ class ScrapmetalDealRow:
 class ScrapmetalHubReport(ResponseMetadata):
     """Deals for one hub from one regional order snapshot."""
 
-    schema_version: Literal[1]
+    schema_version: Literal[2]
     region_id: int
     region_name: str
     system_id: int
     system_name: str
     generated_at: str
+    static_release_id: str
     is_stale: bool | None
     options: ScrapmetalOptions
     history_oldest_date: str | None
@@ -229,8 +232,9 @@ class ScrapmetalPricePointRow:
 class ScrapmetalPricePointsReport:
     """Per-unit break-even values for sourcing items to reprocess at a hub."""
 
-    schema_version: Literal[1]
+    schema_version: Literal[2]
     generated_at: str
+    static_release_id: str
     yield_percent: Decimal
     hubs: tuple[HubPriceSource, ...]
     records: tuple[ScrapmetalPricePointRow, ...]
@@ -390,7 +394,22 @@ def _optional_money(value: Decimal | None) -> Decimal | None:
 
 def _unit_volume(record: TypesRecord) -> float | None:
     """Prefer packaged volume, which is what is hauled."""
-    return record.packaged_volume if record.packaged_volume else record.volume
+    packaged = record.packagedVolume
+    if isinstance(packaged, (int, float)) and packaged:
+        return float(packaged)
+    volume = record.volume
+    return float(volume) if isinstance(volume, (int, float)) else None
+
+
+def _portion_size(record: TypesRecord) -> int:
+    """Require a positive portion size for reprocessing calculations."""
+    value = record.portionSize
+    if not isinstance(value, int) or value <= 0:
+        raise ValueError(
+            f"Static type {record.typeID} has a missing or invalid portionSize. "
+            "Update Argus or roll back to a compatible retained release."
+        )
+    return value
 
 
 def _is_stale(metadata: ResponseMetadata, generated_at: Instant) -> bool | None:
@@ -408,35 +427,31 @@ def recovered_quantity(quantity: int, yield_percent: Decimal) -> int:
 
 def eligible_input_ids(
     *,
-    types: TypesDataset,
-    type_materials: TypeMaterialsDataset,
-    market_groups: MarketGroupsDataset,
+    types: dict[int, TypesRecord],
+    type_materials: dict[int, TypeMaterialsRecord],
+    market_groups: dict[int, DerivedMarketGroup],
 ) -> list[int]:
     """Select published, market-listed, non-raw-material types with fixed materials."""
     eligible: list[int] = []
     for type_id, record in sorted(types.items()):
-        group = (
-            market_groups.get(record.market_group_id)
-            if record.market_group_id is not None
-            else None
-        )
         materials = type_materials.get(type_id)
-        if (
-            record.published
-            and group is not None
-            and not EXCLUDED_MARKET_GROUP_IDS.intersection(group.int_path)
-            and materials is not None
-            and materials.materials
-        ):
-            eligible.append(type_id)
+        if record.published is not True or materials is None or not materials.materials:
+            continue
+        group_id, _, path_ids, _ = resolve_market_path(
+            type_id=type_id, types=types, market_groups=market_groups
+        )
+        if group_id is not None and path_ids is not None:
+            if not EXCLUDED_MARKET_GROUP_IDS.intersection(path_ids):
+                _portion_size(record)
+                eligible.append(type_id)
     return eligible
 
 
 def recovered_materials(
     *,
     type_id: int,
-    types: TypesDataset,
-    type_materials: TypeMaterialsDataset,
+    types: dict[int, TypesRecord],
+    type_materials: dict[int, TypeMaterialsRecord],
     yield_percent: Decimal,
 ) -> tuple[RecoveredMaterial, ...]:
     """Return materials recovered from one portion, dropping zero quantities."""
@@ -445,13 +460,13 @@ def recovered_materials(
         quantity = recovered_quantity(material.quantity, yield_percent)
         if quantity <= 0:
             continue
-        material_type = types.get(material.material_type_id)
+        material_type = types.get(material.materialTypeID)
         materials.append(
             RecoveredMaterial(
-                type_id=material.material_type_id,
-                name=material_type.name
+                type_id=material.materialTypeID,
+                name=material_type.name.en
                 if material_type is not None
-                else f"Unknown {material.material_type_id}",
+                else f"Unknown {material.materialTypeID}",
                 quantity=quantity,
             )
         )
@@ -515,7 +530,7 @@ def _walk_portions(
 ) -> None:
     """Buy and reprocess one portion at a time while each portion stays worthwhile."""
     input_book = _Book(input_orders)
-    portion_size = walk.record.portion_size
+    portion_size = _portion_size(walk.record)
     walk.limit_reason = "input supply exhausted"
     for _ in range(MAX_PORTIONS):
         input_quote = input_book.quote(portion_size)
@@ -565,7 +580,7 @@ def _walk_portions(
 
 def _attach_history(walk: _Walk, *, history: HistoryLookup, generated_on: date) -> None:
     """Add price-sanity and liquidity context from regional history summaries."""
-    summary = history(walk.record.type_id)
+    summary = history(walk.record.typeID)
     if summary is None:
         walk.flags.append("input_history_missing")
     else:
@@ -666,11 +681,15 @@ def _deal_row(walk: _Walk, *, rank: int | None) -> ScrapmetalDealRow:
         scenario=walk.scenario,
         rank=rank,
         status=walk.status,
-        type_id=walk.record.type_id,
-        type_name=walk.record.name,
-        market_group_id=walk.record.market_group_id,
+        type_id=walk.record.typeID,
+        type_name=walk.record.name.en,
+        market_group_id=(
+            walk.record.marketGroupID
+            if isinstance(walk.record.marketGroupID, int)
+            else None
+        ),
         market_path_names=walk.market_path_names,
-        portion_size=walk.record.portion_size,
+        portion_size=_portion_size(walk.record),
         unit_volume_m3=volume,
         portions=walk.portions,
         units=walk.units,
@@ -718,8 +737,8 @@ def _ordered_rows(
             return (
                 not _is_ranked(walk, options),
                 -margin if margin is not None else Decimal("Infinity"),
-                walk.record.name,
-                walk.record.type_id,
+                walk.record.name.en,
+                walk.record.typeID,
             )
 
         rank = 0
@@ -745,11 +764,12 @@ def collect_scrapmetal_deals(
     response: MarketOrdersResponse,
     orders: MarketOrdersDataset,
     summaries: OrderSummaryDataset,
-    types: TypesDataset,
-    type_materials: TypeMaterialsDataset,
-    market_groups: MarketGroupsDataset,
+    types: dict[int, TypesRecord],
+    type_materials: dict[int, TypeMaterialsRecord],
+    market_groups: dict[int, DerivedMarketGroup],
     history: HistoryLookup | None,
     options: ScrapmetalOptions,
+    static_release_id: str,
     generated_at: Instant,
 ) -> ScrapmetalHubReport:
     """Find items that can be bought in a hub system and reprocessed for a profit.
@@ -764,6 +784,7 @@ def collect_scrapmetal_deals(
         market_groups: Static market groups.
         history: Optional regional history lookup for context flags.
         options: Calculation options.
+        static_release_id: Release from which the static inputs were read.
         generated_at: Shared generation time used for staleness.
 
     Returns:
@@ -795,12 +816,16 @@ def collect_scrapmetal_deals(
             m.type_id
             for m in materials
             if (material_type := types.get(m.type_id)) is None
-            or material_type.market_group_id not in market_groups
+            or material_type.marketGroupID not in market_groups
         }
-        assert record.market_group_id is not None
+        _, _, _, path_names = resolve_market_path(
+            type_id=type_id, types=types, market_groups=market_groups
+        )
+        if path_names is None:
+            raise ValueError(f"Missing market path for static type {type_id}.")
         walks += _evaluate_input(
             record=record,
-            market_path_names=market_groups[record.market_group_id].str_path,
+            market_path_names=path_names,
             materials=materials,
             unmarketable=unmarketable,
             sells=sells[type_id],
@@ -824,6 +849,7 @@ def collect_scrapmetal_deals(
         system_id=hub.system_id,
         system_name=hub.system_name,
         generated_at=generated_at.format_iso(),
+        static_release_id=static_release_id,
         is_stale=_is_stale(response, generated_at),
         options=options,
         history_oldest_date=min((h.end for h in dated), default=None),
@@ -874,10 +900,11 @@ def _hub_material_prices(
 def collect_scrapmetal_price_points(
     *,
     hubs: Sequence[HubPriceInputs],
-    types: TypesDataset,
-    type_materials: TypeMaterialsDataset,
-    market_groups: MarketGroupsDataset,
+    types: dict[int, TypesRecord],
+    type_materials: dict[int, TypeMaterialsRecord],
+    market_groups: dict[int, DerivedMarketGroup],
     yield_percent: Decimal,
+    static_release_id: str,
     generated_at: Instant,
 ) -> ScrapmetalPricePointsReport:
     """Value one unit of every eligible item by its recovered materials per hub.
@@ -928,13 +955,18 @@ def collect_scrapmetal_price_points(
     rows: list[ScrapmetalPricePointRow] = []
     for type_id, materials in materials_by_type.items():
         record = types[type_id]
-        assert record.market_group_id is not None
+        group_id, _, _, path_names = resolve_market_path(
+            type_id=type_id, types=types, market_groups=market_groups
+        )
+        if group_id is None or path_names is None:
+            raise ValueError(f"Missing market path for static type {type_id}.")
+        portion_size = _portion_size(record)
         values = tuple(
             HubUnitValues(
                 system_name=name,
-                buy=_unit_value(materials, prices["buy"], record.portion_size),
-                sell=_unit_value(materials, prices["sell"], record.portion_size),
-                history=_unit_value(materials, prices["history"], record.portion_size),
+                buy=_unit_value(materials, prices["buy"], portion_size),
+                sell=_unit_value(materials, prices["sell"], portion_size),
+                history=_unit_value(materials, prices["history"], portion_size),
             )
             for name, prices in hub_prices
         )
@@ -945,10 +977,10 @@ def collect_scrapmetal_price_points(
         rows.append(
             ScrapmetalPricePointRow(
                 type_id=type_id,
-                type_name=record.name,
-                market_group_id=record.market_group_id,
-                market_path_names=market_groups[record.market_group_id].str_path,
-                portion_size=record.portion_size,
+                type_name=record.name.en,
+                market_group_id=group_id,
+                market_path_names=path_names,
+                portion_size=portion_size,
                 unit_volume_m3=_unit_volume(record),
                 values=values,
                 best_buy_hub=best[0] if best is not None else None,
@@ -959,6 +991,7 @@ def collect_scrapmetal_price_points(
     return ScrapmetalPricePointsReport(
         schema_version=SCHEMA_VERSION,
         generated_at=generated_at.format_iso(),
+        static_release_id=static_release_id,
         yield_percent=yield_percent,
         hubs=tuple(sources),
         records=tuple(rows),

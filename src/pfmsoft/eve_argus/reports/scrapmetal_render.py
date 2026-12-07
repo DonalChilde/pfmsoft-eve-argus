@@ -27,7 +27,13 @@ SCENARIO_TITLES: dict[Scenario, str] = {
     IMMEDIATE: "Sell materials to buy orders (immediate)",
     LISTING: "Post material sell orders at 5% sell price (slow)",
 }
-_DEAL_METADATA_COLUMNS = ("system_name", "received_at", "generated_at", "yield_percent")
+_DEAL_METADATA_COLUMNS = (
+    "system_name",
+    "received_at",
+    "generated_at",
+    "static_release_id",
+    "yield_percent",
+)
 DEAL_CSV_COLUMNS = (
     *_DEAL_METADATA_COLUMNS,
     *(field.name for field in fields(ScrapmetalDealRow)),
@@ -63,6 +69,7 @@ def render_scrapmetal_deals_csv(report: ScrapmetalHubReport) -> str:
         "system_name": report.system_name,
         "received_at": report.received_at,
         "generated_at": report.generated_at,
+        "static_release_id": report.static_release_id,
         "yield_percent": _csv_value(report.options.yield_percent),
     }
     for row in report.records:
@@ -155,6 +162,7 @@ def price_points_csv_columns(report: ScrapmetalPricePointsReport) -> tuple[str, 
     hubs = [hub.system_name.lower() for hub in report.hubs]
     return (
         "generated_at",
+        "static_release_id",
         "yield_percent",
         "type_id",
         "type_name",
@@ -181,6 +189,7 @@ def render_scrapmetal_price_points_csv(report: ScrapmetalPricePointsReport) -> s
     writer.writeheader()
     metadata: dict[str, object] = {
         "generated_at": report.generated_at,
+        "static_release_id": report.static_release_id,
         "yield_percent": _csv_value(report.yield_percent),
     }
     for hub in report.hubs:

@@ -3,6 +3,7 @@
 import csv
 import json
 import sqlite3
+from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass, replace
 from decimal import Decimal
@@ -17,6 +18,8 @@ from whenever import Instant
 from pfmsoft.eve_argus.cli import app
 from pfmsoft.eve_argus.dynamic import models
 from pfmsoft.eve_argus.dynamic import util as dynamic_util
+from pfmsoft.eve_argus.esd.eve_sde_msgspec import converters
+from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import TypesRecord
 from pfmsoft.eve_argus.helpers.file_safe_string import file_safe_string
 from pfmsoft.eve_argus.helpers.markdown import format_markdown
 from pfmsoft.eve_argus.models.market_hubs import MARKET_HUBS, MarketHub
@@ -38,10 +41,10 @@ from pfmsoft.eve_argus.reports.hub_trades_render import (
     render_hub_trades_markdown,
 )
 from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings
-from pfmsoft.eve_argus.static import read as static_read
-from pfmsoft.eve_argus.static.models import MarketGroupsDataset, TypesDataset
-from pfmsoft.eve_argus.static.store import ManifestEntry, StaticManifest
-from pfmsoft.eve_argus.static.util import load_table_definitions
+from pfmsoft.eve_argus.static.derived_market_groups import (
+    DerivedMarketGroup,
+    derive_market_groups,
+)
 
 RECEIVED = "2026-10-18T10:00:00Z"
 EXPIRES = "2026-10-18T13:00:00Z"
@@ -50,7 +53,7 @@ JITA, AMARR, DODIXIE, HEK, RENS = MARKET_HUBS
 NO_COSTS = HubTradesOptions()
 
 # (type_id, market_group_id, name, published, volume, packaged_volume)
-TYPES = [
+TYPES: list[tuple[int, int | None, str, int, float, float | None]] = [
     (34, 18, "Tritanium", 1, 0.01, None),
     (35, 18, "Pyerite", 1, 0.01, None),
     (40, None, "Nonmarket Thing", 1, 1.0, None),
@@ -61,57 +64,64 @@ TYPES = [
 ]
 
 
-def populate_static(connection: sqlite3.Connection) -> None:
-    """Use production tables and readers for type identity and market paths."""
-    connection.executescript(load_table_definitions())
-    connection.execute(
-        "INSERT INTO categories (category_id, name, published) VALUES (4, 'Stuff', 1)"
-    )
-    connection.execute(
-        """INSERT INTO groups
-        (group_id, anchorable, anchored, category_id, fittable_non_singleton,
-         name, published, use_base_price)
-        VALUES (1, 0, 0, 4, 0, 'Things', 1, 0)"""
-    )
-    connection.executemany(
-        """INSERT INTO market_groups
-        (market_group_id, description, has_types, name, int_path, str_path, types)
-        VALUES (?, '', 1, ?, ?, ?, '[]')""",
-        [
-            (1031, "Raw Materials", "[1031]", '["Raw Materials"]'),
-            (18, "Minerals", "[1031, 18]", '["Raw Materials", "Minerals"]'),
-            (9, "Ship Equipment", "[9]", '["Ship Equipment"]'),
-            (10, "Weapons", "[9, 10]", '["Ship Equipment", "Weapons"]'),
-            (11, "Lasers", "[9, 10, 11]", '["Ship Equipment", "Weapons", "Lasers"]'),
-        ],
-    )
-    connection.executemany(
-        """INSERT INTO types
-        (type_id, group_id, market_group_id, name, portion_size, published, volume,
-         packaged_volume)
-        VALUES (?, 1, ?, ?, 1, ?, ?, ?)""",
-        TYPES,
-    )
-    connection.commit()
+def static_datasets() -> dict[str, tuple[str, list[dict[str, object]]]]:
+    """Provide SDE records with representative paths and packaged volumes."""
+    groups: list[tuple[int, str, int | None]] = [
+        (1031, "Raw Materials", None),
+        (18, "Minerals", 1031),
+        (9, "Ship Equipment", None),
+        (10, "Weapons", 9),
+        (11, "Lasers", 10),
+    ]
+    return {
+        "marketGroups": (
+            "marketGroupID",
+            [
+                {
+                    "marketGroupID": group_id,
+                    "name": {"en": name},
+                    "hasTypes": True,
+                    **({"parentGroupID": parent} if parent is not None else {}),
+                }
+                for group_id, name, parent in groups
+            ],
+        ),
+        "types": (
+            "typeID",
+            [
+                {
+                    "typeID": type_id,
+                    "groupID": 1,
+                    "name": {"en": name},
+                    "published": bool(published),
+                    "volume": volume,
+                    **({"marketGroupID": group} if group is not None else {}),
+                    **({"packagedVolume": packaged} if packaged is not None else {}),
+                }
+                for type_id, group, name, published, volume, packaged in TYPES
+            ],
+        ),
+    }
 
 
 @dataclass(slots=True, kw_only=True, frozen=True)
 class Static:
-    """Real static models read through production readers."""
+    """Generated static records and their derived market paths."""
 
-    types: TypesDataset
-    market_groups: MarketGroupsDataset
+    types: dict[int, TypesRecord]
+    market_groups: dict[int, DerivedMarketGroup]
 
 
 @pytest.fixture
 def static() -> Static:
-    """Load static models from an in-memory database."""
-    with closing(sqlite3.connect(":memory:")) as connection:
-        populate_static(connection)
-        return Static(
-            types=static_read.types(connection, only_published=False),
-            market_groups=static_read.market_groups(connection),
-        )
+    """Validate test records using the generated converters."""
+    datasets = static_datasets()
+    types = [converters.types(row) for row in datasets["types"][1]]
+    groups = [converters.marketGroups(row) for row in datasets["marketGroups"][1]]
+    return Static(
+        types={record.typeID: record for record in types},
+        market_groups=derive_market_groups(groups=groups, types=types),
+    )
 
 
 type OrderRow = tuple[int, bool, str, int, int]
@@ -239,6 +249,7 @@ def collect(
         types=static.types,
         market_groups=static.market_groups,
         options=options,
+        static_release_id="20260101T000000Z",
         generated_at=GENERATED,
     )
 
@@ -372,6 +383,20 @@ def test_unit_volume_prefers_packaged(static: Static) -> None:
     assert unit_volume_m3(static.types[101]) == Decimal(2)
     assert unit_volume_m3(static.types[34]) == Decimal("0.01")
     assert unit_volume_m3(static.types[106]) is None
+    without_volume = converters.types(
+        {"typeID": 1, "groupID": 1, "name": {"en": "No volume"}}
+    )
+    assert unit_volume_m3(without_volume) is None
+    fallback = converters.types(
+        {
+            "typeID": 2,
+            "groupID": 1,
+            "name": {"en": "Fallback"},
+            "packagedVolume": 0,
+            "volume": 2.5,
+        }
+    )
+    assert unit_volume_m3(fallback) == Decimal("2.5")
 
 
 @pytest.mark.parametrize(
@@ -598,7 +623,8 @@ def test_json_rendering(static: Static) -> None:
     report = collect(static)
     payload = json.loads(render_hub_trades_json(report))
     assert payload["report"] == "hub-trades"
-    assert payload["schema_version"] == 1
+    assert payload["schema_version"] == 2
+    assert payload["static_release_id"] == "20260101T000000Z"
     assert payload["source"]["system_name"] == "Jita"
     assert payload["source"]["response_metadata_id"] == JITA.region_id
     assert len(payload["destinations"]) == 4
@@ -620,6 +646,7 @@ def test_markdown_rendering(static: Static) -> None:
     report = collect(static)
     markdown = render_hub_trades_markdown(report)
     assert format_markdown(markdown) == markdown
+    assert "20260101T000000Z" in markdown
     assert "# Hub Trades from Jita" in markdown
     assert "Gun \\| Mk1" in markdown
     assert "Tritanium (`34`): best Amarr 200.00 ISK (1 m³); also Dodixie" in markdown
@@ -659,28 +686,20 @@ class Environment:
 
 
 @pytest.fixture
-def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Environment:
+def environment(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    make_report_sde: Callable[
+        [Path, dict[str, tuple[str, list[dict[str, object]]]]], Path
+    ],
+) -> Environment:
     """Set up real databases, fix the clock, and forbid network initialization."""
     dynamic_path = tmp_path / "dynamic.sqlite"
-    static_path = tmp_path / "static.sqlite"
     with closing(sqlite3.connect(dynamic_path)) as connection:
         connection.executescript(dynamic_util.load_table_definitions())
-    with closing(sqlite3.connect(static_path)) as connection:
-        populate_static(connection)
-    (tmp_path / "manifest.json").write_text(
-        StaticManifest(
-            entries={
-                1: ManifestEntry(
-                    build_number=1,
-                    release_date="2026-10-17",
-                    file_name=static_path.name,
-                )
-            }
-        ).serialize()
-    )
+    make_report_sde(dynamic_path, static_datasets())
     settings = Mock(spec=EveArgusSettings)
-    settings.static_database_store = tmp_path
-    settings.static_database_build_number = None
+    settings.application_directory = tmp_path
     settings.argus_dynamic_database = dynamic_path
     monkeypatch.setattr(
         "pfmsoft.eve_argus.cli.reports.hub_trades.Instant",
@@ -795,6 +814,7 @@ def test_cli_writes_all_outputs(environment: Environment, tmp_path: Path) -> Non
         for suffix in ("md", "csv", "json"):
             assert f"{stem(hub)}.{suffix}" in names
     parsed = json.loads((destination / f"{stem(JITA)}.json").read_text())
+    assert parsed["static_release_id"] == "20260101T000000Z"
     assert parsed["assumptions"]["sales_tax_percent"] == "2.5"
     assert parsed["assumptions"]["transport_per_m3"] == "0.5"
     assert parsed["filters"]["exclude_market_group_ids"] == [11]
@@ -806,10 +826,30 @@ def test_cli_writes_all_outputs(environment: Environment, tmp_path: Path) -> Non
     rows = list(
         csv.DictReader(StringIO((destination / f"{stem(JITA)}.csv").read_text()))
     )
+    assert {row["static_release_id"] for row in rows} == {"20260101T000000Z"}
     assert (
         rows[0]["destination_system_name"]
         == parsed["records"][0]["destination_system_name"]
     )
+
+
+def test_cli_rejects_cache_from_another_release(
+    environment: Environment, tmp_path: Path
+) -> None:
+    """Do not generate reports using a stale market-group cache."""
+    save_orders(environment)
+    with closing(sqlite3.connect(environment.dynamic_path)) as connection:
+        with connection:
+            connection.execute(
+                "UPDATE sde_market_groups_state SET release_id = 'old-release'"
+            )
+    destination = tmp_path / "stale"
+    result = invoke(environment, destination, "--quiet")
+    assert result.exit_code == 1
+    assert "old-release" in result.stderr
+    assert "20260101T000000Z" in result.stderr
+    assert "rollback" in result.stderr
+    assert not destination.exists()
 
 
 def test_cli_quiet_keeps_warnings(environment: Environment, tmp_path: Path) -> None:

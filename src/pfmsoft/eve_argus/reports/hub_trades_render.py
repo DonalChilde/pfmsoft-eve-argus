@@ -25,6 +25,7 @@ MARKDOWN_TOP_ROWS = 100
 
 HUB_TRADES_CSV_COLUMNS = (
     "generated_at",
+    "static_release_id",
     "source_region_id",
     "source_system_name",
     "source_station_id",
@@ -158,6 +159,7 @@ def hub_trades_payload(report: HubTradesReport) -> dict[str, Any]:
             "schema_version": report.schema_version,
             "report": "hub-trades",
             "generated_at": report.generated_at,
+            "static_release_id": report.static_release_id,
             "source": _snapshot(report.source),
             "destinations": [_snapshot(item) for item in report.destinations],
             "snapshot_spread_seconds": report.snapshot_spread_seconds,
@@ -218,6 +220,7 @@ def _row_values(
     totals = row.totals
     return {
         "generated_at": report.generated_at,
+        "static_release_id": report.static_release_id,
         **_snapshot_values("source", report.source),
         **_snapshot_values("destination", destination),
         "type_id": row.type_id,

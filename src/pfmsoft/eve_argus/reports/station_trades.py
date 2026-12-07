@@ -30,15 +30,19 @@ from pfmsoft.eve_argus.dynamic.models import (
     OrderSummaryRecord,
 )
 from pfmsoft.eve_argus.dynamic.order_summary import calculate_dataset_summaries
+from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import TypesRecord
 from pfmsoft.eve_argus.market_history.history_summary import (
     calculate_history_summary,
     date_range_days,
 )
 from pfmsoft.eve_argus.market_history.models import MarketHistoryRecord
 from pfmsoft.eve_argus.models.market_hubs import MarketHub
-from pfmsoft.eve_argus.static.models import MarketGroupsDataset, TypesDataset
+from pfmsoft.eve_argus.static.derived_market_groups import (
+    DerivedMarketGroup,
+    resolve_market_path,
+)
 
-SCHEMA_VERSION: Literal[1] = 1
+SCHEMA_VERSION: Literal[2] = 2
 HISTORY_DAYS = 10
 """Calendar days in the common regional history window."""
 HISTORY_STALE_DAYS = 7
@@ -239,9 +243,10 @@ class StationTradeRow:
 class StationTradesReport:
     """One primary-station report with its source provenance and candidates."""
 
-    schema_version: Literal[1]
+    schema_version: Literal[2]
     hub: MarketHub
     generated_at: str
+    static_release_id: str
     order_response_metadata_id: int
     orders_received_at: str
     orders_expires_at: str | None
@@ -501,7 +506,7 @@ def calculate_history_metrics(
 
 
 def validate_market_group_ids(
-    market_groups: MarketGroupsDataset, group_ids: Iterable[int]
+    market_groups: dict[int, DerivedMarketGroup], group_ids: Iterable[int]
 ) -> None:
     """Check that every filter ID is a known market group.
 
@@ -614,7 +619,10 @@ def _deviation(price: Decimal | None, average: Decimal | None) -> Decimal | None
 
 
 def station_market_path(
-    *, type_id: int, types: TypesDataset, market_groups: MarketGroupsDataset
+    *,
+    type_id: int,
+    types: dict[int, TypesRecord],
+    market_groups: dict[int, DerivedMarketGroup],
 ) -> tuple[int, tuple[int, ...], tuple[str, ...]] | None:
     """Validate static identity and return the type's market-group path.
 
@@ -626,25 +634,18 @@ def station_market_path(
         ValueError: If the type or its market group is missing or inconsistent.
     """
     record = types.get(type_id)
-    if record is None or record.type_id != type_id:
+    if record is None or record.typeID != type_id:
         raise ValueError(
-            f"Missing static type {type_id}; verify the selected static build."
+            f"Missing static type {type_id}; verify the current static release."
         )
-    if not record.published or record.market_group_id is None:
+    if record.published is not True:
         return None
-    group = market_groups.get(record.market_group_id)
-    if (
-        group is None
-        or group.market_group_id != record.market_group_id
-        or not group.int_path
-        or len(group.int_path) != len(group.str_path)
-        or group.int_path[-1] != group.market_group_id
-    ):
-        raise ValueError(
-            f"Missing or invalid market group {record.market_group_id} "
-            f"for type {type_id}."
-        )
-    return group.market_group_id, group.int_path, group.str_path
+    group_id, _, path_ids, path_names = resolve_market_path(
+        type_id=type_id, types=types, market_groups=market_groups
+    )
+    if group_id is None or path_ids is None or path_names is None:
+        return None
+    return group_id, path_ids, path_names
 
 
 def _row_flags(
@@ -754,10 +755,11 @@ def collect_station_trades(
     hub: MarketHub,
     response: MarketOrdersResponse,
     orders: MarketOrdersDataset,
-    types: TypesDataset,
-    market_groups: MarketGroupsDataset,
+    types: dict[int, TypesRecord],
+    market_groups: dict[int, DerivedMarketGroup],
     history: RegionalHistory | None,
     options: StationTradesOptions,
+    static_release_id: str,
     generated_at: Instant,
 ) -> StationTradesReport:
     """Collect one hub primary station's trade candidates from explicit sources.
@@ -771,6 +773,7 @@ def collect_station_trades(
         history: The region's history window and records lookup, or None when
             the history database is unavailable.
         options: Fee, participation, and market-group filter settings.
+        static_release_id: Release from which the static inputs were read.
         generated_at: Report generation time.
 
     Returns:
@@ -848,7 +851,7 @@ def collect_station_trades(
         rows.append(
             StationTradeRow(
                 type_id=type_id,
-                type_name=types[type_id].name,
+                type_name=types[type_id].name.en,
                 market_group_id=group_id,
                 market_path_names=names,
                 status=status,
@@ -885,6 +888,7 @@ def collect_station_trades(
         schema_version=SCHEMA_VERSION,
         hub=hub,
         generated_at=generated_at.format_iso(),
+        static_release_id=static_release_id,
         order_response_metadata_id=response.response_metadata_id,
         orders_received_at=response.received_at,
         orders_expires_at=response.expires_at,

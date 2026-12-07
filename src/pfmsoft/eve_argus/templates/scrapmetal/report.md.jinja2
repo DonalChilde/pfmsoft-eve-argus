@@ -6,6 +6,8 @@ materials in {{ cell(report.system_name) }}.
 
 Generated at (UTC): `{{ report.generated_at }}`
 
+Static release: `{{ report.static_release_id }}`
+
 Order snapshot received at (UTC): `{{ report.received_at }}` ({{ snapshot_age }} before generation)
 
 {% if report.is_stale is none %}

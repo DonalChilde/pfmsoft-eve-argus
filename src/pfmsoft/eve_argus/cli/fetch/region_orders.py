@@ -1,10 +1,13 @@
 """Fetch market orders for explicit regions and configured hub regions."""
 
 import asyncio
+import logging
+import sqlite3
 from pathlib import Path
 from typing import Annotated
 
 import typer
+from pfmsoft.eve_sd.errors import SdeError
 from rich.console import Console
 
 from pfmsoft.eve_argus.cli.fetch._helpers import report_update_result
@@ -14,13 +17,15 @@ from pfmsoft.eve_argus.cli.fetch._selection_file import (
 )
 from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
 from pfmsoft.eve_argus.dynamic import read
+from pfmsoft.eve_argus.esd.eve_sde_msgspec import converters
 from pfmsoft.eve_argus.eve_argus import EveArgusResources
 from pfmsoft.eve_argus.fetch_esi import update_market_orders
 from pfmsoft.eve_argus.fetch_esi.update import UpdateStatus
 from pfmsoft.eve_argus.models.market_hubs import MARKET_HUBS
 from pfmsoft.eve_argus.settings import EveArgusSettings
-from pfmsoft.eve_argus.static import read as static_read
+from pfmsoft.eve_argus.static.snapshot import open_snapshot
 
+logger = logging.getLogger(__name__)
 app = typer.Typer(no_args_is_help=True)
 
 
@@ -77,13 +82,29 @@ def fetch_market_orders(
             "Provide at least one --region-id, use --from, or use --hubs."
         )
     settings = get_eve_argus_settings_from_context(ctx)
+    if file_region_ids:
+        try:
+            with open_snapshot(settings) as snapshot:
+                regions = {
+                    region.regionID
+                    for _, region in snapshot.records(
+                        "mapRegions", converter=converters.mapRegions
+                    )
+                }
+        except (OSError, sqlite3.Error, SdeError, ValueError) as error:
+            logger.error("Market-order region selection failed: %s", error)
+            Console(stderr=True).print(f"Error: {error}", markup=False)
+            raise typer.Exit(code=1) from error
+        try:
+            validate_region_ids(file_region_ids, known_region_ids=regions)
+        except ValueError as error:
+            raise typer.BadParameter(str(error), param_hint="--from") from error
     messenger = Console(stderr=True, quiet=quiet)
     errors = Console(stderr=True)
     asyncio.run(
         _fetch_region_orders(
             settings=settings,
             region_ids=list(dict.fromkeys(region_ids)),
-            file_region_ids=file_region_ids,
             messenger=messenger,
             errors=errors,
         )
@@ -94,22 +115,11 @@ async def _fetch_region_orders(
     *,
     settings: EveArgusSettings,
     region_ids: list[int],
-    file_region_ids: tuple[int, ...],
     messenger: Console,
     errors: Console,
 ) -> None:
-    """Fetch selected regions with shared resources and report update results.
-
-    Raises:
-        typer.BadParameter: If a file region is missing from the static database.
-    """
+    """Fetch selected regions with shared resources and report update results."""
     async with EveArgusResources(settings) as resources:
-        if file_region_ids:
-            regions = static_read.map_regions(resources.argus_static_db_connection)
-            try:
-                validate_region_ids(file_region_ids, known_region_ids=regions.keys())
-            except ValueError as error:
-                raise typer.BadParameter(str(error), param_hint="--from") from error
         for region_id in region_ids:
             messenger.print(f"Checking market data for region {region_id}...")
             result = await update_market_orders(

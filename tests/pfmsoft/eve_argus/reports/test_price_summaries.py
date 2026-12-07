@@ -3,6 +3,7 @@
 import csv
 import json
 import sqlite3
+from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass
 from io import StringIO
@@ -17,9 +18,8 @@ from pfmsoft.eve_argus.cli import app
 from pfmsoft.eve_argus.dynamic import read, util
 from pfmsoft.eve_argus.helpers.file_safe_string import file_safe_string
 from pfmsoft.eve_argus.models.market_hubs import MARKET_HUBS, MarketHub
+from pfmsoft.eve_argus.pi.catalog import load_catalog
 from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings
-from pfmsoft.eve_argus.static.store import ManifestEntry, StaticManifest
-from pfmsoft.eve_argus.static.util import load_table_definitions
 
 RECEIVED = "2026-10-17T22:07:37.553890662Z"
 NAME = 'Mineral, "special"\nvariant'
@@ -34,83 +34,91 @@ class Environment:
     static_path: Path
 
 
-def populate_static(connection: sqlite3.Connection) -> None:
-    """Create static type, market-group, region, and system records."""
-    connection.executescript(load_table_definitions())
-    connection.execute(
-        "INSERT INTO categories (category_id, name, published) VALUES (4, 'Materials', 1)"
-    )
-    connection.execute(
-        """INSERT INTO groups
-        (group_id, anchorable, anchored, category_id, fittable_non_singleton,
-         name, published, use_base_price)
-        VALUES (1, 0, 0, 4, 0, 'Minerals', 1, 0)"""
-    )
-    connection.execute(
-        """INSERT INTO market_groups
-        (market_group_id, description, has_types, name, int_path, str_path, types)
-        VALUES (10, '', 1, 'Minerals', '[10]', '["Minerals"]', '[34,35,37]')"""
-    )
-    connection.executemany(
-        """INSERT INTO types
-        (type_id, group_id, market_group_id, name, portion_size, published)
-        VALUES (?, 1, ?, ?, 1, ?)""",
-        [
-            (34, 10, NAME, 1),
-            (35, 10, "Unpublished", 0),
-            (36, None, "No group", 1),
-        ],
-    )
-    regions = {hub.region_id: hub.region_name for hub in MARKET_HUBS}
-    for region_id, region_name in regions.items():
-        connection.execute(
-            """INSERT INTO map_regions
-            (region_id, description, name, nebula_id, position_x, position_y,
-             position_z)
-            VALUES (?, '', ?, 1, 0, 0, 0)""",
-            (region_id, region_name),
-        )
-    for index, hub in enumerate(MARKET_HUBS):
-        constellation_id = 200000 + index
-        connection.execute(
-            """INSERT INTO map_constellations
-            (constellation_id, name, position_x, position_y, position_z, region_id)
-            VALUES (?, ?, 0, 0, 0, ?)""",
-            (constellation_id, f"{hub.system_name} constellation", hub.region_id),
-        )
-        connection.execute(
-            """INSERT INTO map_solar_systems
-            (solar_system_id, constellation_id, name, position_x, position_y,
-             position_z, radius, region_id, security_status)
-            VALUES (?, ?, ?, 0, 0, 0, 1, ?, 0.9)""",
-            (hub.system_id, constellation_id, hub.system_name, hub.region_id),
-        )
-    connection.commit()
-
-
 @pytest.fixture
-def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Environment:
+def environment(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    make_report_sde: Callable[
+        [Path, dict[str, tuple[str, list[dict[str, object]]]]], Path
+    ],
+) -> Environment:
     """Set up real databases and forbid network resource initialization."""
     dynamic_path = tmp_path / "dynamic.sqlite"
-    static_path = tmp_path / "static.sqlite"
     with closing(sqlite3.connect(dynamic_path)) as connection:
         connection.executescript(util.load_table_definitions())
-    with closing(sqlite3.connect(static_path)) as connection:
-        populate_static(connection)
-    (tmp_path / "manifest.json").write_text(
-        StaticManifest(
-            entries={
-                1: ManifestEntry(
-                    build_number=1,
-                    release_date="2026-10-17",
-                    file_name=static_path.name,
-                )
-            }
-        ).serialize()
+    regions = {hub.region_id: hub.region_name for hub in MARKET_HUBS}
+    static_path = make_report_sde(
+        dynamic_path,
+        {
+            "marketGroups": (
+                "marketGroupID",
+                [{"marketGroupID": 10, "name": {"en": "Minerals"}, "hasTypes": True}],
+            ),
+            "types": (
+                "typeID",
+                [
+                    {
+                        "typeID": 34,
+                        "groupID": 1,
+                        "marketGroupID": 10,
+                        "name": {"en": NAME},
+                        "published": True,
+                    },
+                    {
+                        "typeID": 35,
+                        "groupID": 1,
+                        "marketGroupID": 10,
+                        "name": {"en": "Unpublished"},
+                        "published": False,
+                    },
+                    {
+                        "typeID": 36,
+                        "groupID": 1,
+                        "name": {"en": "No group"},
+                        "published": True,
+                    },
+                    {
+                        "typeID": 999,
+                        "groupID": 1,
+                        "name": {"en": "Other system item"},
+                        "published": True,
+                    },
+                ],
+            ),
+            "mapRegions": (
+                "regionID",
+                [
+                    {
+                        "regionID": region_id,
+                        "name": {"en": name},
+                        "constellationIDs": [],
+                        "nebulaID": 1,
+                        "position": {"x": 0, "y": 0, "z": 0},
+                    }
+                    for region_id, name in regions.items()
+                ],
+            ),
+            "mapSolarSystems": (
+                "solarSystemID",
+                [
+                    {
+                        "solarSystemID": hub.system_id,
+                        "constellationID": 200000 + index,
+                        "regionID": hub.region_id,
+                        "name": {"en": hub.system_name},
+                        "planetIDs": [],
+                        "stargateIDs": [],
+                        "position": {"x": 0, "y": 0, "z": 0},
+                        "radius": 1,
+                        "securityStatus": 0.9,
+                    }
+                    for index, hub in enumerate(MARKET_HUBS)
+                ],
+            ),
+        },
     )
     settings = Mock(spec=EveArgusSettings)
-    settings.static_database_store = tmp_path
-    settings.static_database_build_number = None
+    settings.application_directory = tmp_path
     settings.argus_dynamic_database = dynamic_path
     monkeypatch.setattr(
         "pfmsoft.eve_argus.eve_argus.EveArgusResources.__aenter__",
@@ -210,6 +218,95 @@ def save_all(env: Environment) -> None:
         save(env, hub=hub, received_at=f"2026-10-17T22:07:3{index}.553890662Z")
 
 
+def test_price_summaries_rejects_stale_derived_data(
+    environment: Environment, tmp_path: Path
+) -> None:
+    """Do not generate prices with market paths from another release."""
+    save(environment)
+    with closing(sqlite3.connect(environment.dynamic_path)) as connection:
+        with connection:
+            connection.execute(
+                "UPDATE sde_market_groups_state SET release_id = 'old-release'"
+            )
+    destination = tmp_path / "stale-cache"
+
+    result = invoke_price_summaries(
+        environment,
+        destination,
+        "--region-id",
+        str(MARKET_HUBS[0].region_id),
+        "--quiet",
+    )
+
+    assert result.exit_code == 1
+    assert "old-release" in result.stderr
+    assert "20260101T000000Z" in result.stderr
+    assert "rollback" in result.stderr
+    assert not destination.exists()
+
+
+def test_planetary_operations_uses_real_release_snapshot(
+    tmp_path: Path,
+    make_report_sde: Callable[
+        [Path, dict[str, tuple[str, list[dict[str, object]]]]], Path
+    ],
+) -> None:
+    """Keep embedded PI reports tied to the same actual SDE release."""
+    dynamic_path = tmp_path / "dynamic.sqlite"
+    with closing(sqlite3.connect(dynamic_path)) as connection:
+        connection.executescript(util.load_table_definitions())
+    catalog = load_catalog()
+    static_path = make_report_sde(
+        dynamic_path,
+        {
+            "marketGroups": ("marketGroupID", []),
+            "types": (
+                "typeID",
+                [
+                    {
+                        "typeID": type_id,
+                        "groupID": 1,
+                        "name": {"en": material.name},
+                        "published": True,
+                    }
+                    for type_id, material in catalog.items()
+                ],
+            ),
+        },
+    )
+    settings = Mock(spec=EveArgusSettings)
+    settings.application_directory = tmp_path
+    settings.argus_dynamic_database = dynamic_path
+    settings.market_history_database = tmp_path / "missing-history.sqlite"
+    environment = Environment(
+        settings=cast(EveArgusSettings, settings),
+        dynamic_path=dynamic_path,
+        static_path=static_path,
+    )
+    save(environment)
+    with closing(sqlite3.connect(dynamic_path)) as connection:
+        with connection:
+            connection.execute(
+                "UPDATE market_orders SET type_id = 2393 WHERE type_id = 34"
+            )
+    output = tmp_path / "operations.html"
+
+    result = CliRunner().invoke(
+        app,
+        ["reports", "planetary-operations", "--to", str(output), "--quiet"],
+        obj={SETTINGS_KEY: settings},
+    )
+
+    assert result.exit_code == 0, (result.output, result.exception)
+    html = output.read_text(encoding="utf-8")
+    reports = json.loads(html.split("const marketReports = ", 1)[1].split(";\n", 1)[0])
+    assert {
+        reports[key]["static_release_id"]
+        for key in ("jita", "forge-prices", "forge-history")
+    } == {"20260101T000000Z"}
+    assert any(row["type_id"] == 2393 for row in reports["jita"]["records"])
+
+
 def test_price_summaries_region_and_system_are_distinct_scopes(
     environment: Environment,
     tmp_path: Path,
@@ -220,13 +317,6 @@ def test_price_summaries_region_and_system_are_distinct_scopes(
     save(environment, hub=hub)
     load_orders = Mock(wraps=read.market_orders)
     monkeypatch.setattr(read, "market_orders", load_orders)
-    with closing(sqlite3.connect(environment.static_path)) as connection:
-        connection.execute(
-            """INSERT INTO types
-            (type_id, group_id, name, portion_size, published)
-            VALUES (999, 1, 'Other system item', 1, 1)"""
-        )
-        connection.commit()
     destination = tmp_path / "scopes"
     result = invoke_price_summaries(
         environment,
@@ -257,7 +347,12 @@ def test_price_summaries_region_and_system_are_distinct_scopes(
     system_report = json.loads(system_path.read_text())
     assert len(list(destination.iterdir())) == 4
     assert load_orders.call_count == 1
-    assert region_report["schema_version"] == system_report["schema_version"] == 2
+    assert region_report["schema_version"] == system_report["schema_version"] == 3
+    assert (
+        region_report["static_release_id"]
+        == system_report["static_release_id"]
+        == ("20260101T000000Z")
+    )
     assert region_report["scope"] == "region"
     assert region_report["region_id"] == hub.region_id
     assert region_report["region_name"] == hub.region_name
@@ -272,6 +367,7 @@ def test_price_summaries_region_and_system_are_distinct_scopes(
         row["type_id"] for row in region_report["records"]
     ]
     assert {row["filter_factor"] for row in region_csv} == {"10"}
+    assert {row["static_release_id"] for row in region_csv} == {"20260101T000000Z"}
     assert system_report["scope"] == "system"
     assert system_report["system_id"] == hub.system_id
     assert system_report["system_name"] == hub.system_name
@@ -311,13 +407,6 @@ def test_price_summaries_system_only_and_hubs_are_deduplicated(
     )
     assert overwritten.exit_code == 0, overwritten.output
 
-    with closing(sqlite3.connect(environment.static_path)) as connection:
-        connection.execute(
-            """INSERT INTO types
-            (type_id, group_id, name, portion_size, published)
-            VALUES (999, 1, 'Other system item', 1, 1)"""
-        )
-        connection.commit()
     hubs_destination = tmp_path / "with-hubs"
     result = invoke_price_summaries(
         environment,

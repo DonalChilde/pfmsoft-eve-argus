@@ -30,6 +30,7 @@ MARKDOWN_TOP_ROWS = 100
 
 STATION_TRADES_CSV_COLUMNS = (
     "generated_at",
+    "static_release_id",
     "order_response_metadata_id",
     "orders_received_at",
     "orders_expires_at",
@@ -142,6 +143,7 @@ def station_trades_payload(report: StationTradesReport) -> dict[str, Any]:
             "report": "station-trades",
             "scope": asdict(report.hub),
             "generated_at": report.generated_at,
+            "static_release_id": report.static_release_id,
             "orders": {
                 "response_metadata_id": report.order_response_metadata_id,
                 "received_at": report.orders_received_at,
@@ -219,6 +221,7 @@ def _row_values(report: StationTradesReport, row: StationTradeRow) -> dict[str, 
     )
     values: dict[str, object] = {
         "generated_at": report.generated_at,
+        "static_release_id": report.static_release_id,
         "order_response_metadata_id": report.order_response_metadata_id,
         "orders_received_at": report.orders_received_at,
         "orders_expires_at": report.orders_expires_at,

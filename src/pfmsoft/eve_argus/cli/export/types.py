@@ -3,34 +3,32 @@
 import csv
 import logging
 import sqlite3
-from dataclasses import asdict, fields
 from io import StringIO
 from pathlib import Path
 from typing import Annotated
 
+import msgspec
 import typer
+from pfmsoft.eve_sd.errors import SdeError
 from rich.console import Console
 
 from pfmsoft.eve_argus.cli.export._helpers import (
     check_destination,
     check_output_paths,
-    export_file_name,
     write_outputs,
 )
-from pfmsoft.eve_argus.cli.helpers import (
-    get_eve_argus_settings_from_context,
-    get_static_database_path,
-)
-from pfmsoft.eve_argus.helpers.connection_helpers import db_connection_manager
-from pfmsoft.eve_argus.settings import EveArgusSettings
-from pfmsoft.eve_argus.static import read as static_read
-from pfmsoft.eve_argus.static.models import (
-    CategoriesDataset,
-    GroupsDataset,
-    MarketGroupsDataset,
-    MetaGroupsDataset,
+from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
+from pfmsoft.eve_argus.esd.eve_sde_msgspec import converters
+from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import (
+    CategoriesRecord,
+    GroupsRecord,
+    Localized,
+    MetaGroupsRecord,
     TypesRecord,
 )
+from pfmsoft.eve_argus.settings import EveArgusSettings
+from pfmsoft.eve_argus.static.derived_market_groups import DerivedMarketGroup
+from pfmsoft.eve_argus.static.snapshot import open_snapshot
 
 logger = logging.getLogger(__name__)
 app = typer.Typer(no_args_is_help=True)
@@ -65,7 +63,7 @@ def types(
             overwrite=overwrite,
             messenger=Console(stderr=True, quiet=quiet),
         )
-    except (OSError, sqlite3.Error, ValueError) as error:
+    except (OSError, sqlite3.Error, SdeError, ValueError) as error:
         logger.error("Types export failed: %s", error)
         Console(stderr=True).print(f"Error: {error}", markup=False)
         raise typer.Exit(code=1) from error
@@ -81,19 +79,35 @@ def _export_types(
 ) -> None:
     """Render all type rows before writing the CSV file."""
     check_destination(destination)
-    with db_connection_manager(
-        get_static_database_path(settings), read_only=True
-    ) as connection:
-        build_number = static_read.sde_metadata(connection).build_number
-        dataset = static_read.types(connection, only_published=not include_unpublished)
-        groups = static_read.groups(connection, only_published=False)
-        categories = static_read.categories(connection, only_published=False)
-        market_groups = static_read.market_groups(connection)
-        meta_groups = static_read.meta_groups(connection)
+    with open_snapshot(settings) as snapshot:
+        release_id = snapshot.release_id
+        dataset = {
+            record.typeID: record
+            for _, record in snapshot.records(
+                "types",
+                converter=converters.types,
+                published=None if include_unpublished else True,
+            )
+        }
+        groups = {
+            record.groupID: record
+            for _, record in snapshot.records("groups", converter=converters.groups)
+        }
+        categories = {
+            record.categoryID: record
+            for _, record in snapshot.records(
+                "categories", converter=converters.categories
+            )
+        }
+        market_groups = snapshot.market_groups()
+        meta_groups = {
+            record.metaGroupID: record
+            for _, record in snapshot.records(
+                "metaGroups", converter=converters.metaGroups
+            )
+        }
 
-    output_path = destination / export_file_name(
-        stem="types", build_number=build_number, suffix="csv"
-    )
+    output_path = destination / f"types-release-{release_id}.csv"
     check_output_paths(paths=[output_path], overwrite=overwrite)
     csv_stream = StringIO(newline="")
     writer = csv.DictWriter(csv_stream, fieldnames=_fieldnames(), lineterminator="\n")
@@ -102,6 +116,7 @@ def _export_types(
         writer.writerow(
             _build_row(
                 record=dataset[type_id],
+                release_id=release_id,
                 groups=groups,
                 categories=categories,
                 market_groups=market_groups,
@@ -117,18 +132,20 @@ def _export_types(
 
 def _fieldnames() -> list[str]:
     """Return type CSV columns, with linked names and description at the end."""
-    result: list[str] = []
-    for field in fields(TypesRecord):
-        if field.name in {"description", "category_id"}:
+    result: list[str] = ["typeID"]
+    for field in msgspec.structs.fields(TypesRecord):
+        if field.name in {"description", "typeID"}:
             continue
         result.append(field.name)
         match field.name:
-            case "group_id":
-                result.extend(("group_name", "category_id", "category_name"))
-            case "market_group_id":
+            case "groupID":
+                result.extend(("group_name", "categoryID", "category_name"))
+            case "marketGroupID":
                 result.append("market_group_name")
-            case "meta_group_id":
+            case "metaGroupID":
                 result.append("meta_group_name")
+            case _:
+                pass
     result.extend(("market_group_path", "description"))
     return result
 
@@ -136,33 +153,67 @@ def _fieldnames() -> list[str]:
 def _build_row(
     *,
     record: TypesRecord,
-    groups: GroupsDataset,
-    categories: CategoriesDataset,
-    market_groups: MarketGroupsDataset,
-    meta_groups: MetaGroupsDataset,
+    release_id: str,
+    groups: dict[int, GroupsRecord],
+    categories: dict[int, CategoriesRecord],
+    market_groups: dict[int, DerivedMarketGroup],
+    meta_groups: dict[int, MetaGroupsRecord],
 ) -> dict[str, object]:
     """Add names for a type's referenced group, category, and market metadata."""
-    group = groups.get(record.group_id)
-    category = categories.get(record.category_id)
+    group = groups.get(record.groupID)
+    if group is None:
+        raise ValueError(
+            f"types in release {release_id}: type {record.typeID} refers to "
+            f"missing group {record.groupID}"
+        )
+    category = categories.get(group.categoryID)
+    if category is None:
+        raise ValueError(
+            f"groups in release {release_id}: group {group.groupID} refers to "
+            f"missing category {group.categoryID}"
+        )
     market_group = (
-        market_groups.get(record.market_group_id)
-        if record.market_group_id is not None
+        market_groups.get(record.marketGroupID)
+        if isinstance(record.marketGroupID, int)
         else None
     )
     meta_group = (
-        meta_groups.get(record.meta_group_id)
-        if record.meta_group_id is not None
+        meta_groups.get(record.metaGroupID)
+        if isinstance(record.metaGroupID, int)
         else None
     )
+    if isinstance(record.marketGroupID, int) and market_group is None:
+        raise ValueError(
+            f"types in release {release_id}: type {record.typeID} refers to "
+            f"missing market group {record.marketGroupID}"
+        )
+    if isinstance(record.metaGroupID, int) and meta_group is None:
+        raise ValueError(
+            f"types in release {release_id}: type {record.typeID} refers to "
+            f"missing meta group {record.metaGroupID}"
+        )
+    if market_group is not None and not market_group.path_names:
+        raise ValueError(
+            f"Derived market group {record.marketGroupID} for release {release_id} "
+            "has an empty path"
+        )
+    values: dict[str, object] = {
+        field.name: getattr(record, field.name)
+        for field in msgspec.structs.fields(TypesRecord)
+    }
+    for key, value in values.items():
+        if isinstance(value, msgspec.UnsetType):
+            values[key] = None
+        elif isinstance(value, Localized):
+            values[key] = value.en
     return {
-        **asdict(record),
-        "group_name": group.name if group is not None and group.name else "",
-        "category_name": (
-            category.name if category is not None and category.name else ""
-        ),
-        "market_group_name": (market_group.name if market_group is not None else ""),
-        "meta_group_name": meta_group.name if meta_group is not None else "",
+        **values,
+        "group_name": group.name.en,
+        "categoryID": group.categoryID,
+        "category_name": category.name.en,
+        "market_group_name": market_group.path_names[-1] if market_group else "",
+        "meta_group_name": meta_group.name.en if meta_group is not None else "",
         "market_group_path": (
-            market_group.str_path_str() if market_group is not None else ""
+            "/".join(market_group.path_names) if market_group is not None else ""
         ),
     }
