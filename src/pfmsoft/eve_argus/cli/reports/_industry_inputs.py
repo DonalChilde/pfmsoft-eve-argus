@@ -286,7 +286,7 @@ def read_inputs(
                 raise ValueError(f"Inconsistent static category key {key}.")
             categories[record.categoryID] = record
         market_groups = static.market_groups()
-        raw_bps = static.records("blueprints", converter=converters.blueprints)
+        raw_bps = static.records("blueprints", converter=lambda record: record)
         systems: dict[int, MapSolarSystemsRecord] = {}
         for key, record in static.records(
             "mapSolarSystems", converter=converters.mapSolarSystems
@@ -379,7 +379,19 @@ def read_inputs(
         bps: dict[int, Blueprint] = {}
         inventions: list[Invention] = []
         reactions: set[int] = set()
-        for key, raw in raw_bps:
+        for key, record in raw_bps:
+            blueprint_type = types.get(key) if isinstance(key, int) else None
+            if blueprint_type is None:
+                raise ValueError(f"Static blueprint {key} has no matching type.")
+            if blueprint_type.published is not True:
+                continue
+            try:
+                raw = converters.blueprints(record)
+            except msgspec.ValidationError as error:
+                raise ValueError(
+                    f"Cannot validate blueprints for release {static.release_id}: "
+                    f"{error}. Update Argus or roll back to a compatible retained release."
+                ) from error
             if key != raw.blueprintTypeID:
                 raise ValueError(f"Inconsistent static blueprint key {key}.")
             manufacturing = raw.activities.manufacturing

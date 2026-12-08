@@ -427,6 +427,100 @@ def test_missing_skill_reference_is_actionable(paths: DatabasePaths) -> None:
         read_inputs(paths.settings(), corporation_id=7, system_id=999, generated_at=NOW)
 
 
+def test_unpublished_blueprints_are_skipped_before_validation(
+    paths: DatabasePaths,
+) -> None:
+    """Unpublished recipes cannot fail validation or add production activities."""
+    for blueprint_id in (1200, 1300, 1400):
+        paths.datasets["types"][1].append(
+            {
+                "typeID": blueprint_id,
+                "groupID": 1,
+                "name": {"en": "Unpublished blueprint"},
+                "published": False,
+            }
+        )
+    paths.datasets["blueprints"][1].extend(
+        [
+            {
+                "blueprintTypeID": 1200,
+                "maxProductionLimit": 100,
+                "activities": {
+                    "manufacturing": {
+                        "time": 60,
+                        "products": [{"typeID": 9999, "quantity": 1}],
+                    }
+                },
+            },
+            {"blueprintTypeID": 1300, "maxProductionLimit": 100, "activities": {}},
+            {
+                "blueprintTypeID": 1400,
+                "maxProductionLimit": 100,
+                "activities": {
+                    "manufacturing": {
+                        "time": 60,
+                        "products": [{"typeID": 100, "quantity": 1}],
+                    },
+                    "invention": {
+                        "time": 60,
+                        "products": [
+                            {"typeID": 1100, "quantity": 1, "probability": 0.5}
+                        ],
+                    },
+                    "reaction": {
+                        "time": 60,
+                        "products": [{"typeID": 100, "quantity": 1}],
+                    },
+                },
+            },
+        ]
+    )
+    settings = paths.settings()
+    with sqlite3.connect(paths.static) as db:
+        db.execute(
+            """
+            UPDATE records_int SET record_json = ?
+            WHERE record_key = 1300 AND content_id = (
+                SELECT content_id FROM release_datasets
+                WHERE release_id = ? AND dataset_name = 'blueprints'
+            )
+            """,
+            (
+                msgspec.json.encode(
+                    {
+                        "blueprintTypeID": 1300,
+                        "maxProductionLimit": "invalid",
+                        "activities": {},
+                    }
+                ),
+                "20260101T000000Z",
+            ),
+        )
+    data, selected = read_inputs(
+        settings,
+        corporation_id=7,
+        system_id=999,
+        generated_at=NOW,
+        product_ids=(100,),
+    )
+    assert selected == (100,)
+    assert set(data.blueprints) == {1100}
+    assert data.inventions == ()
+    assert data.reaction_products == set()
+
+
+def test_published_blueprint_missing_product_still_fails(paths: DatabasePaths) -> None:
+    """Keep broken published references visible."""
+    paths.datasets["blueprints"][1][0]["activities"] = {
+        "manufacturing": {
+            "time": 60,
+            "products": [{"typeID": 9999, "quantity": 1}],
+        }
+    }
+    with pytest.raises(ValueError, match="Blueprint 1100.*9999"):
+        read_inputs(paths.settings(), corporation_id=7, system_id=999, generated_at=NOW)
+
+
 def test_snapshot_holds_lifecycle_lock_during_dynamic_reads(
     paths: DatabasePaths, monkeypatch: pytest.MonkeyPatch
 ) -> None:

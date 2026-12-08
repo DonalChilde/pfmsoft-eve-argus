@@ -799,7 +799,8 @@ results with hypothetical access; `--sample` for up to four representative owned
 routes (the default); or repeat `--type-id` for exact product IDs. For hypothetical
 BPOs only, `--me` and `--te` default to 10 and 20. The unowned eligibility
 heuristic is not proof that a BPO can be purchased; its purchase and research costs
-are excluded.
+are excluded. The industry report skips unpublished blueprint recipes entirely,
+including their manufacturing, invention, and reaction activities.
 
 Initialize static data with `eve-argus static create --download` (or
 `eve-argus static create --from <sde-directory>`) and
