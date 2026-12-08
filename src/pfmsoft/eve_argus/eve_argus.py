@@ -16,7 +16,6 @@ from pfmsoft.eve_argus.market_history.util import (
     load_table_definitions as load_history_table_definitions,
 )
 from pfmsoft.eve_argus.settings import EveArgusSettings
-from pfmsoft.eve_argus.static.store import StaticStore
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +27,6 @@ class EveArgusResources:
         self._simple_requests = SimpleRequests(settings=settings.eve_link_settings)
         self._esi_link: EsiLink | None = None
         self._esi_schema: EsiSchema | None = None
-        self._argus_static_db_connection: sqlite3.Connection | None = None
         self._argus_dynamic_db_connection: sqlite3.Connection | None = None
         self._history_db_connection: sqlite3.Connection | None = None
 
@@ -41,12 +39,6 @@ class EveArgusResources:
             compatibility_date=self._settings.compatibility_date
         )
         await self._esi_link.__aenter__()
-        static_store = StaticStore(store_path=self._settings.static_database_store)
-        static_db_path = static_store.get_file_path_for_entry(
-            build_number=self._settings.static_database_build_number
-        )
-        # The store manager should ensure that the static database file exists before attempting to connect.
-        self._argus_static_db_connection = create_read_write_connection(static_db_path)
         self._argus_dynamic_db_connection = create_read_write_connection(
             self._settings.argus_dynamic_database,
             init_sql=load_argus_dynamic_table_definitions(),
@@ -70,9 +62,6 @@ class EveArgusResources:
         if self._esi_link is not None:
             await self._esi_link.__aexit__(exc_type, exc_value, traceback)
             self._esi_link = None
-        if self._argus_static_db_connection is not None:
-            self._argus_static_db_connection.close()
-            self._argus_static_db_connection = None
         if self._argus_dynamic_db_connection is not None:
             self._argus_dynamic_db_connection.close()
             self._argus_dynamic_db_connection = None
@@ -99,15 +88,6 @@ class EveArgusResources:
                 "EveArgusResources is not initialized. Use 'async with' to initialize."
             )
         return self._esi_schema
-
-    @property
-    def argus_static_db_connection(self) -> sqlite3.Connection:
-        """Get the Argus static database connection."""
-        if self._argus_static_db_connection is None:
-            raise RuntimeError(
-                "EveArgusResources is not initialized. Use 'async with' to initialize."
-            )
-        return self._argus_static_db_connection
 
     @property
     def argus_dynamic_db_connection(self) -> sqlite3.Connection:

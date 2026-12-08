@@ -41,7 +41,12 @@ def default_options(
         the eve-esi-link-settings key.
     """
     init_deferred_handler()
-    settings = get_settings()
+    try:
+        settings = get_settings()
+    except ValueError as error:
+        logger.error("Failed to load settings: %s", error)
+        Console(stderr=True).print(f"Error: {error}", markup=False)
+        raise typer.Exit(code=1) from error
 
     setup_logging(log_dir=settings.logging_directory)
     flush_deferred_handler()

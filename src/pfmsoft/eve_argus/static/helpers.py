@@ -1,14 +1,20 @@
 """Helpers directly related to the static database."""
 
-from pfmsoft.eve_argus.static.models import BlueprintRecord
+import msgspec
+
+from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import (
+    BlueprintsRecord,
+    blueprints_InventionActivity,
+    blueprints_ProductionActivity,
+)
 
 
-def types_in_blueprint(blueprint: BlueprintRecord) -> set[int]:
+def types_in_blueprint(blueprint: BlueprintsRecord) -> set[int]:
     """Return the blueprint, material, and product type IDs, excluding skills.
 
     Includes all activities, ignoring missing activities and child collections.
     """
-    types = {blueprint.blueprint_type_id}
+    types = {blueprint.blueprintTypeID}
     activities = blueprint.activities
     for activity in (
         activities.copying,
@@ -18,8 +24,12 @@ def types_in_blueprint(blueprint: BlueprintRecord) -> set[int]:
         activities.research_material,
         activities.research_time,
     ):
-        if activity is None:
+        if isinstance(activity, msgspec.UnsetType):
             continue
-        types.update(material.type_id for material in activity.materials or ())
-        types.update(product.type_id for product in activity.products or ())
+        if isinstance(activity.materials, list):
+            types.update(material.typeID for material in activity.materials)
+        if isinstance(
+            activity, (blueprints_InventionActivity, blueprints_ProductionActivity)
+        ) and isinstance(activity.products, list):
+            types.update(product.typeID for product in activity.products)
     return types

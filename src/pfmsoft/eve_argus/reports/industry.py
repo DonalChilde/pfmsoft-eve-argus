@@ -40,7 +40,7 @@ class Item:
 
     type_id: int
     name: str
-    portion_size: int = 1
+    portion_size: int | None = 1
     family: Literal["ordinary", "t2", "t2-ship-rig", "unsupported"] = "ordinary"
     meta_level: int | None = None
     market_path: str | None = None
@@ -164,6 +164,7 @@ class Inputs:
     scope: str
     system_id: int
     system_name: str
+    static_release_id: str | None = None
     warnings: list[str] = field(default_factory=list[str])
 
 

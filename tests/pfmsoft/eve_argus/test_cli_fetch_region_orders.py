@@ -1,6 +1,7 @@
 """Tests for regional and hub selection in the market-orders command."""
 
 import json
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, call
@@ -11,6 +12,7 @@ from typer.testing import CliRunner
 from pfmsoft.eve_argus.cli import app
 from pfmsoft.eve_argus.cli.fetch import region_orders as command
 from pfmsoft.eve_argus.dynamic.models import MarketOrdersResponse
+from pfmsoft.eve_argus.esd.eve_sde_msgspec import converters
 from pfmsoft.eve_argus.fetch_esi.update import UpdateResult, UpdateStatus
 from pfmsoft.eve_argus.models.market_hubs import MARKET_HUBS
 from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings
@@ -228,8 +230,16 @@ def test_from_file_regions_follow_explicit_and_precede_hubs(
 ) -> None:
     """File regions are validated and fetched between explicit and hub regions."""
     hub_ids = [hub.region_id for hub in MARKET_HUBS]
-    regions = Mock(return_value=dict.fromkeys([42, 43, 44, *hub_ids]))
-    monkeypatch.setattr(command.static_read, "map_regions", regions)
+    snapshot = Mock()
+    snapshot.records.return_value = [
+        (region_id, Mock(regionID=region_id)) for region_id in [42, 43, 44, *hub_ids]
+    ]
+    monkeypatch.setattr(
+        command,
+        "open_snapshot",
+        Mock(return_value=nullcontext(snapshot)),
+        raising=False,
+    )
     path = _selection_file(tmp_path, {"region_ids": [44, 42, 43]})
     result = CliRunner().invoke(
         app,
@@ -241,7 +251,9 @@ def test_from_file_regions_follow_explicit_and_precede_hubs(
     assert [
         item.kwargs["region_id"] for item in environment.updater.await_args_list
     ] == list(dict.fromkeys([42, 44, 43, *hub_ids]))
-    regions.assert_called_once_with(environment.resources.argus_static_db_connection)
+    snapshot.records.assert_called_once_with(
+        "mapRegions", converter=converters.mapRegions
+    )
 
 
 def test_from_file_alone(
@@ -250,8 +262,13 @@ def test_from_file_alone(
     tmp_path: Path,
 ) -> None:
     """A selection file satisfies the region requirement; type_ids are ignored."""
+    snapshot = Mock()
+    snapshot.records.return_value = [(42, Mock(regionID=42))]
     monkeypatch.setattr(
-        command.static_read, "map_regions", Mock(return_value={42: None})
+        command,
+        "open_snapshot",
+        Mock(return_value=nullcontext(snapshot)),
+        raising=False,
     )
     path = _selection_file(tmp_path, {"region_ids": [42], "type_ids": [1]})
     result = CliRunner().invoke(
@@ -272,8 +289,13 @@ def test_from_file_unknown_regions_fail_before_fetching(
     tmp_path: Path,
 ) -> None:
     """File regions missing from the static database stop the command."""
+    snapshot = Mock()
+    snapshot.records.return_value = [(42, Mock(regionID=42))]
     monkeypatch.setattr(
-        command.static_read, "map_regions", Mock(return_value={42: None})
+        command,
+        "open_snapshot",
+        Mock(return_value=nullcontext(snapshot)),
+        raising=False,
     )
     path = _selection_file(tmp_path, {"region_ids": [42, 7]})
     result = CliRunner().invoke(
@@ -285,6 +307,35 @@ def test_from_file_unknown_regions_fail_before_fetching(
     assert result.exit_code == 2, result.output
     assert "Unknown region IDs" in result.output
     assert "[7]" in result.output
+    environment.factory.assert_not_called()
+    environment.updater.assert_not_awaited()
+
+
+def test_from_file_incompatible_static_data_is_reported(
+    environment: CommandEnvironment, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Static conversion failures remain visible even with quiet enabled."""
+    snapshot = Mock()
+    snapshot.records.side_effect = ValueError(
+        "Cannot validate mapRegions for release broken. Roll back."
+    )
+    monkeypatch.setattr(
+        command,
+        "open_snapshot",
+        Mock(return_value=nullcontext(snapshot)),
+        raising=False,
+    )
+    path = _selection_file(tmp_path, {"region_ids": [42]})
+    result = CliRunner().invoke(
+        app,
+        ["fetch", "market-orders", "--from", str(path), "--quiet"],
+        obj={SETTINGS_KEY: environment.settings},
+    )
+
+    assert result.exit_code == 1
+    assert "mapRegions" in result.stderr
+    assert "broken" in result.stderr
+    environment.factory.assert_not_called()
     environment.updater.assert_not_awaited()
 
 

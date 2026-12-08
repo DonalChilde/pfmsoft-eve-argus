@@ -7,13 +7,13 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
+from pfmsoft.eve_sd.errors import SdeError
 from rich.console import Console
 from whenever import Instant
 
-from pfmsoft.eve_argus.cli.helpers import (
-    get_eve_argus_settings_from_context,
-    get_static_database_path,
-)
+from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
+from pfmsoft.eve_argus.esd.eve_sde_msgspec import converters
+from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import MapRegionsRecord
 from pfmsoft.eve_argus.helpers.connection_helpers import db_connection_manager
 from pfmsoft.eve_argus.helpers.file_safe_string import file_safe_string
 from pfmsoft.eve_argus.market_history import read as history_read
@@ -30,8 +30,7 @@ from pfmsoft.eve_argus.reports.history_summary_render import (
     render_history_summary_json,
 )
 from pfmsoft.eve_argus.settings import EveArgusSettings
-from pfmsoft.eve_argus.static import read as static_read
-from pfmsoft.eve_argus.static.models import MapRegionsDataset
+from pfmsoft.eve_argus.static.snapshot import open_snapshot
 
 logger = logging.getLogger(__name__)
 app = typer.Typer(no_args_is_help=True)
@@ -106,7 +105,7 @@ def history_summary(
             messenger=Console(stderr=True, quiet=quiet),
             errors=errors,
         )
-    except (OSError, sqlite3.Error, ValueError) as error:
+    except (OSError, sqlite3.Error, SdeError, ValueError) as error:
         logger.error("History summary export failed: %s", error)
         errors.print(f"Error: {error}", markup=False, soft_wrap=True)
         raise typer.Exit(code=1) from error
@@ -116,7 +115,7 @@ def _selected_regions(
     *,
     region_ids: list[int],
     hubs: bool,
-    regions: MapRegionsDataset,
+    regions: dict[int, MapRegionsRecord],
 ) -> list[tuple[int, str]]:
     """Resolve explicit and hub regions, preserving order and removing duplicates."""
     selected_ids = list(region_ids)
@@ -131,7 +130,7 @@ def _selected_regions(
                 param_hint="--region-id",
             )
         if selected_region_id not in seen:
-            selected.append((selected_region_id, regions[selected_region_id].name))
+            selected.append((selected_region_id, regions[selected_region_id].name.en))
             seen.add(selected_region_id)
     return selected
 
@@ -262,16 +261,22 @@ def _generate_reports(
         db_connection_manager(
             settings.market_history_database, read_only=True
         ) as history,
-        db_connection_manager(
-            get_static_database_path(settings), read_only=True
-        ) as static,
+        open_snapshot(settings) as static,
     ):
-        regions = static_read.map_regions(static)
+        regions = {
+            record.regionID: record
+            for _, record in static.records(
+                "mapRegions", converter=converters.mapRegions
+            )
+        }
         selected_regions = _selected_regions(
             region_ids=region_ids, hubs=hubs, regions=regions
         )
-        types = static_read.types(static, only_published=False)
-        market_groups = static_read.market_groups(static)
+        types = {
+            record.typeID: record
+            for _, record in static.records("types", converter=converters.types)
+        }
+        market_groups = static.market_groups()
         reports: list[HistorySummaryReport] = []
         for selected_region_id, region_name in selected_regions:
             messenger.print(
@@ -306,6 +311,7 @@ def _generate_reports(
                     summaries=inputs,
                     types=types,
                     market_groups=market_groups,
+                    static_release_id=static.release_id,
                     generated_at=generated_at,
                 )
             )

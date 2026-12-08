@@ -8,17 +8,16 @@ from typing import Annotated
 
 import typer
 from jinja2 import TemplateError
+from pfmsoft.eve_sd.errors import SdeError
 from rich.console import Console
 from whenever import Instant
 
-from pfmsoft.eve_argus.cli.helpers import (
-    get_eve_argus_settings_from_context,
-    get_static_database_path,
-)
+from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
 from pfmsoft.eve_argus.cli.reports.history_summary import _history_inputs
 from pfmsoft.eve_argus.dynamic import read as dynamic_read
 from pfmsoft.eve_argus.dynamic.models import BuySellOrders, MarketOrdersDataset
 from pfmsoft.eve_argus.dynamic.order_summary import calculate_dataset_summaries
+from pfmsoft.eve_argus.esd.eve_sde_msgspec import converters
 from pfmsoft.eve_argus.helpers.connection_helpers import db_connection_manager
 from pfmsoft.eve_argus.pi.catalog import load_catalog
 from pfmsoft.eve_argus.reports.history_summary import (
@@ -32,7 +31,7 @@ from pfmsoft.eve_argus.reports.pi_operations import (
 )
 from pfmsoft.eve_argus.reports.price_summaries import collect_price_summaries
 from pfmsoft.eve_argus.settings import EveArgusSettings
-from pfmsoft.eve_argus.static import read as static_read
+from pfmsoft.eve_argus.static.snapshot import open_snapshot
 
 logger = logging.getLogger(__name__)
 app = typer.Typer(no_args_is_help=True)
@@ -58,7 +57,7 @@ def _collect_report(settings: EveArgusSettings) -> PiOperationsReport:
                 f"No stored {hub.region_name} market orders. {fetch_orders}"
             )
         response = responses[0]
-        books = {}
+        books: dict[int, BuySellOrders] = {}
         for type_id in catalog:
             rows = dynamic_read.market_orders_filtered(
                 dynamic, response.response_metadata_id, type_id=type_id
@@ -75,11 +74,12 @@ def _collect_report(settings: EveArgusSettings) -> PiOperationsReport:
             region_id=response.region_id,
             records=books,
         )
-        static = stack.enter_context(
-            db_connection_manager(get_static_database_path(settings), read_only=True)
-        )
-        types = static_read.types(static, only_published=False)
-        groups = static_read.market_groups(static)
+        static = stack.enter_context(open_snapshot(settings))
+        types = {
+            record.typeID: record
+            for _, record in static.records("types", converter=converters.types)
+        }
+        groups = static.market_groups()
         jita, forge = (
             collect_price_summaries(
                 summaries=calculate_dataset_summaries(orders, system_id=system_id),
@@ -88,6 +88,7 @@ def _collect_report(settings: EveArgusSettings) -> PiOperationsReport:
                 system_name=system_name,
                 types=types,
                 market_groups=groups,
+                static_release_id=static.release_id,
                 generated_at=generated_at,
             )
             for system_id, system_name in (
@@ -126,6 +127,7 @@ def _collect_report(settings: EveArgusSettings) -> PiOperationsReport:
                 summaries=history_inputs,
                 types=types,
                 market_groups=groups,
+                static_release_id=static.release_id,
                 generated_at=generated_at,
             ),
         )
@@ -181,7 +183,7 @@ def planetary_operations(
         to.parent.mkdir(parents=True, exist_ok=True)
         with to.open("w" if overwrite else "x", encoding="utf-8", newline="") as stream:
             stream.write(output)
-    except (OSError, sqlite3.Error, ValueError, TemplateError) as error:
+    except (OSError, sqlite3.Error, SdeError, ValueError, TemplateError) as error:
         logger.error("PI operations generation failed: %s", error)
         errors.print(f"Error: {error}", markup=False, soft_wrap=True)
         raise typer.Exit(code=1) from error

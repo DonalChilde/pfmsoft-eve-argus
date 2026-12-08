@@ -1,0 +1,282 @@
+"""Market-history CLI selection against synthetic release-based static data."""
+
+import json
+import sqlite3
+from collections.abc import Callable
+from contextlib import closing
+from dataclasses import dataclass
+from pathlib import Path
+from unittest.mock import AsyncMock, Mock
+
+import msgspec
+import pytest
+from typer.testing import CliRunner, Result
+
+from pfmsoft.eve_argus.cli import app
+from pfmsoft.eve_argus.cli.fetch import market_history as command
+from pfmsoft.eve_argus.dynamic import util
+from pfmsoft.eve_argus.fetch_esi.market_history_bulk import MarketHistoryBulkResult
+from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings
+
+RELEASE = "20260101T000000Z"
+
+
+@dataclass(slots=True, kw_only=True)
+class Environment:
+    """Local synthetic SDE and mocked ESI fetch dependencies."""
+
+    settings: EveArgusSettings
+    dynamic_path: Path
+    static_path: Path
+    fetch: AsyncMock
+    discovery: AsyncMock
+    manager: Mock
+
+
+@pytest.fixture
+def environment(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    make_report_sde: Callable[
+        [Path, dict[str, tuple[str, list[dict[str, object]]]]], Path
+    ],
+) -> Environment:
+    """Create real release and dynamic databases; prevent real network calls."""
+    dynamic_path = tmp_path / "dynamic.sqlite"
+    with closing(sqlite3.connect(dynamic_path)) as connection:
+        connection.executescript(util.load_table_definitions())
+    static_path = make_report_sde(
+        dynamic_path,
+        {
+            "mapRegions": (
+                "regionID",
+                [
+                    {
+                        "regionID": 100,
+                        "name": {"en": "Example"},
+                        "constellationIDs": [],
+                        "nebulaID": 1,
+                        "position": {"x": 0, "y": 0, "z": 0},
+                    }
+                ],
+            ),
+            "marketGroups": (
+                "marketGroupID",
+                [
+                    {"marketGroupID": 1, "name": {"en": "Root"}, "hasTypes": False},
+                    {
+                        "marketGroupID": 2,
+                        "parentGroupID": 1,
+                        "name": {"en": "First"},
+                        "hasTypes": True,
+                    },
+                    {
+                        "marketGroupID": 3,
+                        "parentGroupID": 1,
+                        "name": {"en": "Second"},
+                        "hasTypes": True,
+                    },
+                ],
+            ),
+            "types": (
+                "typeID",
+                [
+                    {
+                        "typeID": 10,
+                        "groupID": 1,
+                        "name": {"en": "Ten"},
+                        "published": True,
+                        "marketGroupID": 2,
+                    },
+                    {
+                        "typeID": 11,
+                        "groupID": 1,
+                        "name": {"en": "Eleven"},
+                        "published": False,
+                        "marketGroupID": 2,
+                    },
+                    {
+                        "typeID": 12,
+                        "groupID": 1,
+                        "name": {"en": "Twelve"},
+                        "published": True,
+                        "marketGroupID": 3,
+                    },
+                    {
+                        "typeID": 13,
+                        "groupID": 1,
+                        "name": {"en": "Thirteen"},
+                        "published": True,
+                    },
+                    {
+                        "typeID": 14,
+                        "groupID": 1,
+                        "name": {"en": "Fourteen"},
+                        "published": False,
+                        "marketGroupID": 3,
+                    },
+                ],
+            ),
+            "blueprints": (
+                "blueprintTypeID",
+                [
+                    {
+                        "blueprintTypeID": 10,
+                        "maxProductionLimit": 1,
+                        "activities": {
+                            "manufacturing": {
+                                "time": 60,
+                                "materials": [
+                                    {"typeID": value, "quantity": 1}
+                                    for value in (11, 12, 13, 99)
+                                ],
+                                "products": [{"typeID": 10, "quantity": 1}],
+                                "skills": [{"typeID": 14, "level": 1}],
+                            }
+                        },
+                    }
+                ],
+            ),
+            "typeMaterials": (
+                "typeID",
+                [
+                    {
+                        "typeID": 10,
+                        "materials": [
+                            {"materialTypeID": value, "quantity": 1}
+                            for value in (11, 12, 13, 99)
+                        ],
+                    }
+                ],
+            ),
+        },
+    )
+    settings = Mock(spec=EveArgusSettings)
+    settings.application_directory = tmp_path
+    settings.argus_dynamic_database = dynamic_path
+    resources = Mock()
+    manager = Mock()
+    manager.__aenter__ = AsyncMock(return_value=resources)
+    manager.__aexit__ = AsyncMock(return_value=False)
+    monkeypatch.setattr(command, "EveArgusResources", Mock(return_value=manager))
+
+    async def fetch_region(
+        *, type_ids: set[int], **_kwargs: object
+    ) -> MarketHistoryBulkResult:
+        with closing(sqlite3.connect(dynamic_path, timeout=0)) as writer:
+            writer.execute("BEGIN IMMEDIATE")
+            writer.rollback()
+        return MarketHistoryBulkResult(total=len(type_ids), skipped=len(type_ids))
+
+    fetch = AsyncMock(side_effect=fetch_region)
+    monkeypatch.setattr(command, "_fetch_region_history", fetch)
+    discovery = AsyncMock(return_value={10, 11, 12, 13, 14, 99})
+    monkeypatch.setattr(command, "active_type_ids", discovery)
+    return Environment(
+        settings=settings,
+        dynamic_path=dynamic_path,
+        static_path=static_path,
+        fetch=fetch,
+        discovery=discovery,
+        manager=manager,
+    )
+
+
+def invoke(environment: Environment, *args: str) -> Result:
+    """Invoke the root command with isolated settings."""
+    return CliRunner().invoke(
+        app,
+        ["fetch", "market-history", "--region-id", "100", *args],
+        obj={SETTINGS_KEY: environment.settings},
+    )
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        (["--type-id", "11", "--type-id", "99"], {11, 99}),
+        (["--market-types"], {10, 12}),
+        (["--active"], {10, 12}),
+        (["--industry-types"], {10, 12}),
+        (["--scrapmetal"], {10, 12}),
+        (["--market-types", "--include", "2"], {10}),
+        (["--active", "--exclude", "2"], {12}),
+        (["--industry-types", "--exclude", "2"], {12}),
+        (["--scrapmetal", "--include", "2"], {10}),
+    ],
+)
+def test_modes_use_validated_current_release(
+    environment: Environment, args: list[str], expected: set[int]
+) -> None:
+    """All selection modes use generated records and release the lock before fetching."""
+    result = invoke(environment, *args)
+    assert result.exit_code == 0, result.output
+    environment.fetch.assert_awaited_once()
+    assert environment.fetch.await_args.kwargs["type_ids"] == expected
+
+
+def test_file_validation_of_unpublished_type(
+    environment: Environment, tmp_path: Path
+) -> None:
+    """File selection rejects unpublished types before fetching."""
+    selection = tmp_path / "selection.json"
+    selection.write_text(json.dumps({"region_ids": [100], "type_ids": [10, 14]}))
+    result = invoke(environment, "--from", str(selection), "--quiet")
+    assert result.exit_code == 2
+    assert "unpublished" in result.output
+    assert "[14]" in result.output
+    environment.manager.__aenter__.assert_not_awaited()
+    environment.fetch.assert_not_awaited()
+
+
+def test_file_selects_published_market_types(
+    environment: Environment, tmp_path: Path
+) -> None:
+    """Selection files resolve published market types from the current release."""
+    selection = tmp_path / "selection.json"
+    selection.write_text(json.dumps({"region_ids": [100], "type_ids": [12, 10]}))
+    result = invoke(environment, "--from", str(selection), "--quiet")
+    assert result.exit_code == 0, result.output
+    environment.fetch.assert_awaited_once()
+    assert environment.fetch.await_args.kwargs["type_ids"] == {10, 12}
+
+
+def test_stale_cache_fails_before_network(environment: Environment) -> None:
+    """A release-mismatched derived cache must not influence type selection."""
+    with closing(sqlite3.connect(environment.dynamic_path)) as connection, connection:
+        connection.execute("UPDATE sde_market_groups_state SET release_id = 'stale'")
+    result = invoke(environment, "--market-types", "--quiet")
+    assert result.exit_code == 1
+    assert "Derived market groups are for release stale" in result.stderr
+    environment.manager.__aenter__.assert_not_awaited()
+    environment.fetch.assert_not_awaited()
+
+
+def test_incompatible_blueprint_fails_before_network(environment: Environment) -> None:
+    """Schema errors identify the release and dataset even in quiet mode."""
+    with closing(sqlite3.connect(environment.static_path)) as connection, connection:
+        connection.execute(
+            """
+            UPDATE records_int SET record_json = ?
+            WHERE record_key = 10
+              AND content_id = (
+                  SELECT content_id FROM release_datasets
+                  WHERE release_id = ? AND dataset_name = 'blueprints'
+              )
+            """,
+            (
+                msgspec.json.encode(
+                    {
+                        "blueprintTypeID": 10,
+                        "maxProductionLimit": "invalid",
+                        "activities": {},
+                    }
+                ),
+                RELEASE,
+            ),
+        )
+    result = invoke(environment, "--industry-types", "--quiet")
+    assert result.exit_code == 1
+    assert f"Cannot validate blueprints for release {RELEASE}" in result.stderr
+    environment.manager.__aenter__.assert_not_awaited()
+    environment.fetch.assert_not_awaited()

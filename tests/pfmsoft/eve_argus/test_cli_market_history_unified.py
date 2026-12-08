@@ -2,12 +2,15 @@
 
 import asyncio
 import json
-from dataclasses import dataclass
+from collections.abc import Mapping
+from contextlib import nullcontext
+from dataclasses import dataclass, replace
 from io import StringIO
 from pathlib import Path
 from typing import Literal
 from unittest.mock import AsyncMock, Mock
 
+import msgspec
 import pytest
 from pfmsoft.eve_link import EsiRequest, EsiResponse, FailedEsiResponse
 from rich.console import Console
@@ -17,12 +20,13 @@ from typer.testing import CliRunner, Result
 from pfmsoft.eve_argus.cli import app
 from pfmsoft.eve_argus.cli.fetch import market_history as command
 from pfmsoft.eve_argus.cli.fetch._market_history_selection import active_type_ids
+from pfmsoft.eve_argus.esd.eve_sde_msgspec import converters
+from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import Localized, TypesRecord
 from pfmsoft.eve_argus.fetch_esi import market_history_bulk as bulk
 from pfmsoft.eve_argus.fetch_esi.update import UpdateResult, UpdateStatus
 from pfmsoft.eve_argus.models.market_hubs import MARKET_HUBS
 from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings
-from pfmsoft.eve_argus.static import models as ASM
-from pfmsoft.eve_argus.static.models import MarketGroupsRecord, TypesRecord
+from pfmsoft.eve_argus.static.derived_market_groups import DerivedMarketGroup
 
 
 @dataclass(slots=True, kw_only=True)
@@ -35,6 +39,8 @@ class Environment:
     updater: AsyncMock
     discovery: AsyncMock
     types: dict[int, TypesRecord]
+    datasets: dict[str, Mapping[int, object]]
+    snapshot: Mock
 
 
 @pytest.fixture
@@ -47,10 +53,16 @@ def environment(monkeypatch: pytest.MonkeyPatch) -> Environment:
     monkeypatch.setattr(command, "EveArgusResources", Mock(return_value=manager))
     regions = {}
     for region_id in (100, 200, *(hub.region_id for hub in MARKET_HUBS)):
-        region = Mock()
-        region.name = f"Region {region_id}"
+        region = converters.mapRegions(
+            {
+                "regionID": region_id,
+                "name": {"en": f"Region {region_id}"},
+                "constellationIDs": [],
+                "nebulaID": 1,
+                "position": {"x": 0, "y": 0, "z": 0},
+            }
+        )
         regions[region_id] = region
-    monkeypatch.setattr(command.static_read, "map_regions", Mock(return_value=regions))
     types: dict[int, TypesRecord] = {}
     for type_id, group_id, published in (
         (10, 2, True),
@@ -58,24 +70,18 @@ def environment(monkeypatch: pytest.MonkeyPatch) -> Environment:
         (12, 3, True),
         (13, None, True),
     ):
-        record = Mock(spec=TypesRecord)
-        record.type_id = type_id
-        record.name = f"Type {type_id}"
-        record.published = published
-        record.market_group_id = group_id
-        types[type_id] = record
-    monkeypatch.setattr(command.static_read, "types", Mock(return_value=types))
+        types[type_id] = TypesRecord(
+            typeID=type_id,
+            groupID=1,
+            name=Localized(en=f"Type {type_id}"),
+            published=published,
+            marketGroupID=group_id if group_id is not None else msgspec.UNSET,
+        )
     groups = {
-        group_id: MarketGroupsRecord(
-            market_group_id=group_id,
-            description="",
-            has_types=bool(ids),
-            icon_id=None,
-            int_path=path,
-            name=f"Group {group_id}",
-            parent_group_id=path[-2] if len(path) > 1 else None,
-            str_path=tuple(map(str, path)),
-            types=ids,
+        group_id: DerivedMarketGroup(
+            path_ids=path,
+            path_names=tuple(map(str, path)),
+            type_ids=ids,
         )
         for group_id, path, ids in (
             (1, (1,), ()),
@@ -83,41 +89,50 @@ def environment(monkeypatch: pytest.MonkeyPatch) -> Environment:
             (3, (1, 3), (12,)),
         )
     }
-    monkeypatch.setattr(command.static_read, "market_groups", Mock(return_value=groups))
     blueprints = {
-        10: ASM.BlueprintRecord(
-            blueprint_type_id=10,
-            activities=ASM.BlueprintActivities(
-                manufacturing=ASM.Blueprint_Activity(
-                    time=60,
-                    materials=(
-                        ASM.Blueprint_Material(type_id=11, quantity=1),
-                        ASM.Blueprint_Material(type_id=13, quantity=1),
-                        ASM.Blueprint_Material(type_id=99, quantity=1),
-                    ),
-                    products=(ASM.Blueprint_Product(type_id=10, quantity=1),),
-                    skills=(ASM.Blueprint_Skill(type_id=12, level=1),),
-                )
-            ),
+        10: converters.blueprints(
+            {
+                "blueprintTypeID": 10,
+                "maxProductionLimit": 1,
+                "activities": {
+                    "manufacturing": {
+                        "time": 60,
+                        "materials": [
+                            {"typeID": value, "quantity": 1} for value in (11, 13, 99)
+                        ],
+                        "products": [{"typeID": 10, "quantity": 1}],
+                        "skills": [{"typeID": 12, "level": 1}],
+                    }
+                },
+            }
         )
     }
-    monkeypatch.setattr(
-        command.static_read, "blueprints", Mock(return_value=blueprints)
-    )
-    monkeypatch.setattr(
-        command.static_read,
-        "type_materials",
-        Mock(
-            return_value={
-                10: ASM.TypeMaterialsRecord(
-                    type_id=10,
-                    materials=tuple(
-                        ASM.Materials(material_type_id=type_id, quantity=1)
-                        for type_id in (11, 12, 13, 99)
-                    ),
-                ),
+    materials = {
+        10: converters.typeMaterials(
+            {
+                "typeID": 10,
+                "materials": [
+                    {"materialTypeID": value, "quantity": 1}
+                    for value in (11, 12, 13, 99)
+                ],
             }
-        ),
+        )
+    }
+    datasets: dict[str, Mapping[int, object]] = {
+        "mapRegions": regions,
+        "types": types,
+        "blueprints": blueprints,
+        "typeMaterials": materials,
+    }
+    snapshot = Mock()
+
+    def read_records(dataset: str, **_kwargs: object) -> list[tuple[int, object]]:
+        return list(datasets[dataset].items())
+
+    snapshot.records.side_effect = read_records
+    snapshot.market_groups.return_value = groups
+    monkeypatch.setattr(
+        command, "open_snapshot", Mock(return_value=nullcontext(snapshot))
     )
     updater = AsyncMock(
         return_value=UpdateResult(status=UpdateStatus.SKIPPED, previous_state=None)
@@ -132,6 +147,8 @@ def environment(monkeypatch: pytest.MonkeyPatch) -> Environment:
         updater=updater,
         discovery=discovery,
         types=types,
+        datasets=datasets,
+        snapshot=snapshot,
     )
 
 
@@ -322,25 +339,38 @@ def test_empty_active_region_continues(
 @pytest.mark.parametrize("damage", ["types", "path", "reference", "group"])
 def test_corrupt_static_selection_prevents_updates(
     environment: Environment,
-    monkeypatch: pytest.MonkeyPatch,
     damage: Literal["types", "path", "reference", "group"],
 ) -> None:
     """Missing datasets and inconsistent published-type paths fail explicitly."""
     match damage:
         case "types":
-            monkeypatch.setattr(command.static_read, "types", Mock(return_value={}))
+            environment.datasets["types"] = {}
         case "path":
-            groups = command.static_read.market_groups(
-                environment.resources.argus_static_db_connection
-            )
-            groups[2].int_path = (999, 2)
+            groups = environment.snapshot.market_groups.return_value
+            groups[2] = replace(groups[2], path_ids=(999, 2))
         case "reference":
-            environment.types[10].market_group_id = 3
+            environment.types[10] = msgspec.structs.replace(
+                environment.types[10], marketGroupID=3
+            )
         case "group":
-            environment.types[10].market_group_id = 999
+            environment.types[10] = msgspec.structs.replace(
+                environment.types[10], marketGroupID=999
+            )
     result = _invoke(environment, "--region-id", "100", "--market-types", "--quiet")
     assert result.exit_code == 2, result.output
     assert result.output
+    environment.updater.assert_not_awaited()
+
+
+def test_static_record_key_mismatch_fails_before_network(
+    environment: Environment,
+) -> None:
+    """Record IDs cannot silently replace the release's dataset keys."""
+    environment.types[10] = msgspec.structs.replace(environment.types[10], typeID=99)
+    result = _invoke(environment, "--region-id", "100", "--market-types", "--quiet")
+    assert result.exit_code == 1
+    assert "Static type key 10 disagrees with record ID" in result.output
+    environment.manager.__aenter__.assert_not_awaited()
     environment.updater.assert_not_awaited()
 
 
@@ -442,10 +472,10 @@ def test_industry_selection(environment: Environment, quiet: bool) -> None:
 
 
 def test_industry_requires_blueprints(
-    environment: Environment, monkeypatch: pytest.MonkeyPatch
+    environment: Environment,
 ) -> None:
     """Missing blueprint data fails explicitly before history requests."""
-    monkeypatch.setattr(command.static_read, "blueprints", Mock(return_value={}))
+    environment.datasets["blueprints"] = {}
     result = _invoke(environment, "--region-id", "100", "--industry-types", "--quiet")
     assert result.exit_code == 2, result.output
     assert "blueprints" in result.output
@@ -453,24 +483,24 @@ def test_industry_requires_blueprints(
 
 
 def test_industry_combines_all_blueprints(
-    environment: Environment, monkeypatch: pytest.MonkeyPatch
+    environment: Environment,
 ) -> None:
     """Combine multiple blueprints and include non-manufacturing products once."""
-    blueprints = command.static_read.blueprints(
-        environment.resources.argus_static_db_connection
+    blueprints = dict(environment.datasets["blueprints"])
+    blueprints[13] = converters.blueprints(
+        {
+            "blueprintTypeID": 13,
+            "maxProductionLimit": 1,
+            "activities": {
+                "invention": {
+                    "time": 60,
+                    "materials": [{"typeID": 10, "quantity": 1}],
+                    "products": [{"typeID": 12, "quantity": 1}],
+                }
+            },
+        }
     )
-    blueprints[13] = ASM.BlueprintRecord(
-        blueprint_type_id=13,
-        activities=ASM.BlueprintActivities(
-            invention=ASM.Blueprint_Activity(
-                time=60,
-                materials=(ASM.Blueprint_Material(type_id=10, quantity=1),),
-                products=(ASM.Blueprint_Product(type_id=12, quantity=1),),
-            )
-        ),
-    )
-    reader = Mock(return_value=blueprints)
-    monkeypatch.setattr(command.static_read, "blueprints", reader)
+    environment.datasets["blueprints"] = blueprints
     result = _invoke(
         environment, "--region-id", "100", "--region-id", "200", "--industry-types"
     )
@@ -479,24 +509,18 @@ def test_industry_combines_all_blueprints(
         (call.kwargs["region_id"], call.kwargs["type_id"])
         for call in environment.updater.await_args_list
     ] == [(region, type_id) for region in (100, 200) for type_id in (10, 12)]
-    reader.assert_called_once_with(environment.resources.argus_static_db_connection)
+    assert environment.snapshot.records.call_count == 3
 
 
 def test_industry_all_unpublished_is_noop(
-    environment: Environment, monkeypatch: pytest.MonkeyPatch
+    environment: Environment,
 ) -> None:
     """A populated blueprint dataset can yield a successful empty selection."""
-    monkeypatch.setattr(
-        command.static_read,
-        "blueprints",
-        Mock(
-            return_value={
-                11: ASM.BlueprintRecord(
-                    blueprint_type_id=11, activities=ASM.BlueprintActivities()
-                )
-            }
-        ),
-    )
+    environment.datasets["blueprints"] = {
+        11: converters.blueprints(
+            {"blueprintTypeID": 11, "maxProductionLimit": 1, "activities": {}}
+        )
+    }
     result = _invoke(environment, "--region-id", "100", "--industry-types")
     assert result.exit_code == 0, result.output
     assert "No market types selected" in result.output
@@ -504,12 +528,12 @@ def test_industry_all_unpublished_is_noop(
 
 
 def test_industry_without_groups_or_known_types(
-    environment: Environment, monkeypatch: pytest.MonkeyPatch
+    environment: Environment,
 ) -> None:
     """Without known type records no industry IDs have proven market membership."""
-    monkeypatch.setattr(command.static_read, "types", Mock(return_value={}))
+    environment.datasets["types"] = {}
     groups = Mock(side_effect=AssertionError("Market groups must not be read"))
-    monkeypatch.setattr(command.static_read, "market_groups", groups)
+    environment.snapshot.market_groups = groups
     result = _invoke(environment, "--region-id", "100", "--industry-types", "--quiet")
     assert result.exit_code == 0, result.output
     environment.updater.assert_not_awaited()
@@ -518,27 +542,24 @@ def test_industry_without_groups_or_known_types(
 
 
 def test_industry_excludes_nonmarket_blueprints(
-    environment: Environment, monkeypatch: pytest.MonkeyPatch
+    environment: Environment,
 ) -> None:
     """Blueprints without market groups cannot bypass a group-2 exclusion."""
-    monkeypatch.setattr(
-        command.static_read,
-        "blueprints",
-        Mock(
-            return_value={
-                13: ASM.BlueprintRecord(
-                    blueprint_type_id=13,
-                    activities=ASM.BlueprintActivities(
-                        manufacturing=ASM.Blueprint_Activity(
-                            time=60,
-                            materials=(ASM.Blueprint_Material(type_id=10, quantity=1),),
-                            products=(ASM.Blueprint_Product(type_id=12, quantity=1),),
-                        )
-                    ),
-                )
+    environment.datasets["blueprints"] = {
+        13: converters.blueprints(
+            {
+                "blueprintTypeID": 13,
+                "maxProductionLimit": 1,
+                "activities": {
+                    "manufacturing": {
+                        "time": 60,
+                        "materials": [{"typeID": 10, "quantity": 1}],
+                        "products": [{"typeID": 12, "quantity": 1}],
+                    }
+                },
             }
-        ),
-    )
+        )
+    }
     result = _invoke(
         environment, "--region-id", "100", "--industry-types", "--exclude", "2"
     )
@@ -551,11 +572,11 @@ def test_industry_excludes_nonmarket_blueprints(
 
 @pytest.mark.parametrize("mode", ["--active", "--industry-types"])
 def test_market_membership_uses_types_without_loading_groups(
-    environment: Environment, monkeypatch: pytest.MonkeyPatch, mode: str
+    environment: Environment, mode: str
 ) -> None:
     """Unfiltered generated selections use type records to prove market membership."""
     groups = Mock(side_effect=AssertionError("Market groups must not be read"))
-    monkeypatch.setattr(command.static_read, "market_groups", groups)
+    environment.snapshot.market_groups = groups
     result = _invoke(environment, "--region-id", "100", mode)
     assert result.exit_code == 0, result.output
     expected = [10, 12] if mode == "--active" else [10]
@@ -626,13 +647,12 @@ def test_filters_cannot_expand_active_candidates(environment: Environment) -> No
 @pytest.mark.parametrize("invalid", ["region", "filter", "dataset"])
 def test_static_validation_precedes_discovery(
     environment: Environment,
-    monkeypatch: pytest.MonkeyPatch,
     mode: str,
     invalid: str,
 ) -> None:
     """All required region/group data is checked before network requests."""
     if invalid == "dataset":
-        monkeypatch.setattr(command.static_read, "market_groups", Mock(return_value={}))
+        environment.snapshot.market_groups.return_value = {}
     result = _invoke(
         environment,
         "--region-id",
@@ -647,10 +667,10 @@ def test_static_validation_precedes_discovery(
 
 
 def test_scrapmetal_requires_materials(
-    environment: Environment, monkeypatch: pytest.MonkeyPatch
+    environment: Environment,
 ) -> None:
     """Missing material data fails before any history requests."""
-    monkeypatch.setattr(command.static_read, "type_materials", Mock(return_value={}))
+    environment.datasets["typeMaterials"] = {}
     result = _invoke(environment, "--region-id", "100", "--scrapmetal", "--quiet")
     assert result.exit_code == 2, result.output
     assert "Static type materials dataset must be populated" in result.output
@@ -658,15 +678,12 @@ def test_scrapmetal_requires_materials(
 
 
 def test_scrapmetal_candidates_apply_to_all_regions(
-    environment: Environment, monkeypatch: pytest.MonkeyPatch
+    environment: Environment,
 ) -> None:
     """Market-listed non-material types are excluded even without group filters."""
-    materials = Mock(
-        return_value={
-            10: ASM.TypeMaterialsRecord(type_id=10, materials=()),
-        }
-    )
-    monkeypatch.setattr(command.static_read, "type_materials", materials)
+    environment.datasets["typeMaterials"] = {
+        10: converters.typeMaterials({"typeID": 10, "materials": []})
+    }
     result = _invoke(
         environment, "--region-id", "100", "--region-id", "200", "--scrapmetal"
     )
@@ -675,29 +692,25 @@ def test_scrapmetal_candidates_apply_to_all_regions(
         (call.kwargs["region_id"], call.kwargs["type_id"])
         for call in environment.updater.await_args_list
     ] == [(100, 10), (200, 10)]
-    materials.assert_called_once_with(environment.resources.argus_static_db_connection)
+    assert environment.snapshot.records.call_count == 3
     environment.discovery.assert_not_awaited()
 
 
 def test_scrapmetal_without_eligible_types_is_noop(
-    environment: Environment, monkeypatch: pytest.MonkeyPatch
+    environment: Environment,
 ) -> None:
     """Unpublished, nonmarket, and unknown material IDs do not trigger requests."""
-    monkeypatch.setattr(
-        command.static_read,
-        "type_materials",
-        Mock(
-            return_value={
-                11: ASM.TypeMaterialsRecord(
-                    type_id=11,
-                    materials=(
-                        ASM.Materials(material_type_id=13, quantity=1),
-                        ASM.Materials(material_type_id=99, quantity=1),
-                    ),
-                ),
+    environment.datasets["typeMaterials"] = {
+        11: converters.typeMaterials(
+            {
+                "typeID": 11,
+                "materials": [
+                    {"materialTypeID": 13, "quantity": 1},
+                    {"materialTypeID": 99, "quantity": 1},
+                ],
             }
-        ),
-    )
+        )
+    }
     result = _invoke(environment, "--region-id", "100", "--scrapmetal")
     assert result.exit_code == 0, result.output
     assert "selected 0 types" in result.output
@@ -850,12 +863,12 @@ def test_worker_count_bounds_concurrency(environment: Environment) -> None:
 
 
 def test_unfiltered_active_needs_no_market_groups(
-    environment: Environment, monkeypatch: pytest.MonkeyPatch
+    environment: Environment,
 ) -> None:
     """Unknown active IDs warn but never fetch; market groups need not be loaded."""
     groups = Mock(side_effect=AssertionError("Market groups should not be read."))
-    monkeypatch.setattr(command.static_read, "market_groups", groups)
-    monkeypatch.setattr(command.static_read, "types", Mock(return_value={}))
+    environment.snapshot.market_groups = groups
+    environment.datasets["types"] = {}
     environment.discovery.return_value = {99}
     result = _invoke(environment, "--region-id", "100", "--active", "--quiet")
     assert result.exit_code == 0, result.output

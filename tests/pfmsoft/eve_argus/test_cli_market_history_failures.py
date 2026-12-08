@@ -1,8 +1,10 @@
 """Consistent named failure messages across market-history fetch commands."""
 
+from contextlib import nullcontext
 from io import StringIO
 from unittest.mock import AsyncMock, Mock
 
+import msgspec
 import pytest
 from rich.console import Console
 from typer.testing import CliRunner
@@ -10,10 +12,12 @@ from typer.testing import CliRunner
 from pfmsoft.eve_argus.cli import app
 from pfmsoft.eve_argus.cli.fetch import market_history as command
 from pfmsoft.eve_argus.cli.fetch._helpers import report_market_history_failure
+from pfmsoft.eve_argus.esd.eve_sde_msgspec import converters
+from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import Localized, TypesRecord
 from pfmsoft.eve_argus.fetch_esi import market_history_bulk as bulk
 from pfmsoft.eve_argus.fetch_esi.update import UpdateResult, UpdateStatus
 from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings
-from pfmsoft.eve_argus.static.models import MapRegionsRecord, TypesRecord
+from pfmsoft.eve_argus.static.derived_market_groups import DerivedMarketGroup
 
 
 @pytest.mark.parametrize("published", [True, False, None])
@@ -22,9 +26,12 @@ def test_failure_message_format(published: bool | None, message: str | None) -> 
     """Names are literal, and only explicitly unpublished types get a status label."""
     record = None
     if published is not None:
-        record = Mock(spec=TypesRecord)
-        record.name = "Compressed [Arkonor] Blueprint"
-        record.published = published
+        record = TypesRecord(
+            typeID=28368,
+            groupID=1,
+            name=Localized(en="Compressed [Arkonor] Blueprint"),
+            published=published,
+        )
     output = StringIO()
     report_market_history_failure(
         messenger=Console(file=output, width=240),
@@ -33,12 +40,32 @@ def test_failure_message_format(published: bool | None, message: str | None) -> 
         type_record=record,
         failure_message=message,
     )
-    name = "Unknown type" if record is None else record.name
+    name = "Unknown type" if record is None else record.name.en
     status = ", Not Published" if published is False else ""
     assert output.getvalue() == (
         f"Failed: The Forge (10000002), {name} (28368){status}. "
         f"Error Message: {message or 'Update failed.'}\n"
     )
+
+
+def test_failure_with_unspecified_publication_does_not_invent_status() -> None:
+    """An unset publication flag is unknown, not explicitly unpublished."""
+    record = TypesRecord(
+        typeID=28368,
+        groupID=1,
+        name=Localized(en="Example"),
+        published=msgspec.UNSET,
+    )
+    output = StringIO()
+    report_market_history_failure(
+        messenger=Console(file=output, width=240),
+        region_label="The Forge (10000002)",
+        type_id=28368,
+        type_record=record,
+        failure_message="HTTP 404",
+    )
+    assert "Example (28368). Error Message: HTTP 404" in output.getvalue()
+    assert "Not Published" not in output.getvalue()
 
 
 @pytest.mark.parametrize(
@@ -56,26 +83,34 @@ def test_commands_report_type_names(
     manager.__aenter__ = AsyncMock(return_value=resources)
     manager.__aexit__ = AsyncMock(return_value=False)
     monkeypatch.setattr(command, "EveArgusResources", Mock(return_value=manager))
-    region = Mock(spec=MapRegionsRecord)
-    region.name = "The Forge"
-    record = Mock(spec=TypesRecord)
-    record.name = "Compressed Arkonor Blueprint"
-    record.type_id = 28368
-    record.market_group_id = 1
-    record.published = published
-    reader = Mock(return_value={28368: record})
-    monkeypatch.setattr(
-        command.static_read, "map_regions", Mock(return_value={10000002: region})
+    region = converters.mapRegions(
+        {
+            "regionID": 10000002,
+            "name": {"en": "The Forge"},
+            "constellationIDs": [],
+            "nebulaID": 1,
+            "position": {"x": 0, "y": 0, "z": 0},
+        }
     )
-    monkeypatch.setattr(command.static_read, "types", reader)
-    if selection == "--market-types":
-        group = Mock()
-        group.market_group_id = 1
-        group.int_path = (1,)
-        group.types = (28368,)
-        monkeypatch.setattr(
-            command.static_read, "market_groups", Mock(return_value={1: group})
-        )
+    record = TypesRecord(
+        typeID=28368,
+        groupID=1,
+        marketGroupID=1,
+        name=Localized(en="Compressed Arkonor Blueprint"),
+        published=published,
+    )
+    snapshot = Mock()
+
+    def read_records(dataset: str, **_kwargs: object) -> list[tuple[int, object]]:
+        return [(10000002, region)] if dataset == "mapRegions" else [(28368, record)]
+
+    snapshot.records.side_effect = read_records
+    snapshot.market_groups.return_value = {
+        1: DerivedMarketGroup(path_ids=(1,), path_names=("Group",), type_ids=(28368,))
+    }
+    monkeypatch.setattr(
+        command, "open_snapshot", Mock(return_value=nullcontext(snapshot))
+    )
     if selection == "--active":
         monkeypatch.setattr(command, "active_type_ids", AsyncMock(return_value={28368}))
     updater = AsyncMock(
@@ -106,8 +141,4 @@ def test_commands_report_type_names(
     ) in " ".join(result.output.split())
     if published:
         assert "Not Published" not in result.output
-    reader.assert_called_once_with(
-        resources.argus_static_db_connection,
-        only_published=False,
-    )
     manager.__aexit__.assert_awaited_once()

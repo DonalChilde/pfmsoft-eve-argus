@@ -1,11 +1,14 @@
 """Shared market-history type discovery and static selection."""
 
+from collections.abc import Mapping
+
 from pfmsoft.eve_link import EsiLink, EsiSchema, FailedEsiResponse
 
+from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import TypesRecord
 from pfmsoft.eve_argus.esi import fetch as EsiFetch
 from pfmsoft.eve_argus.esi import validate as EsiValidate
 from pfmsoft.eve_argus.helpers.market_groups import filter_type_ids_by_market_path
-from pfmsoft.eve_argus.static.models import MarketGroupsDataset, TypesDataset
+from pfmsoft.eve_argus.static.derived_market_groups import DerivedMarketGroup
 
 
 async def active_type_ids(
@@ -32,8 +35,8 @@ async def active_type_ids(
 
 def select_market_type_ids(
     *,
-    market_groups: MarketGroupsDataset,
-    types: TypesDataset,
+    market_groups: Mapping[int, DerivedMarketGroup],
+    types: Mapping[int, TypesRecord],
     include: set[int],
     exclude: set[int],
 ) -> set[int]:
@@ -49,28 +52,28 @@ def select_market_type_ids(
     if unknown:
         raise ValueError(f"Unknown market group IDs: {sorted(unknown)}")
 
-    published_ids = {key for key, record in types.items() if record.published}
+    published_ids = {key for key, record in types.items() if record.published is True}
     for type_id in published_ids:
         record = types[type_id]
-        if record.type_id != type_id:
+        if record.typeID != type_id:
             raise ValueError(f"Static type key {type_id} disagrees with record ID.")
         if (
-            record.market_group_id is not None
-            and record.market_group_id not in market_groups
+            isinstance(record.marketGroupID, int)
+            and record.marketGroupID not in market_groups
         ):
             raise ValueError(
-                f"Missing market group {record.market_group_id} for type {type_id}."
+                f"Missing market group {record.marketGroupID} for type {type_id}."
             )
     for group_id, group in market_groups.items():
         if (
-            group.market_group_id != group_id
-            or not group.int_path
-            or group.int_path[-1] != group_id
-            or not set(group.int_path) <= market_groups.keys()
+            not group.path_ids
+            or len(group.path_ids) != len(group.path_names)
+            or group.path_ids[-1] != group_id
+            or not set(group.path_ids) <= market_groups.keys()
         ):
             raise ValueError(f"Invalid market path for group {group_id}.")
-        for type_id in group.types:
-            if type_id in published_ids and types[type_id].market_group_id != group_id:
+        for type_id in group.type_ids:
+            if type_id in published_ids and types[type_id].marketGroupID != group_id:
                 raise ValueError(
                     f"Market group {group_id} has an inconsistent reference to type {type_id}."
                 )

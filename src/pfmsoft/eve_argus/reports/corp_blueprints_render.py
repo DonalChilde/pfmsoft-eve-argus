@@ -83,6 +83,7 @@ def _render_csv(
     metadata: dict[str, object] = {
         "corporation_id": report.corporation_id,
         "corporation_name": report.corporation_name,
+        "static_release_id": report.static_release_id,
         "response_metadata_id": report.response_metadata_id,
         "received_at": report.received_at,
         "expires_at": report.expires_at,

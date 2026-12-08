@@ -2,8 +2,8 @@
 
 import json
 from pathlib import Path
-from unittest.mock import Mock
 
+import msgspec
 import pytest
 
 from pfmsoft.eve_argus.cli.fetch._selection_file import (
@@ -12,7 +12,7 @@ from pfmsoft.eve_argus.cli.fetch._selection_file import (
     validate_market_type_ids,
     validate_region_ids,
 )
-from pfmsoft.eve_argus.static.models import TypesRecord
+from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import Localized, TypesRecord
 
 
 def _write(tmp_path: Path, content: object) -> Path:
@@ -28,11 +28,13 @@ def _types() -> dict[int, TypesRecord]:
         (11, 2, False),
         (13, None, True),
     ):
-        record = Mock(spec=TypesRecord)
-        record.type_id = type_id
-        record.published = published
-        record.market_group_id = group_id
-        types[type_id] = record
+        types[type_id] = TypesRecord(
+            typeID=type_id,
+            groupID=1,
+            name=Localized(en=f"Type {type_id}"),
+            published=published,
+            marketGroupID=group_id if group_id is not None else msgspec.UNSET,
+        )
     return types
 
 
@@ -107,3 +109,11 @@ def test_validate_market_type_ids() -> None:
     assert "unknown type IDs: [99]" in text
     assert "unpublished type IDs: [11]" in text
     assert "nonmarket type IDs: [13]" in text
+
+
+def test_validate_market_type_ids_rejects_unspecified_publication() -> None:
+    """An unset publication flag does not make a type eligible."""
+    types = _types()
+    types[10] = msgspec.structs.replace(types[10], published=msgspec.UNSET)
+    with pytest.raises(ValueError, match=r"unpublished type IDs: \[10\]"):
+        validate_market_type_ids((10,), types=types)

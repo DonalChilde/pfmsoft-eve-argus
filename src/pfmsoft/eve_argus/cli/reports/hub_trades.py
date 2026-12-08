@@ -7,13 +7,11 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
+from pfmsoft.eve_sd.errors import SdeError
 from rich.console import Console
 from whenever import Instant
 
-from pfmsoft.eve_argus.cli.helpers import (
-    get_eve_argus_settings_from_context,
-    get_static_database_path,
-)
+from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
 from pfmsoft.eve_argus.cli.reports._hub_snapshots import (
     HubSnapshot,
     option_decimal,
@@ -21,7 +19,7 @@ from pfmsoft.eve_argus.cli.reports._hub_snapshots import (
     select_hub_snapshots,
 )
 from pfmsoft.eve_argus.dynamic import read as dynamic_read
-from pfmsoft.eve_argus.helpers.connection_helpers import db_connection_manager
+from pfmsoft.eve_argus.esd.eve_sde_msgspec import converters
 from pfmsoft.eve_argus.helpers.file_safe_string import file_safe_string
 from pfmsoft.eve_argus.reports.hub_trades import (
     HubStationBooks,
@@ -37,7 +35,7 @@ from pfmsoft.eve_argus.reports.hub_trades_render import (
 )
 from pfmsoft.eve_argus.reports.station_trades import validate_market_group_ids
 from pfmsoft.eve_argus.settings import EveArgusSettings
-from pfmsoft.eve_argus.static import read as static_read
+from pfmsoft.eve_argus.static.snapshot import open_snapshot
 
 logger = logging.getLogger(__name__)
 app = typer.Typer(no_args_is_help=True)
@@ -110,7 +108,7 @@ def hub_trades(
             messenger=Console(stderr=True, quiet=quiet),
             errors=errors,
         )
-    except (OSError, sqlite3.Error, ValueError) as error:
+    except (OSError, sqlite3.Error, SdeError, ValueError) as error:
         logger.error("Hub trades report failed: %s", error)
         errors.print(f"Error: {error}", markup=False, soft_wrap=True)
         raise typer.Exit(code=1) from error
@@ -189,13 +187,9 @@ def _generate_reports(
     outputs: dict[Path, str] = {}
     reports: list[HubTradesReport] = []
     with ExitStack() as stack:
-        dynamic = stack.enter_context(
-            db_connection_manager(settings.argus_dynamic_database, read_only=True)
-        )
-        static = stack.enter_context(
-            db_connection_manager(get_static_database_path(settings), read_only=True)
-        )
-        market_groups = static_read.market_groups(static)
+        static = stack.enter_context(open_snapshot(settings))
+        dynamic = static.dynamic_connection
+        market_groups = static.market_groups()
         try:
             validate_market_group_ids(
                 market_groups,
@@ -210,7 +204,11 @@ def _generate_reports(
             generated_at=generated_at,
             overwrite=overwrite,
         )
-        types = static_read.types(static, only_published=False)
+        types = {
+            record.typeID: record
+            for _, record in static.records("types", converter=converters.types)
+        }
+        static_release_id = static.release_id
         books: list[HubStationBooks] = []
         for snapshot in snapshots:
             messenger.print(
@@ -241,6 +239,7 @@ def _generate_reports(
             types=types,
             market_groups=market_groups,
             options=options,
+            static_release_id=static_release_id,
             generated_at=generated_at,
         )
         reports.append(report)

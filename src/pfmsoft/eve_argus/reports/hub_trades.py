@@ -26,6 +26,7 @@ from pfmsoft.eve_argus.dynamic.models import (
     MarketOrdersDataset,
     MarketOrdersResponse,
 )
+from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import TypesRecord
 from pfmsoft.eve_argus.models.market_hubs import MARKET_HUBS, MarketHub
 from pfmsoft.eve_argus.reports.station_trades import (
     OrdersFreshness,
@@ -36,13 +37,9 @@ from pfmsoft.eve_argus.reports.station_trades import (
     validate_market_group_ids,
     validate_order_snapshot,
 )
-from pfmsoft.eve_argus.static.models import (
-    MarketGroupsDataset,
-    TypesDataset,
-    TypesRecord,
-)
+from pfmsoft.eve_argus.static.derived_market_groups import DerivedMarketGroup
 
-SCHEMA_VERSION: Literal[1] = 1
+SCHEMA_VERSION: Literal[2] = 2
 MAX_SNAPSHOT_SPREAD_SECONDS = 30 * 60
 """Warn when the order snapshots were received further apart than this."""
 REPORT_WIDE_FLAGS = frozenset(
@@ -203,8 +200,9 @@ class MultiDestinationItem:
 class HubTradesReport:
     """One source station's trades to every other hub's primary station."""
 
-    schema_version: Literal[1]
+    schema_version: Literal[2]
     generated_at: str
+    static_release_id: str
     source: SnapshotProvenance
     destinations: tuple[SnapshotProvenance, ...]
     snapshot_spread_seconds: int
@@ -254,8 +252,8 @@ def unit_volume_m3(record: TypesRecord) -> Decimal | None:
     Returns:
         The packaged volume, else the volume, or None when neither is positive.
     """
-    for value in (record.packaged_volume, record.volume):
-        if value:
+    for value in (record.packagedVolume, record.volume):
+        if isinstance(value, (int, float)) and value > 0:
             return Decimal(str(value))
     return None
 
@@ -603,8 +601,8 @@ def _route_row(
     return HubTradeRow(
         destination_station_id=destination.hub.station_id,
         destination_system_name=destination.hub.system_name,
-        type_id=type_record.type_id,
-        type_name=type_record.name,
+        type_id=type_record.typeID,
+        type_name=type_record.name.en,
         market_group_id=group_id,
         market_path_names=names,
         status=status,
@@ -629,9 +627,10 @@ def collect_hub_trades(
     *,
     source: HubStationBooks,
     destinations: Sequence[HubStationBooks],
-    types: TypesDataset,
-    market_groups: MarketGroupsDataset,
+    types: dict[int, TypesRecord],
+    market_groups: dict[int, DerivedMarketGroup],
     options: HubTradesOptions,
+    static_release_id: str,
     generated_at: Instant,
 ) -> HubTradesReport:
     """Collect one source station's trades to each destination station.
@@ -642,6 +641,7 @@ def collect_hub_trades(
         types: Static types, including unpublished types.
         market_groups: Static market groups.
         options: Cost settings and market-group filters.
+        static_release_id: Release from which the static inputs were read.
         generated_at: Report generation time.
 
     Returns:
@@ -708,6 +708,7 @@ def collect_hub_trades(
     return HubTradesReport(
         schema_version=SCHEMA_VERSION,
         generated_at=generated_at.format_iso(),
+        static_release_id=static_release_id,
         source=source_provenance,
         destinations=destination_provenance,
         snapshot_spread_seconds=spread,

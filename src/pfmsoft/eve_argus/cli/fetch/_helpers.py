@@ -7,9 +7,9 @@ import typer
 from rich.console import Console
 from whenever import Instant
 
+from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import TypesRecord
 from pfmsoft.eve_argus.fetch_esi.update import Expirable, UpdateResult, UpdateStatus
 from pfmsoft.eve_argus.settings import EveArgusSettings
-from pfmsoft.eve_argus.static.models import TypesRecord
 
 
 def report_market_history_failure(
@@ -21,10 +21,10 @@ def report_market_history_failure(
     failure_message: str | None,
 ) -> None:
     """Report a history failure with static type details when available."""
-    type_name = type_record.name if type_record is not None else "Unknown type"
+    type_name = type_record.name.en if type_record is not None else "Unknown type"
     status = (
         ", Not Published"
-        if type_record is not None and not type_record.published
+        if type_record is not None and type_record.published is False
         else ""
     )
     messenger.print(

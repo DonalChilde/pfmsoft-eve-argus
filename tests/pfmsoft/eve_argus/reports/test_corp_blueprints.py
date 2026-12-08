@@ -5,13 +5,15 @@ import csv
 import json
 import re
 import sqlite3
-from contextlib import closing
+from collections.abc import Callable
+from contextlib import closing, nullcontext
 from dataclasses import asdict, dataclass, fields, replace
 from io import StringIO
 from pathlib import Path
 from typing import Literal
 from unittest.mock import AsyncMock, Mock
 
+import msgspec
 import pytest
 from pfmsoft.eve_link import EsiLink, EsiResponse, EsiSchema, FailedEsiResponse
 from typer.testing import CliRunner
@@ -21,6 +23,7 @@ from pfmsoft.eve_argus.dynamic.models import (
     CorporationBlueprintRecord,
     CorporationBlueprintsDataset,
 )
+from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import Localized, TypesRecord
 from pfmsoft.eve_argus.esi import fetch
 from pfmsoft.eve_argus.reports.corp_blueprints import (
     CorporationBlueprintsReport,
@@ -34,7 +37,9 @@ from pfmsoft.eve_argus.reports.corp_blueprints_render import (
     render_missing_bpo_csv,
     render_owned_blueprints_csv,
 )
-from pfmsoft.eve_argus.static.models import MarketGroupsRecord, TypesRecord
+from pfmsoft.eve_argus.static.derived_market_groups import DerivedMarketGroup
+
+RELEASE = "20260101T000000Z"
 
 
 @dataclass(slots=True, kw_only=True)
@@ -43,7 +48,7 @@ class Inputs:
 
     blueprints: CorporationBlueprintsDataset
     types: dict[int, TypesRecord]
-    groups: dict[int, MarketGroupsRecord]
+    groups: dict[int, DerivedMarketGroup]
     names: AsyncMock
 
 
@@ -84,43 +89,18 @@ def inputs(monkeypatch: pytest.MonkeyPatch) -> Inputs:
         ),
     ]
     type_record = TypesRecord(
-        type_id=100,
-        name="Blueprint | A\nname",
-        market_group_id=20,
-        base_price=123.45,
-        capacity=None,
-        description=None,
-        faction_id=None,
-        graphic_id=None,
-        category_id=9,
-        group_id=1,
-        icon_id=None,
-        is_dynamic_type=None,
-        is_repackable=None,
-        mass=None,
-        meta_group_id=None,
-        meta_level=None,
-        packaged_volume=None,
-        portion_size=1,
+        typeID=100,
+        name=Localized(en="Blueprint | A\nname"),
+        marketGroupID=20,
+        basePrice=123.45,
+        groupID=1,
+        portionSize=1,
         published=True,
-        race_id=None,
-        radius=None,
-        ship_tree_group_id=None,
-        sound_id=None,
-        tech_level=None,
-        variation_parent_type_id=None,
-        volume=None,
     )
-    group = MarketGroupsRecord(
-        market_group_id=2,
-        name="Blueprints",
-        description="",
-        has_types=False,
-        icon_id=None,
-        parent_group_id=None,
-        int_path=(2,),
-        str_path=("Blueprints",),
-        types=(),
+    group = DerivedMarketGroup(
+        path_ids=(2,),
+        path_names=("Blueprints",),
+        type_ids=(),
     )
     response = Mock(spec=EsiResponse)
     response.response_data = [
@@ -142,27 +122,30 @@ def inputs(monkeypatch: pytest.MonkeyPatch) -> Inputs:
         ),
         types={
             100: type_record,
-            101: replace(type_record, type_id=101, name="Copy only", base_price=None),
-            102: replace(
+            101: msgspec.structs.replace(
                 type_record,
-                type_id=102,
-                name="Unpublished",
-                published=False,
-                market_group_id=None,
+                typeID=101,
+                name=Localized(en="Copy only"),
+                basePrice=msgspec.UNSET,
             ),
-            103: replace(type_record, type_id=103, name="Missing"),
+            102: msgspec.structs.replace(
+                type_record,
+                typeID=102,
+                name=Localized(en="Unpublished"),
+                published=False,
+                marketGroupID=msgspec.UNSET,
+            ),
+            103: msgspec.structs.replace(
+                type_record, typeID=103, name=Localized(en="Missing")
+            ),
         },
         groups={
             2: group,
             20: replace(
                 group,
-                market_group_id=20,
-                parent_group_id=2,
-                name="Components",
-                int_path=(2, 20),
-                str_path=("Blueprints", "Components"),
-                has_types=True,
-                types=(100, 101, 103),
+                path_ids=(2, 20),
+                path_names=("Blueprints", "Components"),
+                type_ids=(100, 101, 103),
             ),
         },
         names=names,
@@ -176,6 +159,7 @@ def collect(inputs: Inputs) -> CorporationBlueprintsReport:
             blueprints=inputs.blueprints,
             types=inputs.types,
             market_groups=inputs.groups,
+            static_release_id=RELEASE,
             esi_link=Mock(spec=EsiLink),
             schema=Mock(spec=EsiSchema),
             generated_at=Instant.parse_iso("2026-10-18T00:00:00Z"),
@@ -257,7 +241,7 @@ def test_station_candidate_boundaries(inputs: Inputs, location: int) -> None:
 
 def test_mismatched_static_key_is_explicit(inputs: Inputs) -> None:
     """Incorrect type keys cannot create a false comparison universe."""
-    inputs.types[100] = replace(inputs.types[100], type_id=999)
+    inputs.types[100] = msgspec.structs.replace(inputs.types[100], typeID=999)
     with pytest.raises(ValueError, match="key 100"):
         collect(inputs)
     inputs.names.assert_not_awaited()
@@ -269,6 +253,17 @@ def test_empty_inventory_has_full_missing_set(inputs: Inputs) -> None:
     report = collect(inputs)
     assert report.inventory == report.owned_bpos == ()
     assert {row.type_id for row in report.missing_bpos} == {100, 101, 103}
+
+
+def test_unset_publication_and_zero_base_price(inputs: Inputs) -> None:
+    """Unspecified publication is not eligible; zero is a known base price."""
+    inputs.types[101] = msgspec.structs.replace(
+        inputs.types[101], published=msgspec.UNSET
+    )
+    inputs.types[103] = msgspec.structs.replace(inputs.types[103], basePrice=0)
+    report = collect(inputs)
+    assert report.inventory[2].published is False
+    assert [(row.type_id, row.base_price) for row in report.missing_bpos] == [(103, 0)]
 
 
 @pytest.mark.parametrize(
@@ -297,7 +292,9 @@ def test_invalid_source_fails_before_network(
         case "type":
             row = replace(row, type_id=999)
         case "group":
-            inputs.types[100] = replace(inputs.types[100], market_group_id=999)
+            inputs.types[100] = msgspec.structs.replace(
+                inputs.types[100], marketGroupID=999
+            )
         case "root":
             inputs.groups.pop(2)
         case "corporation":
@@ -417,10 +414,13 @@ def test_all_formats_are_consistent_and_markdown_tables_align(inputs: Inputs) ->
     assert next(row for row in missing if row["type_id"] == "101")["base_price"] == ""
     assert parsed["missing_bpos"][0]["base_price"] is None
     assert parsed["inventory"][2]["runs"] == 7
+    assert parsed["static_release_id"] == RELEASE
+    assert all(row["static_release_id"] == RELEASE for row in owned + missing)
     markdown = render_corporation_blueprints_markdown(report)
     assert "Blueprint \\| A<br>name" in markdown
     assert "Station \\| A" in markdown
     assert report.received_at in markdown
+    assert RELEASE in markdown
     assert "**STALE:**" in markdown
     assert all(warning not in markdown for warning in report.warnings)
     for heading in (
@@ -457,6 +457,9 @@ def test_root_cli_four_files_and_latest_snapshot(
     inputs: Inputs,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    make_report_sde: Callable[
+        [Path, dict[str, tuple[str, list[dict[str, object]]]]], Path
+    ],
     empty: bool,
 ) -> None:
     """Real readers/collector/renderers select the scoped latest snapshot and write four files."""
@@ -467,7 +470,8 @@ def test_root_cli_four_files_and_latest_snapshot(
     from pfmsoft.eve_argus.helpers.file_safe_string import file_safe_string
     from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings
 
-    with closing(sqlite3.connect(":memory:")) as connection:
+    dynamic_path = tmp_path / "dynamic.sqlite"
+    with closing(sqlite3.connect(dynamic_path)) as connection:
         connection.executescript(util.load_table_definitions())
         source = GetCorporationsCorporationIdBlueprints.model_validate(
             {
@@ -498,21 +502,53 @@ def test_root_cli_four_files_and_latest_snapshot(
                 }
             ),
         )
+        make_report_sde(
+            dynamic_path,
+            {
+                "marketGroups": (
+                    "marketGroupID",
+                    [
+                        {
+                            "marketGroupID": 2,
+                            "name": {"en": "Blueprints"},
+                            "hasTypes": False,
+                        },
+                        {
+                            "marketGroupID": 20,
+                            "name": {"en": "Components"},
+                            "parentGroupID": 2,
+                            "hasTypes": True,
+                        },
+                    ],
+                ),
+                "types": (
+                    "typeID",
+                    [msgspec.to_builtins(record) for record in inputs.types.values()],
+                ),
+            },
+        )
         resources = Mock()
-        resources.argus_dynamic_db_connection = connection
         manager = Mock()
         manager.__aenter__ = AsyncMock(return_value=resources)
         manager.__aexit__ = AsyncMock(return_value=False)
         monkeypatch.setattr(command, "EveArgusResources", Mock(return_value=manager))
-        type_reader = Mock(return_value=inputs.types)
-        monkeypatch.setattr(command.static_read, "types", type_reader)
-        monkeypatch.setattr(
-            command.static_read, "market_groups", Mock(return_value=inputs.groups)
-        )
         settings = Mock(spec=EveArgusSettings)
+        settings.application_directory = tmp_path
+        settings.argus_dynamic_database = dynamic_path
         settings.corporation_id = None
         settings.character_id = None
         settings.credential_id = None
+        name_responses = inputs.names.return_value
+
+        async def lookup_without_static_lock(
+            *_args: object, **_kwargs: object
+        ) -> object:
+            with closing(sqlite3.connect(dynamic_path, timeout=0)) as writer:
+                writer.execute("BEGIN IMMEDIATE")
+                writer.rollback()
+            return name_responses
+
+        inputs.names.side_effect = lookup_without_static_lock
         args = [
             "reports",
             "corporation-blueprints",
@@ -533,10 +569,10 @@ def test_root_cli_four_files_and_latest_snapshot(
         }
         parsed = json.loads(paths[f"{stem}.json"].read_text())
         assert parsed["response_metadata_id"] == 2
+        assert parsed["static_release_id"] == RELEASE
         assert len(parsed["inventory"]) == (0 if empty else 4)
         assert len(parsed["missing_bpos"]) == (3 if empty else 2)
         assert "UNKNOWN; private" not in result.output
-        assert type_reader.call_args.kwargs["only_published"] is False
         inputs.names.assert_awaited_once()
 
         # Refuse all four existing output names before enrichment.
@@ -549,6 +585,46 @@ def test_root_cli_four_files_and_latest_snapshot(
         )
         assert quiet.exit_code == 0, quiet.output
         assert "Wrote" not in quiet.output
+        contents = {path: path.read_text() for path in paths.values()}
+        with connection:
+            connection.execute(
+                "UPDATE sde_market_groups_state SET release_id = 'stale'"
+            )
+        stale = CliRunner().invoke(
+            app, [*args, "--overwrite", "--quiet"], obj={SETTINGS_KEY: settings}
+        )
+        assert stale.exit_code == 1
+        assert "Derived market groups are for release stale" in stale.stderr
+        assert inputs.names.await_count == 2
+        assert {path: path.read_text() for path in paths.values()} == contents
+        with connection:
+            connection.execute(
+                "UPDATE sde_market_groups_state SET release_id = ?", (RELEASE,)
+            )
+        incompatible = msgspec.to_builtins(inputs.types[100])
+        incompatible["groupID"] = "incompatible"
+        with (
+            closing(sqlite3.connect(tmp_path / "eve-static-db.sqlite")) as static,
+            static,
+        ):
+            static.execute(
+                """
+                UPDATE records_int SET record_json = ?
+                WHERE record_key = 100
+                  AND content_id = (
+                      SELECT content_id FROM release_datasets
+                      WHERE release_id = ? AND dataset_name = 'types'
+                  )
+                """,
+                (msgspec.json.encode(incompatible), RELEASE),
+            )
+        invalid = CliRunner().invoke(
+            app, [*args, "--overwrite", "--quiet"], obj={SETTINGS_KEY: settings}
+        )
+        assert invalid.exit_code == 1
+        assert f"Cannot validate types for release {RELEASE}" in invalid.stderr
+        assert inputs.names.await_count == 2
+        assert {path: path.read_text() for path in paths.values()} == contents
 
 
 def test_shared_markdown_escaping() -> None:
@@ -618,9 +694,15 @@ def test_cli_errors_are_visible_without_partial_success(
         "corporation_blueprints",
         Mock(return_value=inputs.blueprints),
     )
-    monkeypatch.setattr(command.static_read, "types", Mock(return_value=inputs.types))
+    snapshot = Mock()
+    snapshot.release_id = RELEASE
+    snapshot.records.return_value = list(inputs.types.items())
+    snapshot.market_groups.return_value = inputs.groups
     monkeypatch.setattr(
-        command.static_read, "market_groups", Mock(return_value=inputs.groups)
+        command,
+        "open_snapshot",
+        Mock(return_value=nullcontext(snapshot)),
+        raising=False,
     )
     collector = AsyncMock(return_value=report)
     monkeypatch.setattr(command, "collect_corporation_blueprints_report", collector)
@@ -677,7 +759,7 @@ def test_cli_errors_are_visible_without_partial_success(
 
 def test_nonmarket_published_originals_remain_visible(inputs: Inputs) -> None:
     """Nonmarket published originals remain visible without expanding comparison."""
-    inputs.types[102] = replace(inputs.types[102], published=True)
+    inputs.types[102] = msgspec.structs.replace(inputs.types[102], published=True)
     report = collect(inputs)
     summary = next(row for row in report.owned_bpos if row.type_id == 102)
     assert summary.in_comparison_universe is False

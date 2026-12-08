@@ -8,19 +8,22 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
+from pfmsoft.eve_sd.errors import SdeError
 from rich.console import Console
 from whenever import Instant
 
-from pfmsoft.eve_argus.cli.helpers import (
-    get_eve_argus_settings_from_context,
-    get_static_database_path,
-)
+from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
 from pfmsoft.eve_argus.dynamic import read as dynamic_read
 from pfmsoft.eve_argus.dynamic.models import MarketOrdersResponse
 from pfmsoft.eve_argus.dynamic.order_summary import (
     FILTER_FACTOR_DEFAULT,
     calculate_dataset_summaries,
     validate_summary_options,
+)
+from pfmsoft.eve_argus.esd.eve_sde_msgspec import converters
+from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import (
+    MapRegionsRecord,
+    MapSolarSystemsRecord,
 )
 from pfmsoft.eve_argus.helpers.connection_helpers import db_connection_manager
 from pfmsoft.eve_argus.helpers.file_safe_string import file_safe_string
@@ -31,8 +34,7 @@ from pfmsoft.eve_argus.reports.price_summaries_render import (
     render_price_summaries_json,
 )
 from pfmsoft.eve_argus.settings import EveArgusSettings
-from pfmsoft.eve_argus.static import read as static_read
-from pfmsoft.eve_argus.static.models import MapRegionsDataset, MapSolarSystemsDataset
+from pfmsoft.eve_argus.static.snapshot import open_snapshot
 
 logger = logging.getLogger(__name__)
 app = typer.Typer(no_args_is_help=True)
@@ -119,7 +121,7 @@ def price_summaries(
             messenger=Console(stderr=True, quiet=quiet),
             errors=errors,
         )
-    except (OSError, sqlite3.Error, ValueError) as error:
+    except (OSError, sqlite3.Error, SdeError, ValueError) as error:
         logger.error("Price summaries export failed: %s", error)
         errors.print(f"Error: {error}", markup=False, soft_wrap=True)
         raise typer.Exit(code=1) from error
@@ -130,8 +132,8 @@ def _resolve_scopes(
     region_ids: list[int],
     system_ids: list[int],
     hubs: bool,
-    regions: MapRegionsDataset,
-    systems: MapSolarSystemsDataset,
+    regions: dict[int, MapRegionsRecord],
+    systems: dict[int, MapSolarSystemsRecord],
 ) -> list[PriceScope]:
     """Resolve and deduplicate scopes in region, system, then hub order."""
     scopes: list[PriceScope] = []
@@ -149,7 +151,7 @@ def _resolve_scopes(
             scopes.append(
                 PriceScope(
                     region_id=selected_region_id,
-                    region_name=region.name,
+                    region_name=region.name.en,
                     system_id=None,
                     system_name=None,
                 )
@@ -163,20 +165,20 @@ def _resolve_scopes(
                 param_hint=option,
             )
         system = systems[selected_system_id]
-        region = regions.get(system.region_id)
+        region = regions.get(system.regionID)
         if region is None:
             raise ValueError(
-                f"System {system.name} ({selected_system_id}) references missing "
-                f"region {system.region_id} in static data."
+                f"System {system.name.en} ({selected_system_id}) references missing "
+                f"region {system.regionID} in static data."
             )
-        key = (system.region_id, selected_system_id)
+        key = (system.regionID, selected_system_id)
         if key not in seen:
             scopes.append(
                 PriceScope(
-                    region_id=system.region_id,
-                    region_name=region.name,
+                    region_id=system.regionID,
+                    region_name=region.name.en,
                     system_id=selected_system_id,
-                    system_name=system.name,
+                    system_name=system.name.en,
                 )
             )
             seen.add(key)
@@ -193,7 +195,7 @@ def _resolve_scopes(
                     f"Configured hub system {hub.system_name} ({hub.system_id}) "
                     "is missing from static data."
                 )
-            if system.region_id != hub.region_id:
+            if system.regionID != hub.region_id:
                 raise ValueError(
                     f"Configured hub {hub.system_name} has inconsistent static "
                     "region data."
@@ -255,12 +257,20 @@ def _generate_reports(
         db_connection_manager(
             settings.argus_dynamic_database, read_only=True
         ) as dynamic,
-        db_connection_manager(
-            get_static_database_path(settings), read_only=True
-        ) as static,
+        open_snapshot(settings) as static,
     ):
-        regions = static_read.map_regions(static)
-        systems = static_read.map_solar_systems(static)
+        regions = {
+            record.regionID: record
+            for _, record in static.records(
+                "mapRegions", converter=converters.mapRegions
+            )
+        }
+        systems = {
+            record.solarSystemID: record
+            for _, record in static.records(
+                "mapSolarSystems", converter=converters.mapSolarSystems
+            )
+        }
         scopes = _resolve_scopes(
             region_ids=region_ids,
             system_ids=system_ids,
@@ -282,7 +292,7 @@ def _generate_reports(
         ]
         if missing_region_ids:
             missing = ", ".join(
-                f"{regions[region_id].name} ({region_id})"
+                f"{regions[region_id].name.en} ({region_id})"
                 for region_id in missing_region_ids
             )
             fetch_hints = "; ".join(
@@ -303,8 +313,11 @@ def _generate_reports(
             responses=responses,
             overwrite=overwrite,
         )
-        types = static_read.types(static, only_published=False)
-        market_groups = static_read.market_groups(static)
+        types = {
+            record.typeID: record
+            for _, record in static.records("types", converter=converters.types)
+        }
+        market_groups = static.market_groups()
         for region_id in region_scope_ids:
             response = responses[region_id]
             orders = dynamic_read.market_orders(
@@ -328,6 +341,7 @@ def _generate_reports(
                     system_name=scope.system_name,
                     types=types,
                     market_groups=market_groups,
+                    static_release_id=static.release_id,
                     generated_at=generated_at,
                     filter_factor=filter_factor,
                 )

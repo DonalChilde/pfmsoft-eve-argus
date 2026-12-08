@@ -10,7 +10,7 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from pfmsoft.eve_argus.static.models import TypesRecord
+from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import TypesRecord
 
 
 @dataclass(slots=True, kw_only=True, frozen=True)
@@ -93,11 +93,13 @@ def validate_market_type_ids(
     """
     unknown = sorted(type_id for type_id in type_ids if type_id not in types)
     known = [types[type_id] for type_id in type_ids if type_id in types]
-    unpublished = sorted(record.type_id for record in known if not record.published)
+    unpublished = sorted(
+        record.typeID for record in known if record.published is not True
+    )
     nonmarket = sorted(
-        record.type_id
+        record.typeID
         for record in known
-        if record.published and record.market_group_id is None
+        if record.published is True and not isinstance(record.marketGroupID, int)
     )
     problems = [
         f"{label} type IDs: {ids}"

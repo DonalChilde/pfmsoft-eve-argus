@@ -8,11 +8,14 @@ from typing import Annotated
 
 import typer
 from jinja2 import TemplateError
+from pfmsoft.eve_sd.errors import SdeError
 from rich.console import Console
 from whenever import Instant
 
 from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
 from pfmsoft.eve_argus.dynamic import read as dynamic_read
+from pfmsoft.eve_argus.esd.eve_sde_msgspec import converters
+from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import TypesRecord
 from pfmsoft.eve_argus.eve_argus import EveArgusResources
 from pfmsoft.eve_argus.helpers.file_safe_string import file_safe_string
 from pfmsoft.eve_argus.reports.corp_blueprints import (
@@ -25,7 +28,7 @@ from pfmsoft.eve_argus.reports.corp_blueprints_render import (
     render_owned_blueprints_csv,
 )
 from pfmsoft.eve_argus.settings import EveArgusSettings
-from pfmsoft.eve_argus.static import read as static_read
+from pfmsoft.eve_argus.static.snapshot import open_snapshot
 
 logger = logging.getLogger(__name__)
 app = typer.Typer(no_args_is_help=True)
@@ -75,7 +78,14 @@ def corporation_blueprints(
                 errors=errors,
             )
         )
-    except (OSError, sqlite3.Error, ValueError, RuntimeError, TemplateError) as error:
+    except (
+        OSError,
+        sqlite3.Error,
+        SdeError,
+        ValueError,
+        RuntimeError,
+        TemplateError,
+    ) as error:
         logger.error("Corporation blueprints report failed: %s", error)
         errors.print(f"Error: {error}", markup=False)
         raise typer.Exit(code=1) from error
@@ -93,9 +103,9 @@ async def _generate_reports(
     """Select a scoped snapshot, collect once, render all views, then write files."""
     if destination.exists() and not destination.is_dir():
         raise ValueError(f"Report destination is not a directory: {destination}")
-    async with EveArgusResources(settings) as resources:
+    with open_snapshot(settings) as static:
         responses = dynamic_read.corporation_blueprints_responses(
-            resources.argus_dynamic_db_connection,
+            static.dynamic_connection,
             corporation_id=corporation_id,
         )
         if not responses:
@@ -124,17 +134,23 @@ async def _generate_reports(
         messenger.print(
             f"Reading corporation {corporation_id} snapshot received {latest.received_at}..."
         )
+        blueprints = dynamic_read.corporation_blueprints(
+            static.dynamic_connection,
+            response_metadata_id=latest.response_metadata_id,
+        )
+        market_groups = static.market_groups()
+        types: dict[int, TypesRecord] = {}
+        for key, record in static.records("types", converter=converters.types):
+            if not isinstance(key, int):
+                raise ValueError(f"Invalid static type key {key!r}.")
+            types[key] = record
+        release_id = static.release_id
+    async with EveArgusResources(settings) as resources:
         report = await collect_corporation_blueprints_report(
-            blueprints=dynamic_read.corporation_blueprints(
-                resources.argus_dynamic_db_connection,
-                response_metadata_id=latest.response_metadata_id,
-            ),
-            types=static_read.types(
-                resources.argus_static_db_connection, only_published=False
-            ),
-            market_groups=static_read.market_groups(
-                resources.argus_static_db_connection
-            ),
+            blueprints=blueprints,
+            types=types,
+            market_groups=market_groups,
+            static_release_id=release_id,
             esi_link=resources.esi_link,
             schema=resources.esi_schema,
             generated_at=Instant.now(),

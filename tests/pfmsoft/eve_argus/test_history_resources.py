@@ -11,14 +11,20 @@ def test_resources_initialize_history_database(monkeypatch: pytest.MonkeyPatch) 
     """Resource startup loads the active history schema without network access."""
     from pfmsoft.eve_argus import eve_argus
 
-    settings = Mock()
+    settings = Mock(
+        spec_set=[
+            "eve_link_settings",
+            "compatibility_date",
+            "argus_dynamic_database",
+            "market_history_database",
+        ]
+    )
     simple_requests = Mock()
     esi_link = Mock()
     esi_link.__aenter__ = AsyncMock()
     esi_link.__aexit__ = AsyncMock()
     simple_requests.esi_link_factory.return_value = esi_link
     monkeypatch.setattr(eve_argus, "SimpleRequests", Mock(return_value=simple_requests))
-    monkeypatch.setattr(eve_argus, "StaticStore", Mock())
 
     def create_connection(
         path: object, *, init_sql: str | None = None
@@ -32,6 +38,7 @@ def test_resources_initialize_history_database(monkeypatch: pytest.MonkeyPatch) 
 
     async def check_resources() -> None:
         async with eve_argus.EveArgusResources(settings) as resources:
+            assert "argus_static_db_connection" not in vars(type(resources))
             connection = resources.market_history_db_connection
             tables = {
                 row[0]

@@ -1,6 +1,7 @@
 """Collect database-independent data for corporation industry job reports."""
 
 import logging
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from math import ceil
 
@@ -12,15 +13,18 @@ from pfmsoft.eve_argus.dynamic.models import (
     CorporationIndustryJobsDataset,
     ResponseMetadata,
 )
+from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import (
+    IndustryActivitiesRecord,
+    TypesRecord,
+)
 from pfmsoft.eve_argus.esi import fetch, validate
 from pfmsoft.eve_argus.esi.models import (
     PostUniverseNamesCategory,
     PostUniverseNamesDetail,
 )
-from pfmsoft.eve_argus.static.models import (
-    IndustryActivitiesDataset,
-    MarketGroupsDataset,
-    TypesDataset,
+from pfmsoft.eve_argus.static.derived_market_groups import (
+    DerivedMarketGroup,
+    resolve_market_path,
 )
 
 logger = logging.getLogger(__name__)
@@ -55,6 +59,7 @@ class CorporationJobsReport(ResponseMetadata):
 
     corporation_id: int
     corporation_name: str
+    static_release_id: str
     generated_at: str
     is_stale: bool | None
     jobs: tuple[CorporationJobReportRow, ...]
@@ -129,9 +134,10 @@ def _location_name(
 async def collect_corporation_jobs_report(
     *,
     jobs: CorporationIndustryJobsDataset,
-    types: TypesDataset,
-    market_groups: MarketGroupsDataset,
-    industry_activities: IndustryActivitiesDataset,
+    types: Mapping[int, TypesRecord],
+    market_groups: Mapping[int, DerivedMarketGroup],
+    industry_activities: Mapping[int, IndustryActivitiesRecord],
+    static_release_id: str,
     esi_link: EsiLink,
     schema: EsiSchema,
     generated_at: Instant,
@@ -189,20 +195,16 @@ async def collect_corporation_jobs_report(
         product = (
             types.get(job.product_type_id) if job.product_type_id is not None else None
         )
-        if job.product_type_id is not None and product is None:
+        if job.product_type_id is not None and (
+            product is None or product.typeID != job.product_type_id
+        ):
             raise ValueError(f"Missing static product type {job.product_type_id}.")
         activity = industry_activities.get(job.activity_id)
-        if activity is None:
+        if activity is None or activity.activityID != job.activity_id:
             raise ValueError(f"Missing static industry activity {job.activity_id}.")
-        market_group = (
-            market_groups.get(blueprint.market_group_id)
-            if blueprint.market_group_id is not None
-            else None
+        group_id, _, _, path_names = resolve_market_path(
+            type_id=job.blueprint_type_id, types=types, market_groups=market_groups
         )
-        if blueprint.market_group_id is not None and market_group is None:
-            raise ValueError(
-                f"Missing static market group {blueprint.market_group_id}."
-            )
         end = Instant.parse_iso(job.end_date)
         effective_status = (
             "ready" if job.status == "active" and end <= generated_at else job.status
@@ -221,9 +223,9 @@ async def collect_corporation_jobs_report(
             CorporationJobReportRow(
                 **asdict(job),
                 activity_name=activity.name,
-                blueprint_name=blueprint.name,
-                blueprint_market_group_id=blueprint.market_group_id,
-                blueprint_market_path=market_group.str_path if market_group else None,
+                blueprint_name=blueprint.name.en,
+                blueprint_market_group_id=group_id,
+                blueprint_market_path=path_names,
                 blueprint_location_name="UNKNOWN",
                 completed_character_name=(
                     _identity_name(
@@ -250,7 +252,7 @@ async def collect_corporation_jobs_report(
                     warnings=warnings,
                 ),
                 output_location_name="UNKNOWN",
-                product_name=product.name if product else None,
+                product_name=product.name.en if product else None,
                 effective_status=effective_status,
                 remaining_seconds=remaining,
             )
@@ -269,6 +271,7 @@ async def collect_corporation_jobs_report(
         argus_expires_at=jobs.argus_expires_at,
         corporation_id=jobs.corporation_id,
         corporation_name=corporation_name,
+        static_release_id=static_release_id,
         generated_at=generated_at.format_iso(),
         is_stale=(
             Instant.parse_iso(effective_expiry) <= generated_at

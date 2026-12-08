@@ -462,11 +462,9 @@ def test_pi_cli_enables_supply_and_passes_factory_rates(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The CLI must pass opt-in collection and both independent rate settings."""
+    pi_inputs.static_release_id = "20260101T000000Z"
     read = Mock(return_value=(pi_inputs, (2,)))
     monkeypatch.setattr(command, "read_inputs", read)
-    monkeypatch.setattr(
-        command, "get_static_database_path", Mock(return_value=tmp_path / "sde")
-    )
     settings = Mock(spec=EveArgusSettings)
     settings.corporation_id = 7
     settings.argus_dynamic_database = tmp_path / "dynamic"
@@ -492,6 +490,13 @@ def test_pi_cli_enables_supply_and_passes_factory_rates(
     assert read.call_args.kwargs["build_pi"] is True
     directory = next(tmp_path.glob("industry-*"))
     assert (directory / "pi-procurement.csv").is_file()
+    pi_rows = list(
+        csv.DictReader(
+            io.StringIO((directory / "pi-procurement.csv").read_text(encoding="utf-8"))
+        )
+    )
+    assert pi_rows
+    assert {row["static_release_id"] for row in pi_rows} == {"20260101T000000Z"}
     assert not (directory / "markdown").exists()
     rows = list(
         csv.DictReader(
@@ -542,7 +547,6 @@ def test_cli_generates_linked_outputs_and_keeps_warnings(
     mixed_inputs.warnings.append("Synthetic warning")
     read = Mock(return_value=(mixed_inputs, (2,)))
     monkeypatch.setattr(command, "read_inputs", read)
-    monkeypatch.setattr(command, "get_static_database_path", lambda _: tmp_path / "sde")
     formatter = Mock(wraps=industry_render.format_markdown)
     monkeypatch.setattr(industry_render, "format_markdown", formatter)
     caplog.set_level(logging.INFO)

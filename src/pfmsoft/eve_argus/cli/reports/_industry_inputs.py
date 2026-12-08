@@ -2,14 +2,22 @@
 
 import sqlite3
 from contextlib import ExitStack
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from datetime import datetime
 from decimal import Decimal
-from pathlib import Path
 from typing import Literal
+
+import msgspec
 
 from pfmsoft.eve_argus.dynamic import read as dynamic_read
 from pfmsoft.eve_argus.dynamic.models import ResponseMetadata
+from pfmsoft.eve_argus.esd.eve_sde_msgspec import converters
+from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import (
+    CategoriesRecord,
+    GroupsRecord,
+    MapSolarSystemsRecord,
+    TypesRecord,
+)
 from pfmsoft.eve_argus.market_history import read as history_read
 from pfmsoft.eve_argus.market_history.history_summary import (
     calculate_history_summary,
@@ -31,7 +39,9 @@ from pfmsoft.eve_argus.reports.industry import (
     Source,
     Unavailable,
 )
-from pfmsoft.eve_argus.static import read as static_read
+from pfmsoft.eve_argus.settings import EveArgusSettings
+from pfmsoft.eve_argus.static.derived_market_groups import resolve_market_path
+from pfmsoft.eve_argus.static.snapshot import open_snapshot
 
 D = Decimal
 
@@ -217,17 +227,8 @@ def select_bpo_products(
     return tuple(sorted(products))
 
 
-@dataclass(slots=True, kw_only=True, frozen=True)
-class DatabasePaths:
-    """Explicit source paths; adapters never initialize application settings."""
-
-    static: Path
-    dynamic: Path
-    history: Path
-
-
 def read_inputs(
-    paths: DatabasePaths,
+    settings: EveArgusSettings,
     *,
     corporation_id: int,
     system_id: int,
@@ -255,43 +256,48 @@ def read_inputs(
     if not 0 <= me <= 10 or not 0 <= te <= 20:
         raise ValueError("Unowned BPO ME must be 0-10 and TE must be 0-20.")
     with ExitStack() as stack:
-        connections: list[sqlite3.Connection] = []
-        for path, hint in (
-            (
-                paths.static,
-                "Import an eve-sd database with 'eve-argus static import-db --from <path>'.",
-            ),
-            (
-                paths.dynamic,
-                "Fetch corporation blueprints, market prices, industry systems and market orders.",
-            ),
-        ):
-            if not path.is_file():
-                raise ValueError(f"Database does not exist: {path}. {hint}")
-            connection = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
-            stack.callback(connection.close)
-            connection.execute("PRAGMA query_only = ON")
-            connections.append(connection)
-        static, dynamic = connections
+        static = stack.enter_context(open_snapshot(settings))
+        dynamic = static.dynamic_connection
+        history_path = settings.market_history_database
         history = None
-        if paths.history.exists() and not paths.history.is_file():
-            raise ValueError(f"Market history database is not a file: {paths.history}")
-        if paths.history.is_file():
+        if history_path.exists() and not history_path.is_file():
+            raise ValueError(f"Market history database is not a file: {history_path}")
+        if history_path.is_file():
             history = sqlite3.connect(
-                paths.history.resolve().as_uri() + "?mode=ro", uri=True
+                history_path.resolve().as_uri() + "?mode=ro", uri=True
             )
             stack.callback(history.close)
             history.execute("PRAGMA query_only = ON")
-        types = static_read.types(static, only_published=False)
-        groups = static_read.groups(static)
-        categories = static_read.categories(static, only_published=False)
-        market_groups = static_read.market_groups(static)
-        raw_bps = static_read.blueprints(static)
-        systems = static_read.map_solar_systems(static)
-        static_metadata = static_read.sde_metadata(static)
+        types: dict[int, TypesRecord] = {}
+        for key, record in static.records("types", converter=converters.types):
+            if key != record.typeID:
+                raise ValueError(f"Inconsistent static type key {key}.")
+            types[record.typeID] = record
+        groups: dict[int, GroupsRecord] = {}
+        for key, record in static.records("groups", converter=converters.groups):
+            if key != record.groupID:
+                raise ValueError(f"Inconsistent static group key {key}.")
+            groups[record.groupID] = record
+        categories: dict[int, CategoriesRecord] = {}
+        for key, record in static.records(
+            "categories", converter=converters.categories
+        ):
+            if key != record.categoryID:
+                raise ValueError(f"Inconsistent static category key {key}.")
+            categories[record.categoryID] = record
+        market_groups = static.market_groups()
+        raw_bps = static.records("blueprints", converter=lambda record: record)
+        systems: dict[int, MapSolarSystemsRecord] = {}
+        for key, record in static.records(
+            "mapSolarSystems", converter=converters.mapSolarSystems
+        ):
+            if key != record.solarSystemID:
+                raise ValueError(f"Inconsistent static solar system key {key}.")
+            systems[record.solarSystemID] = record
         system = systems.get(system_id)
         if system is None:
             raise ValueError(f"Unknown solar system ID {system_id} in static data.")
+        system_name = system.name.en
         price_responses = dynamic_read.markets_prices_responses(dynamic)
         index_responses = dynamic_read.system_cost_indices_responses(dynamic)
         blueprint_responses = dynamic_read.corporation_blueprints_responses(
@@ -320,118 +326,171 @@ def read_inputs(
         system_indices = indices.records.get(system_id)
         if system_indices is None:
             raise ValueError(
-                f"Indices for {system.name} ({system_id}) absent; "
+                f"Indices for {system_name} ({system_id}) absent; "
                 "run eve-argus fetch industry-systems."
             )
         for record in owned.records.values():
             classify_blueprint_quantity(record.quantity)
         items: dict[int, Item] = {}
         for t in types.values():
-            path = market_groups.get(t.market_group_id) if t.market_group_id else None
+            group = groups.get(t.groupID)
+            if group is None:
+                raise ValueError(
+                    f"Type {t.typeID} references missing group {t.groupID}."
+                )
+            if (
+                t.published is not True
+                and isinstance(t.marketGroupID, int)
+                and t.marketGroupID not in market_groups
+            ):
+                path = None
+            else:
+                _, _, _, path = resolve_market_path(
+                    type_id=t.typeID, types=types, market_groups=market_groups
+                )
             is_rig = path is not None and any(
-                p.casefold() == "rigs" or p.casefold().endswith(" rigs")
-                for p in path.str_path
+                p.casefold() == "rigs" or p.casefold().endswith(" rigs") for p in path
             )
             family = "ordinary"
-            if t.tech_level == 3 or t.meta_group_id == 14:
+            if t.techLevel == 3 or t.metaGroupID == 14:
                 family = "unsupported"
-            elif t.tech_level == 2 or t.meta_group_id == 2:
-                family = "t2-ship-rig" if t.category_id == 6 or is_rig else "t2"
-            volume = t.packaged_volume if t.packaged_volume is not None else t.volume
-            items[t.type_id] = Item(
-                type_id=t.type_id,
-                name=t.name,
-                portion_size=t.portion_size,
+            elif t.techLevel == 2 or t.metaGroupID == 2:
+                family = "t2-ship-rig" if group.categoryID == 6 or is_rig else "t2"
+            volume = (
+                t.packagedVolume if t.packagedVolume is not msgspec.UNSET else t.volume
+            )
+            items[t.typeID] = Item(
+                type_id=t.typeID,
+                name=t.name.en,
+                portion_size=t.portionSize if isinstance(t.portionSize, int) else None,
                 family=family,
-                meta_level=t.meta_level,
-                market_path=path.str_path_str() if path is not None else None,
-                volume=None if volume is None else D(str(volume)),
-                group_id=t.group_id,
-                category_id=t.category_id,
+                meta_level=t.metaLevel if isinstance(t.metaLevel, int) else None,
+                market_path="/".join(path) if path is not None else None,
+                volume=None if volume is msgspec.UNSET else D(str(volume)),
+                group_id=t.groupID,
+                category_id=group.categoryID,
                 category_name=(
-                    categories[t.category_id].name or f"UNKNOWN {t.category_id}"
-                    if t.category_id in categories
-                    else f"UNKNOWN {t.category_id}"
+                    categories[group.categoryID].name.en
+                    if group.categoryID in categories
+                    else f"UNKNOWN {group.categoryID}"
                 ),
-                group_name=(
-                    groups[t.group_id].name or f"UNKNOWN {t.group_id}"
-                    if t.group_id in groups
-                    else f"UNKNOWN {t.group_id}"
-                ),
+                group_name=group.name.en,
             )
         bps: dict[int, Blueprint] = {}
         inventions: list[Invention] = []
         reactions: set[int] = set()
-        for raw in raw_bps.values():
+        for key, record in raw_bps:
+            blueprint_type = types.get(key) if isinstance(key, int) else None
+            if blueprint_type is None:
+                raise ValueError(f"Static blueprint {key} has no matching type.")
+            if blueprint_type.published is not True:
+                continue
+            try:
+                raw = converters.blueprints(record)
+            except msgspec.ValidationError as error:
+                raise ValueError(
+                    f"Cannot validate blueprints for release {static.release_id}: "
+                    f"{error}. Update Argus or roll back to a compatible retained release."
+                ) from error
+            if key != raw.blueprintTypeID:
+                raise ValueError(f"Inconsistent static blueprint key {key}.")
             manufacturing = raw.activities.manufacturing
-            if manufacturing:
-                products = manufacturing.products or ()
+            if manufacturing is not msgspec.UNSET:
+                products = (
+                    manufacturing.products
+                    if manufacturing.products is not msgspec.UNSET
+                    else ()
+                )
                 if len(products) != 1:
                     continue
-                if raw.max_production_limit is None:
-                    identity = items.get(raw.blueprint_type_id)
-                    name = identity.name if identity is not None else "UNKNOWN"
+                if raw.blueprintTypeID not in types or products[0].typeID not in types:
                     raise ValueError(
-                        f"Missing copy limit for {name} ({raw.blueprint_type_id})."
+                        f"Blueprint {raw.blueprintTypeID} references a missing "
+                        f"static blueprint or product type {products[0].typeID}."
                     )
                 science_skills = 0
-                for skill in manufacturing.skills or ():
-                    skill_type = types.get(skill.type_id)
+                skills = (
+                    manufacturing.skills
+                    if manufacturing.skills is not msgspec.UNSET
+                    else ()
+                )
+                for skill in skills:
+                    skill_type = types.get(skill.typeID)
                     if skill_type is None:
                         raise ValueError(
-                            f"Missing static skill type {skill.type_id} for blueprint "
-                            f"{raw.blueprint_type_id}; reimport static data."
+                            f"Missing static skill type {skill.typeID} for blueprint "
+                            f"{raw.blueprintTypeID}; repair or roll back static data."
                         )
-                    skill_group = groups.get(skill_type.group_id)
+                    skill_group = groups.get(skill_type.groupID)
                     if skill_group is None:
                         raise ValueError(
-                            f"Missing static group {skill_type.group_id} for skill "
-                            f"{skill.type_id}; reimport static data."
+                            f"Missing static group {skill_type.groupID} for skill "
+                            f"{skill.typeID}; repair or roll back static data."
                         )
                     science_skills += (
-                        skill_group.name == "Science" and skill_type.name != "Science"
+                        skill_group.name.en == "Science"
+                        and skill_type.name.en != "Science"
                     )
-                bps[raw.blueprint_type_id] = Blueprint(
-                    blueprint_id=raw.blueprint_type_id,
-                    product_id=products[0].type_id,
+                copying = raw.activities.copying
+                bps[raw.blueprintTypeID] = Blueprint(
+                    blueprint_id=raw.blueprintTypeID,
+                    product_id=products[0].typeID,
                     output=products[0].quantity,
-                    max_runs=raw.max_production_limit,
+                    max_runs=raw.maxProductionLimit,
                     materials=tuple(
-                        Material(type_id=m.type_id, quantity=m.quantity)
-                        for m in (manufacturing.materials or ())
+                        Material(type_id=m.typeID, quantity=m.quantity)
+                        for m in (
+                            manufacturing.materials
+                            if manufacturing.materials is not msgspec.UNSET
+                            else ()
+                        )
                     ),
                     manufacturing_seconds=manufacturing.time,
-                    copying_seconds=None
-                    if raw.activities.copying is None
-                    else raw.activities.copying.time,
+                    copying_seconds=None if copying is msgspec.UNSET else copying.time,
                     science_skills=science_skills,
                     copying_materials=tuple(
-                        Material(type_id=m.type_id, quantity=m.quantity)
+                        Material(type_id=m.typeID, quantity=m.quantity)
                         for m in (
-                            raw.activities.copying.materials or ()
-                            if raw.activities.copying
+                            copying.materials
+                            if copying is not msgspec.UNSET
+                            and copying.materials is not msgspec.UNSET
                             else ()
                         )
                     ),
                 )
-            if raw.activities.reaction:
+            reaction = raw.activities.reaction
+            if reaction is not msgspec.UNSET:
                 reactions.update(
-                    p.type_id for p in (raw.activities.reaction.products or ())
+                    p.typeID
+                    for p in (
+                        reaction.products
+                        if reaction.products is not msgspec.UNSET
+                        else ()
+                    )
                 )
-            if raw.activities.invention:
-                for p in raw.activities.invention.products or ():
-                    if p.probability is None:
+            invention = raw.activities.invention
+            if invention is not msgspec.UNSET:
+                for p in (
+                    invention.products
+                    if invention.products is not msgspec.UNSET
+                    else ()
+                ):
+                    if p.probability is msgspec.UNSET:
                         continue
                     inventions.append(
                         Invention(
-                            source_blueprint_id=raw.blueprint_type_id,
-                            target_blueprint_id=p.type_id,
+                            source_blueprint_id=raw.blueprintTypeID,
+                            target_blueprint_id=p.typeID,
                             base_probability=D(str(p.probability)),
                             licensed_runs=p.quantity,
-                            seconds=raw.activities.invention.time,
+                            seconds=invention.time,
                             materials=tuple(
-                                Material(type_id=m.type_id, quantity=m.quantity)
-                                for m in (raw.activities.invention.materials or ())
+                                Material(type_id=m.typeID, quantity=m.quantity)
+                                for m in (
+                                    invention.materials
+                                    if invention.materials is not msgspec.UNSET
+                                    else ()
+                                )
                             ),
                         )
                     )
@@ -466,16 +525,17 @@ def read_inputs(
             scope=f"Corporation {corporation_id}; stored snapshots",
             sources=[
                 source(prices, label="CCP adjusted prices"),
-                source(indices, label=f"{system.name} indices ({system_id})"),
+                source(indices, label=f"{system_name} indices ({system_id})"),
                 source(owned, label=f"Corporation {corporation_id} blueprints"),
                 Source(
                     label="Static database",
-                    reference=f"build {static_metadata.build_number}; {paths.static.resolve()}",
-                    received_at=static_metadata.release_date,
+                    reference=static.release_id,
+                    received_at=static.release_id,
                 ),
             ],
             system_id=system_id,
-            system_name=system.name,
+            system_name=system_name,
+            static_release_id=static.release_id,
             warnings=[
                 f"History is stale only when its snapshot receipt is older than "
                 f"{history_stale_days} days; history expiry timestamps do not "
@@ -499,15 +559,19 @@ def read_inputs(
                 published_blueprint_ids={
                     bp.blueprint_id
                     for bp in bps.values()
-                    if types[bp.blueprint_id].published
-                    and types[bp.product_id].published
+                    if bp.blueprint_id in types
+                    and bp.product_id in types
+                    and types[bp.blueprint_id].published is True
+                    and types[bp.product_id].published is True
                 },
                 owned=selection == "owned",
                 marketable_source_ids={
                     bp.blueprint_id
                     for bp in bps.values()
-                    if types[bp.blueprint_id].market_group_id is not None
-                    and types[bp.product_id].market_group_id is not None
+                    if bp.blueprint_id in types
+                    and bp.product_id in types
+                    and isinstance(types[bp.blueprint_id].marketGroupID, int)
+                    and isinstance(types[bp.product_id].marketGroupID, int)
                 },
                 me=me,
                 te=te,

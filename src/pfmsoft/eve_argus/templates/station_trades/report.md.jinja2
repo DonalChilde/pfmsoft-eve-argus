@@ -7,6 +7,7 @@ orders at the same station.
 - **System:** {{ cell(hub.system_name) }} (`{{ hub.system_id }}`)
 - **Region:** {{ cell(hub.region_name) }} (`{{ hub.region_id }}`)
 - **Generated at (UTC):** `{{ report.generated_at }}`
+- **Static release:** `{{ report.static_release_id }}`
 - **Orders:** response `{{ report.order_response_metadata_id }}`, received `{{ report.orders_received_at }}`, expiry `{{ report.orders_expiry_used or "unknown" }}` ({{ report.orders_freshness }})
 {% if report.history_window is none %}
 - **History window:** unavailable

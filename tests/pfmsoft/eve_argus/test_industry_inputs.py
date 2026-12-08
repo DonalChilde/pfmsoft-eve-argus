@@ -1,23 +1,53 @@
 """Verify industry input selection against synthetic stored snapshots."""
 
+import csv
 import hashlib
 import sqlite3
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import Mock
 
+import msgspec
 import pytest
 from typer.testing import CliRunner
 
 from pfmsoft.eve_argus.cli import app
-from pfmsoft.eve_argus.cli.reports import industry as command
-from pfmsoft.eve_argus.cli.reports._industry_inputs import DatabasePaths, read_inputs
+from pfmsoft.eve_argus.cli.reports._industry_inputs import read_inputs
 from pfmsoft.eve_argus.dynamic import read as dynamic_read
+from pfmsoft.eve_argus.dynamic.models import MarketsPricesResponse
 from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings
+from tests.pfmsoft.eve_argus.reports.conftest import make_report_sde as make_report_sde
 
 ROOT = Path(__file__).resolve().parents[3]
 NOW = datetime(2026, 1, 12, tzinfo=UTC)
+Dataset = tuple[str, list[dict[str, object]]]
+
+
+@dataclass
+class DatabasePaths:
+    """Mutable synthetic datasets and paths for a single SDE release."""
+
+    static: Path
+    dynamic: Path
+    history: Path
+    datasets: dict[str, Dataset]
+    make_sde: Callable[[Path, dict[str, Dataset]], Path]
+    created: bool = False
+
+    def settings(self) -> EveArgusSettings:
+        """Create the release on first use and return application settings."""
+        if not self.created:
+            self.make_sde(self.dynamic, self.datasets)
+            self.created = True
+        settings = Mock(spec=EveArgusSettings)
+        settings.application_directory = self.static.parent
+        settings.argus_dynamic_database = self.dynamic
+        settings.market_history_database = self.history
+        settings.corporation_id = 7
+        return settings
 
 
 def test_pi_dependency_prices_are_opt_in_and_stop_at_p1(
@@ -25,21 +55,27 @@ def test_pi_dependency_prices_are_opt_in_and_stop_at_p1(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Read the PI recipe closure from the same snapshot, without buying P0."""
-    with sqlite3.connect(paths.static) as db:
-        db.execute(
-            "INSERT INTO types(type_id, group_id, name, portion_size, published) "
-            "VALUES (2329, 1, 'Biocells', 1, 1)"
-        )
-        db.execute(
-            "UPDATE blueprint_activity_materials SET material_type_id = 2329 "
-            "WHERE blueprint_type_id = 1100 AND activity = 'manufacturing'"
-        )
+    paths.datasets["types"][1].append(
+        {"typeID": 2329, "groupID": 1, "name": {"en": "Biocells"}, "published": True}
+    )
+    paths.datasets["blueprints"][1][0] = {
+        "blueprintTypeID": 1100,
+        "maxProductionLimit": 100,
+        "activities": {
+            "manufacturing": {
+                "time": 600,
+                "products": [{"typeID": 100, "quantity": 1}],
+                "materials": [{"typeID": 2329, "quantity": 2}],
+            },
+            "copying": {"time": 60},
+        },
+    }
     quotes = Mock(wraps=dynamic_read.calculate_market_order_summary)
     monkeypatch.setattr(dynamic_read, "calculate_market_order_summary", quotes)
     for enabled in (False, True):
         quotes.reset_mock()
         read_inputs(
-            paths,
+            paths.settings(),
             corporation_id=7,
             system_id=999,
             generated_at=NOW,
@@ -55,50 +91,94 @@ def test_pi_dependency_prices_are_opt_in_and_stop_at_p1(
 
 
 @pytest.fixture
-def paths(tmp_path: Path) -> DatabasePaths:
+def paths(
+    tmp_path: Path, make_report_sde: Callable[[Path, dict[str, Dataset]], Path]
+) -> DatabasePaths:
     """Create independent static, dynamic and history snapshots."""
     paths = DatabasePaths(
-        static=tmp_path / "static.sqlite",
+        static=tmp_path / "eve-static-db.sqlite",
         dynamic=tmp_path / "dynamic.sqlite",
         history=tmp_path / "history.sqlite",
+        make_sde=make_report_sde,
+        datasets={
+            "marketGroups": ("marketGroupID", []),
+            "categories": (
+                "categoryID",
+                [
+                    {
+                        "categoryID": 7,
+                        "name": {"en": "Fixture category"},
+                        "published": True,
+                    }
+                ],
+            ),
+            "groups": (
+                "groupID",
+                [{"groupID": 1, "categoryID": 7, "name": {"en": "Fixture group"}}],
+            ),
+            "types": (
+                "typeID",
+                [
+                    {
+                        "typeID": i,
+                        "groupID": 1,
+                        "name": {"en": name},
+                        "portionSize": 1,
+                        "published": True,
+                    }
+                    for i, name in (
+                        (1, "Material"),
+                        (100, "Product"),
+                        (1100, "Blueprint"),
+                    )
+                ],
+            ),
+            "blueprints": (
+                "blueprintTypeID",
+                [
+                    {
+                        "blueprintTypeID": 1100,
+                        "maxProductionLimit": 100,
+                        "activities": {
+                            "manufacturing": {
+                                "time": 600,
+                                "products": [{"typeID": 100, "quantity": 1}],
+                                "materials": [{"typeID": 1, "quantity": 2}],
+                            },
+                            "copying": {"time": 60},
+                        },
+                    }
+                ],
+            ),
+            "mapSolarSystems": (
+                "solarSystemID",
+                [
+                    {
+                        "solarSystemID": i,
+                        "name": {"en": name},
+                        "constellationID": 1,
+                        "regionID": 1,
+                        "planetIDs": [],
+                        "stargateIDs": [],
+                        "position": {"x": 0, "y": 0, "z": 0},
+                        "radius": 1,
+                        "securityStatus": security,
+                    }
+                    for i, name, security in (
+                        (999, "Low security", 0.1),
+                        (998, "Other", 0.8),
+                    )
+                ],
+            ),
+        },
     )
     for path, module in (
-        (paths.static, "static"),
         (paths.dynamic, "dynamic"),
         (paths.history, "market_history"),
     ):
         with sqlite3.connect(path) as connection:
             schema = ROOT / "src/pfmsoft/eve_argus" / module / "table_definitions.sql"
             connection.executescript(schema.read_text(encoding="utf-8"))
-    with sqlite3.connect(paths.static) as db:
-        db.executescript("""
-            INSERT INTO categories(category_id, published) VALUES (7, 1);
-            INSERT INTO groups(group_id, anchorable, anchored, category_id,
-                fittable_non_singleton, name, published, use_base_price)
-                VALUES (1, 0, 0, 7, 0, 'Fixture group', 1, 0);
-            INSERT INTO types(type_id, group_id, name, portion_size, published)
-                VALUES (1, 1, 'Material', 1, 1),
-                       (100, 1, 'Product', 1, 1),
-                       (1100, 1, 'Blueprint', 1, 1);
-            INSERT INTO blueprints VALUES (1100, 100);
-            INSERT INTO blueprint_activities VALUES
-                (1100, 'manufacturing', 600), (1100, 'copying', 60);
-            INSERT INTO blueprint_activity_products
-                (blueprint_type_id, activity, product_type_id, quantity)
-                VALUES (1100, 'manufacturing', 100, 1);
-            INSERT INTO blueprint_activity_materials
-                VALUES (1100, 'manufacturing', 1, 2);
-            INSERT INTO map_regions(region_id, name, nebula_id, position_x, position_y, position_z)
-                VALUES (1, 'Region', 1, 0, 0, 0);
-            INSERT INTO map_constellations
-                (constellation_id, name, position_x, position_y, position_z, region_id)
-                VALUES (1, 'Constellation', 0, 0, 0, 1);
-            INSERT INTO map_solar_systems(solar_system_id, constellation_id, name,
-                luminosity, position_x, position_y, position_z, radius, region_id, security_status)
-                VALUES (999, 1, 'Low security', 1, 0, 0, 0, 1, 1, 0.1),
-                       (998, 1, 'Other', 1, 0, 0, 0, 1, 1, 0.8);
-            INSERT INTO sde_metadata VALUES (1, '2026-01-01');
-        """)
     with sqlite3.connect(paths.dynamic) as db:
         for i in range(1, 8):
             db.execute(
@@ -151,13 +231,19 @@ def paths(tmp_path: Path) -> DatabasePaths:
 
 def test_snapshot_scopes_and_selected_system(paths: DatabasePaths) -> None:
     """Use latest response IDs and the requested system, without modifying sources."""
+    paths.settings()
     files = (paths.static, paths.dynamic, paths.history)
     before = [hashlib.sha256(path.read_bytes()).digest() for path in files]
     data, selected = read_inputs(
-        paths, corporation_id=7, system_id=999, generated_at=NOW, product_ids=(100,)
+        paths.settings(),
+        corporation_id=7,
+        system_id=999,
+        generated_at=NOW,
+        product_ids=(100,),
     )
     assert selected == (100,)
     assert data.system_name == "Low security"
+    assert data.static_release_id == "20260101T000000Z"
     assert data.indices["manufacturing"] == Decimal("0.03")
     assert data.originals[0].item_id == 1000
     assert data.adjusted_prices[1] == 2
@@ -167,46 +253,133 @@ def test_snapshot_scopes_and_selected_system(paths: DatabasePaths) -> None:
         s.label == "Jita station orders" and s.reference == "7" for s in data.sources
     )
     other, _ = read_inputs(
-        paths, corporation_id=7, system_id=998, generated_at=NOW, product_ids=(100,)
+        paths.settings(),
+        corporation_id=7,
+        system_id=998,
+        generated_at=NOW,
+        product_ids=(100,),
     )
     assert other.indices["manufacturing"] == Decimal("0.09")
     assert [hashlib.sha256(path.read_bytes()).digest() for path in files] == before
+
+
+def test_generated_type_classification_and_missing_optional_fields(
+    paths: DatabasePaths,
+) -> None:
+    """Preserve family, market path, volume and unknown optional type fields."""
+    paths.datasets["marketGroups"][1].extend(
+        [
+            {"marketGroupID": 10, "name": {"en": "Ships"}, "hasTypes": False},
+            {
+                "marketGroupID": 11,
+                "name": {"en": "Ship Rigs"},
+                "parentGroupID": 10,
+                "hasTypes": True,
+            },
+        ]
+    )
+    paths.datasets["types"][1].extend(
+        [
+            {
+                "typeID": 200,
+                "groupID": 1,
+                "name": {"en": "Rig"},
+                "published": True,
+                "techLevel": 2,
+                "marketGroupID": 11,
+                "packagedVolume": 4.5,
+                "volume": 10,
+            },
+            {
+                "typeID": 201,
+                "groupID": 1,
+                "name": {"en": "Tech three"},
+                "published": False,
+                "metaGroupID": 14,
+                "marketGroupID": 999,
+            },
+        ]
+    )
+    data, _ = read_inputs(
+        paths.settings(),
+        corporation_id=7,
+        system_id=999,
+        generated_at=NOW,
+        product_ids=(100,),
+    )
+    rig = data.items[200]
+    assert rig.family == "t2-ship-rig"
+    assert rig.market_path == "Ships/Ship Rigs"
+    assert rig.volume == Decimal("4.5")
+    assert rig.portion_size is None
+    assert data.items[201].family == "unsupported"
+    assert data.items[201].volume is None
+    assert data.items[201].market_path is None
 
 
 def test_invention_price_closure_includes_source_and_preparation_inputs(
     paths: DatabasePaths, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Keep source EIV, copying and invention inputs while excluding other recipes."""
-    with sqlite3.connect(paths.static) as db:
-        db.executescript("""
-            INSERT INTO types(type_id, group_id, name, portion_size, published,
-                tech_level) VALUES
-                (3, 1, 'Copying input', 1, 1, 1),
-                (4, 1, 'Invention input', 1, 1, 1),
-                (5, 1, 'Invented input', 1, 1, 1),
-                (6, 1, 'Unrelated input', 1, 1, 1),
-                (200, 1, 'Invented product', 1, 1, 2),
-                (300, 1, 'Unrelated product', 1, 1, 1),
-                (1200, 1, 'Invented blueprint', 1, 1, 2),
-                (1300, 1, 'Unrelated blueprint', 1, 1, 1);
-            INSERT INTO blueprints VALUES (1200, 100), (1300, 100);
-            INSERT INTO blueprint_activities VALUES
-                (1100, 'invention', 60), (1200, 'manufacturing', 600),
-                (1300, 'manufacturing', 600), (1300, 'copying', 60);
-            INSERT INTO blueprint_activity_products
-                (blueprint_type_id, activity, product_type_id, quantity, probability)
-                VALUES (1100, 'invention', 1200, 10, 0.3),
-                       (1200, 'manufacturing', 200, 1, NULL),
-                       (1300, 'manufacturing', 300, 1, NULL);
-            INSERT INTO blueprint_activity_materials VALUES
-                (1100, 'copying', 3, 1), (1100, 'invention', 4, 1),
-                (1200, 'manufacturing', 5, 2),
-                (1300, 'manufacturing', 6, 2);
-        """)
+    paths.datasets["types"][1].extend(
+        {
+            "typeID": i,
+            "groupID": 1,
+            "name": {"en": name},
+            "published": True,
+            "techLevel": tech,
+        }
+        for i, name, tech in (
+            (3, "Copying input", 1),
+            (4, "Invention input", 1),
+            (5, "Invented input", 1),
+            (6, "Unrelated input", 1),
+            (200, "Invented product", 2),
+            (300, "Unrelated product", 1),
+            (1200, "Invented blueprint", 2),
+            (1300, "Unrelated blueprint", 1),
+        )
+    )
+    paths.datasets["blueprints"][1][0] = {
+        "blueprintTypeID": 1100,
+        "maxProductionLimit": 100,
+        "activities": {
+            "manufacturing": {
+                "time": 600,
+                "products": [{"typeID": 100, "quantity": 1}],
+                "materials": [{"typeID": 1, "quantity": 2}],
+            },
+            "copying": {"time": 60, "materials": [{"typeID": 3, "quantity": 1}]},
+            "invention": {
+                "time": 60,
+                "products": [{"typeID": 1200, "quantity": 10, "probability": 0.3}],
+                "materials": [{"typeID": 4, "quantity": 1}],
+            },
+        },
+    }
+    for blueprint, product, material in ((1200, 200, 5), (1300, 300, 6)):
+        paths.datasets["blueprints"][1].append(
+            {
+                "blueprintTypeID": blueprint,
+                "maxProductionLimit": 100,
+                "activities": {
+                    "manufacturing": {
+                        "time": 600,
+                        "products": [{"typeID": product, "quantity": 1}],
+                        "materials": [{"typeID": material, "quantity": 2}],
+                    },
+                    "copying": {"time": 60},
+                },
+            }
+        )
     summary = Mock(wraps=dynamic_read.calculate_market_order_summary)
     monkeypatch.setattr(dynamic_read, "calculate_market_order_summary", summary)
     data, selected = read_inputs(
-        paths, corporation_id=7, system_id=999, generated_at=NOW, product_ids=(200,)
+        paths.settings(),
+        corporation_id=7,
+        system_id=999,
+        generated_at=NOW,
+        product_ids=(200,),
     )
     assert selected == (200,)
     assert [call.kwargs["type_id"] for call in summary.call_args_list] == [
@@ -224,12 +397,10 @@ def test_invalid_system_and_missing_history(
 ) -> None:
     """Unknown systems fail; missing history leaves outcomes unavailable with a hint."""
     with pytest.raises(ValueError, match="Unknown solar system"):
-        read_inputs(paths, corporation_id=7, system_id=1, generated_at=NOW)
-    no_history = DatabasePaths(
-        static=paths.static, dynamic=paths.dynamic, history=tmp_path / "absent"
-    )
+        read_inputs(paths.settings(), corporation_id=7, system_id=1, generated_at=NOW)
+    paths.history = tmp_path / "absent"
     data, _ = read_inputs(
-        no_history,
+        paths.settings(),
         corporation_id=7,
         system_id=999,
         generated_at=NOW,
@@ -241,23 +412,197 @@ def test_invalid_system_and_missing_history(
 
 def test_missing_skill_reference_is_actionable(paths: DatabasePaths) -> None:
     """Broken static skill references do not escape as unhandled key errors."""
+    paths.datasets["blueprints"][1][0] = {
+        "blueprintTypeID": 1100,
+        "maxProductionLimit": 100,
+        "activities": {
+            "manufacturing": {
+                "time": 600,
+                "products": [{"typeID": 100, "quantity": 1}],
+                "skills": [{"typeID": 9999, "level": 1}],
+            },
+        },
+    }
+    with pytest.raises(ValueError, match="9999"):
+        read_inputs(paths.settings(), corporation_id=7, system_id=999, generated_at=NOW)
+
+
+def test_unpublished_blueprints_are_skipped_before_validation(
+    paths: DatabasePaths,
+) -> None:
+    """Unpublished recipes cannot fail validation or add production activities."""
+    for blueprint_id in (1200, 1300, 1400):
+        paths.datasets["types"][1].append(
+            {
+                "typeID": blueprint_id,
+                "groupID": 1,
+                "name": {"en": "Unpublished blueprint"},
+                "published": False,
+            }
+        )
+    paths.datasets["blueprints"][1].extend(
+        [
+            {
+                "blueprintTypeID": 1200,
+                "maxProductionLimit": 100,
+                "activities": {
+                    "manufacturing": {
+                        "time": 60,
+                        "products": [{"typeID": 9999, "quantity": 1}],
+                    }
+                },
+            },
+            {"blueprintTypeID": 1300, "maxProductionLimit": 100, "activities": {}},
+            {
+                "blueprintTypeID": 1400,
+                "maxProductionLimit": 100,
+                "activities": {
+                    "manufacturing": {
+                        "time": 60,
+                        "products": [{"typeID": 100, "quantity": 1}],
+                    },
+                    "invention": {
+                        "time": 60,
+                        "products": [
+                            {"typeID": 1100, "quantity": 1, "probability": 0.5}
+                        ],
+                    },
+                    "reaction": {
+                        "time": 60,
+                        "products": [{"typeID": 100, "quantity": 1}],
+                    },
+                },
+            },
+        ]
+    )
+    settings = paths.settings()
     with sqlite3.connect(paths.static) as db:
         db.execute(
-            "INSERT INTO blueprint_activity_skills VALUES (1100, 'manufacturing', 9999, 1)"
+            """
+            UPDATE records_int SET record_json = ?
+            WHERE record_key = 1300 AND content_id = (
+                SELECT content_id FROM release_datasets
+                WHERE release_id = ? AND dataset_name = 'blueprints'
+            )
+            """,
+            (
+                msgspec.json.encode(
+                    {
+                        "blueprintTypeID": 1300,
+                        "maxProductionLimit": "invalid",
+                        "activities": {},
+                    }
+                ),
+                "20260101T000000Z",
+            ),
         )
-    with pytest.raises(ValueError, match="9999"):
-        read_inputs(paths, corporation_id=7, system_id=999, generated_at=NOW)
+    data, selected = read_inputs(
+        settings,
+        corporation_id=7,
+        system_id=999,
+        generated_at=NOW,
+        product_ids=(100,),
+    )
+    assert selected == (100,)
+    assert set(data.blueprints) == {1100}
+    assert data.inventions == ()
+    assert data.reaction_products == set()
+
+
+def test_published_blueprint_missing_product_still_fails(paths: DatabasePaths) -> None:
+    """Keep broken published references visible."""
+    paths.datasets["blueprints"][1][0]["activities"] = {
+        "manufacturing": {
+            "time": 60,
+            "products": [{"typeID": 9999, "quantity": 1}],
+        }
+    }
+    with pytest.raises(ValueError, match="Blueprint 1100.*9999"):
+        read_inputs(paths.settings(), corporation_id=7, system_id=999, generated_at=NOW)
+
+
+def test_snapshot_holds_lifecycle_lock_during_dynamic_reads(
+    paths: DatabasePaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Prevent release changes while industry inputs are being copied."""
+    original = dynamic_read.markets_prices_responses
+
+    def check_lock(connection: sqlite3.Connection) -> list[MarketsPricesResponse]:
+        with sqlite3.connect(paths.dynamic, timeout=0) as other:
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                other.execute("BEGIN IMMEDIATE")
+        return original(connection)
+
+    monkeypatch.setattr(dynamic_read, "markets_prices_responses", check_lock)
+    read_inputs(
+        paths.settings(),
+        corporation_id=7,
+        system_id=999,
+        generated_at=NOW,
+        product_ids=(100,),
+    )
+    with sqlite3.connect(paths.dynamic, timeout=0) as other:
+        other.execute("BEGIN IMMEDIATE")
+
+
+@pytest.mark.parametrize("damage", ["cache", "schema"])
+def test_cli_rejects_stale_or_incompatible_static_data(
+    paths: DatabasePaths, tmp_path: Path, *, damage: str
+) -> None:
+    """Do not produce report files when release inputs cannot be trusted."""
+    settings = paths.settings()
+    if damage == "cache":
+        with sqlite3.connect(paths.dynamic) as db:
+            db.execute("UPDATE sde_market_groups_state SET release_id = 'stale'")
+        expected = "Derived market groups are for release stale"
+    else:
+        with sqlite3.connect(paths.static) as db:
+            db.execute(
+                """
+                UPDATE records_int SET record_json = ?
+                WHERE record_key = 1100 AND content_id = (
+                    SELECT content_id FROM release_datasets
+                    WHERE release_id = ? AND dataset_name = 'blueprints'
+                )
+                """,
+                (
+                    msgspec.json.encode(
+                        {
+                            "blueprintTypeID": 1100,
+                            "maxProductionLimit": "invalid",
+                            "activities": {},
+                        }
+                    ),
+                    "20260101T000000Z",
+                ),
+            )
+        expected = "Cannot validate blueprints for release 20260101T000000Z"
+    destination = tmp_path / "out"
+    result = CliRunner().invoke(
+        app,
+        [
+            "reports",
+            "industry",
+            "--to",
+            str(destination),
+            "--system-id",
+            "999",
+            "--type-id",
+            "100",
+            "--quiet",
+        ],
+        obj={SETTINGS_KEY: settings},
+    )
+    assert result.exit_code == 1
+    assert expected in result.output
+    assert not destination.exists()
 
 
 def test_real_cli_with_synthetic_snapshots(
-    paths: DatabasePaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    paths: DatabasePaths, tmp_path: Path
 ) -> None:
     """Run collection, planning and packaged renderers against real fixture databases."""
-    settings = Mock(spec=EveArgusSettings)
-    settings.corporation_id = 7
-    settings.argus_dynamic_database = paths.dynamic
-    settings.market_history_database = paths.history
-    monkeypatch.setattr(command, "get_static_database_path", lambda _: paths.static)
+    settings = paths.settings()
     result = CliRunner().invoke(
         app,
         [
@@ -278,7 +623,16 @@ def test_real_cli_with_synthetic_snapshots(
     assert "stale" in result.output
     directory = next((tmp_path / "out").iterdir())
     assert (directory / "industry-report.csv").is_file()
+    with (directory / "industry-report.csv").open(newline="", encoding="utf-8") as file:
+        assert {row["static_release_id"] for row in csv.DictReader(file)} == {
+            "20260101T000000Z"
+        }
     assert (directory / "markdown" / "group-1.md").is_file()
     assumptions = (directory / "html" / "assumptions.html").read_text(encoding="utf-8")
     assert "Low security (999)" in assumptions
     assert "3.60%" in assumptions
+    sources = (directory / "html" / "sources.html").read_text(encoding="utf-8")
+    assert "20260101T000000Z" in sources
+    assert "20260101T000000Z" in (directory / "markdown" / "sources.md").read_text(
+        encoding="utf-8"
+    )

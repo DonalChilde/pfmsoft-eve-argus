@@ -16,7 +16,11 @@ from pfmsoft.eve_argus.dynamic.order_summary import (
     FILTER_FACTOR_DEFAULT,
     validate_summary_options,
 )
-from pfmsoft.eve_argus.static.models import MarketGroupsDataset, TypesDataset
+from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import TypesRecord
+from pfmsoft.eve_argus.static.derived_market_groups import (
+    DerivedMarketGroup,
+    resolve_market_path,
+)
 
 
 @dataclass(slots=True, kw_only=True, frozen=True)
@@ -53,7 +57,7 @@ class PriceSummaryRow:
 class PriceSummariesReport(ResponseMetadata):
     """A price report tied to one source region snapshot."""
 
-    schema_version: Literal[2]
+    schema_version: Literal[3]
     scope: Literal["region", "system"]
     region_id: int
     region_name: str
@@ -61,6 +65,7 @@ class PriceSummariesReport(ResponseMetadata):
     system_name: str | None
     filter_factor: Decimal
     generated_at: str
+    static_release_id: str
     is_stale: bool | None
     records: tuple[PriceSummaryRow, ...]
 
@@ -104,8 +109,9 @@ def collect_price_summaries(
     response: MarketOrdersResponse,
     region_name: str,
     system_name: str | None,
-    types: TypesDataset,
-    market_groups: MarketGroupsDataset,
+    types: dict[int, TypesRecord],
+    market_groups: dict[int, DerivedMarketGroup],
+    static_release_id: str,
     generated_at: Instant,
     filter_factor: Decimal = FILTER_FACTOR_DEFAULT,
 ) -> PriceSummariesReport:
@@ -139,34 +145,18 @@ def collect_price_summaries(
     for type_id, sides in sorted(summaries.records.items()):
         if sides.buy_summary is None and sides.sell_summary is None:
             continue
-        type_record = types.get(type_id)
-        if type_record is None or type_record.type_id != type_id:
-            raise ValueError(f"Missing or inconsistent static type {type_id}.")
-        group = None
-        if type_record.market_group_id is not None:
-            group = market_groups.get(type_record.market_group_id)
-            if group is None or group.market_group_id != type_record.market_group_id:
-                raise ValueError(
-                    "Missing or inconsistent static market group "
-                    f"{type_record.market_group_id}."
-                )
-            if (
-                not group.int_path
-                or len(group.int_path) != len(group.str_path)
-                or group.int_path[-1] != group.market_group_id
-                or group.str_path[-1] != group.name
-            ):
-                raise ValueError(
-                    f"Invalid static market path for group {group.market_group_id}."
-                )
+        group_id, group_name, path_ids, path_names = resolve_market_path(
+            type_id=type_id, types=types, market_groups=market_groups
+        )
+        type_record = types[type_id]
         rows.append(
             PriceSummaryRow(
                 type_id=type_id,
-                type_name=type_record.name,
-                market_group_id=type_record.market_group_id,
-                market_group_name=group.name if group is not None else None,
-                market_path_ids=group.int_path if group is not None else None,
-                market_path_names=group.str_path if group is not None else None,
+                type_name=type_record.name.en,
+                market_group_id=group_id,
+                market_group_name=group_name,
+                market_path_ids=path_ids,
+                market_path_names=path_names,
                 buy_summary=_collect_metrics(
                     summary=sides.buy_summary,
                     type_id=type_id,
@@ -186,7 +176,7 @@ def collect_price_summaries(
 
     expiry = summaries.argus_expires_at or summaries.expires_at
     return PriceSummariesReport(
-        schema_version=2,
+        schema_version=3,
         scope="region" if summaries.system_id is None else "system",
         region_id=summaries.region_id,
         region_name=region_name,
@@ -198,6 +188,7 @@ def collect_price_summaries(
         expires_at=summaries.expires_at,
         argus_expires_at=summaries.argus_expires_at,
         generated_at=generated_at.format_iso(),
+        static_release_id=static_release_id,
         is_stale=Instant.parse_iso(expiry) <= generated_at
         if expiry is not None
         else None,
