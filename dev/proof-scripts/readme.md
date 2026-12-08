@@ -10,6 +10,8 @@ Refactoring the application does not require updating a proof script unless it
 is still useful. Use the current application code, maintained tests, and
 documentation as the source of truth.
 
+This readme should only be updated to revise the general instructions for the proof-scripts directory.
+
 ## Running scripts
 
 Run Python scripts from the project root with `uv run` so they use the
