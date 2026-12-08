@@ -35,7 +35,6 @@ APP_NAMESPACE = uuid5(NAMESPACE_DNS, __app_name__)
 ENV_PREFIX = __app_name__.replace(".", "_").replace("-", "_").upper() + "_"
 SETTINGS_KEY = ENV_PREFIX + "SETTINGS"
 TOML_SETTINGS_FILE = f"{__app_name__}.toml"
-ESD_MIN_BUILD = 0
 
 
 @dataclass(slots=True)
@@ -46,8 +45,6 @@ class EveArgusSettings:
     """The directory where the application stores its data and logs."""
     logging_directory: Path
     """The directory where the application stores its log files."""
-    static_database_store: Path
-    """The path to the static database directory used by the application."""
     argus_dynamic_database: Path
     """The path to the Argus dynamic database file used by the application."""
     market_orders_database: Path
@@ -61,10 +58,6 @@ class EveArgusSettings:
     compatibility_date: str | None = None
     """The date used for ESI compatibility checks, in YYYY-MM-DD format. If None, the 
     most recent valid date is used."""
-    esd_min_build: int = ESD_MIN_BUILD
-    """The minimum build of the Eve Static Data package required by the application."""
-    static_database_build_number: int | None = None
-    """The build number of the static database. if None, use the latest available build."""
     character_id: int | None = None
     """The default character ID associated with the application, if applicable."""
     corporation_id: int | None = None
@@ -104,15 +97,6 @@ class RateLimitSettings(BaseModel):
     """The time period over which the maximum rate is applied."""
 
 
-class DataSourcesSettings(BaseModel):
-    """Settings for data sources used by the application."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    build_number: int | None = Field(default=None)
-    """The build number of the static database to use. If None, the latest available build will be used."""
-
-
 class DefaultIdsSettings(BaseModel):
     """Settings for default IDs associated with the application."""
 
@@ -134,9 +118,6 @@ class EveArgusTomlSettings(BaseModel):
 
     rate_limit: RateLimitSettings = Field(default_factory=RateLimitSettings)
     """The rate limit settings for ESI requests."""
-
-    data_sources: DataSourcesSettings = Field(default_factory=DataSourcesSettings)
-    """The data sources settings for the application."""
 
     default_ids: DefaultIdsSettings = Field(default_factory=DefaultIdsSettings)
     """The default IDs settings for the application."""
@@ -169,11 +150,18 @@ def _load_toml_settings(toml_file: Path) -> EveArgusTomlSettings:
         except Exception as e:
             logger.error("Failed to read TOML file '%s': %s", toml_file, e)
             raise e
+    if "data_sources" in toml_data:
+        raise ValueError(
+            f"Remove the obsolete [data_sources] section from '{toml_file}'. "
+            "Argus now uses the current release in eve-static-db.sqlite; "
+            "initialize it with 'eve-argus static create --download' or "
+            "'eve-argus static create --from <release-directory>'. "
+            "Existing static stores are not modified."
+        )
     try:
         toml_settings = EveArgusTomlSettings.model_validate(toml_data)
     except Exception as e:
         logger.error("Failed to load TOML settings from '%s': %s", toml_file, e)
-        # FIXME Use an argus specific exception instead of ValueError, include possible solutions.
         raise ValueError(f"Failed to load TOML settings from '{toml_file}': {e}") from e
     return toml_settings
 
@@ -214,7 +202,6 @@ def _initialize_settings(application_directory: Path) -> EveArgusSettings:
     settings = EveArgusSettings(
         application_directory=application_directory,
         logging_directory=application_directory / "logs",
-        static_database_store=application_directory / "static-db-store",
         argus_dynamic_database=application_directory / "argus-dynamic-db.sqlite",
         market_orders_database=application_directory / "market-orders-db.sqlite",
         market_history_database=application_directory / "market-history-db.sqlite",
@@ -228,7 +215,6 @@ def _initialize_settings(application_directory: Path) -> EveArgusSettings:
     # Ensure that the application directories exist.
     settings.application_directory.mkdir(parents=True, exist_ok=True)
     settings.logging_directory.mkdir(parents=True, exist_ok=True)
-    settings.static_database_store.mkdir(parents=True, exist_ok=True)
     _ensure_toml_settings_file(application_directory)
 
     # Apply TOML settings if available.
@@ -261,7 +247,6 @@ def _apply_toml_settings(
     """Apply TOML settings to the runtime settings."""
     settings.eve_link_settings.max_rate = toml_settings.rate_limit.max_rate
     settings.eve_link_settings.time_period = toml_settings.rate_limit.time_period
-    settings.static_database_build_number = toml_settings.data_sources.build_number
     settings.character_id = toml_settings.default_ids.character_id
     settings.corporation_id = toml_settings.default_ids.corporation_id
     settings.credential_id = toml_settings.default_ids.credential_id

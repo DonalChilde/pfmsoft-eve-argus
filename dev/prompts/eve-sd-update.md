@@ -220,6 +220,19 @@ database and replace old configuration.
    candidate generated converters on representative records, including
    missing, null, and unexpected fields; decide how schema drift is detected
    and handled for used datasets.
+
+   Benchmark observation, after removing the old derived store: an isolated
+   copy of release `20261207T110646Z` contained 53,959 type records. One
+   warm-cache run of `get_records` took 0.450 s and peaked at 480 MiB RSS;
+   consuming pages of 1,000 took 0.928 s and 103 MiB, and pages of 5,000
+   took 0.501 s and 164 MiB. All three had the same count and key sum. These
+   are process peaks including imports, not incremental allocations. Paged
+   consumption saves memory only where callers need not retain all records.
+   The type export took 1.351 s and 380 MiB; market-group export took 0.044 s
+   and 93 MiB. A price-summary report using three synthetic market orders
+   took 0.517 s and 496 MiB. These single-run results are indicative, not
+   performance guarantees or measurements of a full-sized market snapshot.
+   No comparable old-store baseline was available.
 3. Implement the chosen access and lifecycle boundary with `SdeDatabase.open`
    for an existing database, proper connection cleanup, and a single resolved
    release ID passed to every dataset read in one operation. Handle missing

@@ -205,7 +205,9 @@ def reset(
                         progress=show_download_progress,
                     ) as database:
                         release_id = database.get_release().release_id
-                        rebuild_market_groups(database, change.connection)
+                        rebuild_market_groups(
+                            database, change.connection, validate_unchanged=True
+                        )
                 _check_sidecars(staged)
                 _check_sidecars(path)
                 os.replace(staged, path)

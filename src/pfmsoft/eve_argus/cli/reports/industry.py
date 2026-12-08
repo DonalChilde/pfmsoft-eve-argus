@@ -9,13 +9,11 @@ from typing import Annotated
 
 import typer
 from jinja2 import TemplateError
+from pfmsoft.eve_sd.errors import SdeError
 from rich.console import Console
 
-from pfmsoft.eve_argus.cli.helpers import (
-    get_eve_argus_settings_from_context,
-    get_static_database_path,
-)
-from pfmsoft.eve_argus.cli.reports._industry_inputs import DatabasePaths, read_inputs
+from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
+from pfmsoft.eve_argus.cli.reports._industry_inputs import read_inputs
 from pfmsoft.eve_argus.helpers.file_safe_string import file_safe_string
 from pfmsoft.eve_argus.helpers.timing import log_timing_block
 from pfmsoft.eve_argus.reports.industry import build_report
@@ -168,11 +166,7 @@ def industry(
             logger=logger, label="industry.read_inputs", level=logging.INFO
         ):
             data, selected = read_inputs(
-                DatabasePaths(
-                    static=get_static_database_path(settings),
-                    dynamic=settings.argus_dynamic_database,
-                    history=settings.market_history_database,
-                ),
+                settings,
                 corporation_id=resolved_id,
                 system_id=system_id,
                 generated_at=generated_at,
@@ -218,7 +212,7 @@ def industry(
         paths = write_reports(
             report, destination=destination, overwrite=overwrite, markdown=markdown
         )
-    except (OSError, sqlite3.Error, ValueError, TemplateError) as error:
+    except (OSError, sqlite3.Error, ValueError, TemplateError, SdeError) as error:
         logger.error("Industry report failed: %s", error)
         errors.print(f"Error: {error}", markup=False, soft_wrap=True)
         raise typer.Exit(code=1) from error

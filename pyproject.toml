@@ -41,6 +41,7 @@ pfmsoft-api-request = false
 pfmsoft-eve-auth-manager = false
 
 [tool.pytest.ini_options]
+testpaths = ["tests"]
 pythonpath = "src"
 log_file = "dev/pytest-logs/tests.log"
 log_file_date_format = "%Y-%m-%dT%H:%M:%S.%f%z"

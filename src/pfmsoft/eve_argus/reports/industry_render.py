@@ -50,6 +50,7 @@ def render_csv(report: Report) -> str:
         item = report.data.items[plan.type_id]
         bp = report.data.blueprints[plan.nodes[0].blueprint_id] if plan.nodes else None
         row: dict[str, object] = {
+            "static_release_id": report.data.static_release_id,
             "type_id": plan.type_id,
             "name": item.name,
             "production_strategy": plan.strategy,
@@ -138,6 +139,7 @@ def render_csv(report: Report) -> str:
 def render_pi_procurement_csv(report: Report) -> str:
     """Export whole-cycle purchases/stock separately from steady profitability."""
     fields: tuple[str, ...] = (
+        "static_release_id",
         "product_type_id",
         "product_name",
         "production_strategy",
@@ -176,6 +178,7 @@ def render_pi_procurement_csv(report: Report) -> str:
         if config is None:
             raise ValueError("PI procurement requires factory configuration.")
         base: dict[str, object] = {
+            "static_release_id": report.data.static_release_id,
             "product_type_id": plan.type_id,
             "product_name": item_name(report, plan.type_id),
             "production_strategy": plan.strategy,

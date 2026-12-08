@@ -334,12 +334,60 @@ def test_reset_same_release_does_not_rebuild(
     assert _invoke(settings, "create", "--from", str(source)).exit_code == 0
 
     with patch(
-        "pfmsoft.eve_argus.static.derived_market_groups.derive_market_groups",
+        "pfmsoft.eve_argus.static.derived_market_groups.store_market_groups",
         side_effect=AssertionError("unexpected rebuild"),
     ):
         result = _invoke(settings, "reset", "--from", str(source))
 
     assert result.exit_code == 0, result.output
+
+
+@pytest.mark.parametrize(
+    ("dataset", "damage"),
+    [
+        ("marketGroups", "invalid"),
+        ("marketGroups", "changed"),
+        ("types", "invalid"),
+        ("types", "changed"),
+    ],
+)
+def test_reset_same_release_validates_staged_data(
+    settings: EveArgusSettings, tmp_path: Path, *, dataset: str, damage: str
+) -> None:
+    """Reject invalid records and changed derived paths for an unchanged release."""
+    source = _release(tmp_path, day=1, group_name="Old")
+    assert _invoke(settings, "create", "--from", str(source)).exit_code == 0
+    if dataset == "marketGroups":
+        record = {
+            "marketGroupID": 1,
+            "name": {"en": "Changed" if damage == "changed" else "Old"},
+            "hasTypes": "invalid" if damage == "invalid" else True,
+        }
+    else:
+        record = {
+            "typeID": 34,
+            "groupID": "invalid" if damage == "invalid" else 1,
+            "name": {"en": "Tritanium"},
+            "marketGroupID": 1,
+            "published": False if damage == "changed" else True,
+        }
+    (source / "data" / f"{dataset}.jsonl").write_text(json.dumps(record) + "\n")
+
+    result = _invoke(settings, "reset", "--from", str(source))
+
+    assert result.exit_code != 0
+    assert result.stdout == ""
+    assert source.name in result.stderr
+    expected_dataset = dataset if damage == "invalid" else "marketGroups"
+    assert expected_dataset in result.stderr
+    with open_snapshot(settings) as snapshot:
+        assert (
+            snapshot.records("marketGroups", converter=converters.marketGroups)[0][
+                1
+            ].name.en
+            == "Old"
+        )
+        assert snapshot.market_groups()[1].path_names == ("Old",)
 
 
 @pytest.mark.parametrize("failure", ["sidecar", "replacement", "source"])

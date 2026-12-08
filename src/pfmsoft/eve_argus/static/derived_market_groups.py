@@ -202,18 +202,23 @@ def load_market_groups(
 
 
 def rebuild_market_groups(
-    database: SdeDatabase, connection: sqlite3.Connection
+    database: SdeDatabase,
+    connection: sqlite3.Connection,
+    *,
+    validate_unchanged: bool = False,
 ) -> None:
     """Rebuild the cache for the current SDE release if it has changed.
 
     The caller must serialize release changes and cache rebuilds. The dynamic
-    connection must have the dynamic schema.
+    connection must have the dynamic schema. When validating a staged reset,
+    compare an unchanged release's derived data without rewriting its cache.
     """
     release_id = database.get_release().release_id
     state = connection.execute(
         "SELECT release_id FROM sde_market_groups_state WHERE singleton = 1"
     ).fetchone()
-    if state is not None and state[0] == release_id:
+    unchanged = state is not None and state[0] == release_id
+    if unchanged and not validate_unchanged:
         return
 
     try:
@@ -242,4 +247,11 @@ def rebuild_market_groups(
             f"Static release changed from {release_id} to {current_release} "
             "while deriving market groups"
         )
-    store_market_groups(connection, release_id=release_id, groups=groups)
+    if unchanged:
+        if load_market_groups(connection, release_id=release_id) != groups:
+            raise ValueError(
+                f"Staged marketGroups data for release {release_id} does not match "
+                "the existing derived cache. Use a complete, consistent release."
+            )
+    else:
+        store_market_groups(connection, release_id=release_id, groups=groups)

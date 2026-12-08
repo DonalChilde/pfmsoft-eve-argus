@@ -2,15 +2,14 @@
 
 ## Static database access
 
-The eve-sd 0.6.0 migration is in progress. The generated msgspec package in
+Argus uses eve-sd 0.6.0. The generated msgspec package in
 [`esd/eve_sde_msgspec`](src/pfmsoft/eve_argus/esd/eve_sde_msgspec) represents
 SDE release `20261207T110646Z`. The lifecycle commands manage
 `eve-static-db.sqlite` in the application directory and rebuild a
 release-keyed market-group cache in the dynamic database. Market-group and type
 exports, market-order and market-history selection, and the price, history, planetary
-operations, station trades, hub trades, scrapmetal, corporation-blueprints, and
-corporation-jobs reports use the new database. Some consumers, including the
-industry report, still use the legacy store and have not yet been migrated.
+operations, station trades, hub trades, scrapmetal, corporation-blueprints,
+corporation-jobs, and industry reports use the new database.
 
 ```bash
 uv run eve-argus static create --download
@@ -32,20 +31,25 @@ release files do not identify their tenant; supply files for the database's
 tenant. Use only Argus commands to modify the Argus static database. The
 standalone eve-sd CLI can still download release files separately.
 
-Argus static CLI commands serialize through the dynamic database. Until all
-consumers are migrated to that coordination, close other programs and database
-connections before resetting, including read-only SQLite connections: a reader
-need not create a sidecar file. Reset also refuses existing SQLite sidecars.
+Existing installations must remove the obsolete `[data_sources]` section,
+including any `build_number` setting, from their Argus TOML configuration.
+Argus does not modify or import the old `static-db-store`; create the new
+release database using one of the commands above.
+
+Argus static CLI commands serialize through the dynamic database. Close other
+programs and database connections before resetting, including read-only SQLite
+connections: a reader need not create a sidecar file. Reset also refuses existing
+SQLite sidecars.
 The new `open_snapshot` access boundary pins the current release under that
 same lock, validates requested records, and rejects a derived cache from
 another release. Consumers must finish using it before the context closes; any
 dynamic writes made in the context must use its connection without committing
-or rolling back it independently. Other consumers have not yet been migrated
-to this boundary.
+or rolling back it independently.
 If a sync or rollback changes the current release but rebuilding fails, the
 command reports the active release; correct the issue or explicitly roll back
-to a compatible retained release. A reset validates its staged database before
-replacement. A failure after replacement may require the same manual recovery.
+to a compatible retained release. A reset validates its staged market-group data before replacement, including
+when the release ID is unchanged. A failure after replacement may require the
+same manual recovery.
 
 To update the generated models, use a populated eve-sd database:
 
@@ -60,27 +64,9 @@ Copy the resulting `eve_sde_msgspec` package into
 application tests. Review changes affecting datasets Argus uses. Model updates
 are released in a new Argus point version.
 
-The legacy static database access layer, still used by unmigrated consumers,
-follows the same separation as market history. Some legacy import modules are
-incompatible with eve-sd 0.6.0 and remain to be replaced:
-
-- [static.read](src/pfmsoft/eve_argus/static/read.py) executes read queries and
-  returns typed datasets, for example `read.types(connection)`. Types, groups,
-  and categories default to published records; use `only_published=False` to
-  include unpublished records. Type records include `category_id` from their
-  linked group, regardless of the group's publication status. Reading a type
-  whose group is missing raises `sqlite3.IntegrityError`.
-- [static.write](src/pfmsoft/eve_argus/static/write.py) writes validated ESD
-  datasets, for example `write.types(connection, dataset=types)`. Writers with
-  localized fields accept `language=LanguageEnum.EN` by default. Industry
-  activities use the existing `write.industrial_activities` entry point.
-- [static.util](src/pfmsoft/eve_argus/static/util.py) provides
-  `load_table_definitions()` for schema initialization.
-
-The former `static.query_helpers` module has been removed. Use the read/write
-entry points without `get_`/`write_` prefixes and pass writer datasets by keyword.
-Generic metadata operations remain unsupported; use `read.sde_metadata` and
-`write.sde_metadata` for SDE build metadata.
+Historical proof scripts may still refer to the retired static SQL store and
+are not supported against the release database. The default pytest suite runs
+the maintained tests under `tests/`, not historical proof-script tests.
 
 ## Planetary Industry operations and unit costs
 
@@ -815,7 +801,8 @@ BPOs only, `--me` and `--te` default to 10 and 20. The unowned eligibility
 heuristic is not proof that a BPO can be purchased; its purchase and research costs
 are excluded.
 
-Import static data with `eve-argus static import-db --from <eve-sd.sqlite>` and
+Initialize static data with `eve-argus static create --download` (or
+`eve-argus static create --from <sde-directory>`) and
 populate snapshots separately using `fetch corporation-blueprints`, `fetch
 markets-prices`, `fetch industry-systems`, `fetch market-orders --hubs`, and
 `fetch market-history --hubs --industry-types`. A missing required snapshot fails;
