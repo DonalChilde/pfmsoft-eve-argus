@@ -1,12 +1,33 @@
-# proof-scripts
+# Development proof scripts
 
-This directory contains scripts that prove the operation of various components of eve-argus during development. Because they are not necessarily up to date with the current code, do not assume that they represent the current direction of efforts. Proof-scritps may or may not be uodated after project code refactors.
+This directory holds scripts used during development to explore or demonstrate
+how parts of eve-argus behave. They are experimental development aids, not
+supported CLI commands or authoritative documentation of the application's
+current behavior or design.
 
-The python scripts are expected to be run with `uv run` from the project root directory, so that the dev env settings are used.
+Proof scripts can be incomplete or out of date after application changes.
+Refactoring the application does not require updating a proof script unless it
+is still useful. Use the current application code, maintained tests, and
+documentation as the source of truth.
 
-The proof-scripts directory has the following common-use subdirectories:
+## Running scripts
 
-- tests - Any tests that directly relate to proof-scripts. proof script tests should not go in the project tests directory, because proof scripts are used for development, and might be erased or changed.
-- logging - Log files related to proof scripts.
-- proof-output - a directory that can be used for proof-script output. sub directories are used to separate the output of the various scripts.
-- docs - Any generated docs, plans, or expanded explainations for proof scripts can be placed here.
+Run Python scripts from the project root with `uv run` so they use the
+project's development environment and settings. For example:
+
+```shell
+uv run python dev/proof-scripts/<script-name>.py
+```
+
+Check the script itself for any specific arguments or prerequisites.
+
+## Directory layout
+
+- `tests/` - Tests specific to the proof scripts. Put durable application
+  regression tests in the project-level `tests/` directory instead.
+- `logging/` - Log files produced by proof scripts.
+- `proof-output/` - Generated output, organized into per-script subdirectories.
+- `docs/` - Supporting notes, plans, or generated documentation for proof work.
+
+Contents of these subdirectories are ignored by Git, so do not treat local
+outputs or notes as shared or durable project documentation.
