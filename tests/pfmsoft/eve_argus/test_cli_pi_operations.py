@@ -10,8 +10,8 @@ from unittest.mock import Mock
 import pytest
 from typer.testing import CliRunner
 
+from pfmsoft.eve_argus.application import planetary_operations as operation
 from pfmsoft.eve_argus.cli import app
-from pfmsoft.eve_argus.cli.reports import planetary_operations as command
 from pfmsoft.eve_argus.dynamic.models import MarketOrderRecord, MarketOrdersResponse
 from pfmsoft.eve_argus.eve_sde_msgspec.models import Localized, TypesRecord
 from pfmsoft.eve_argus.pi.catalog import load_catalog
@@ -75,14 +75,17 @@ def test_standalone_report_uses_latest_orders_and_keeps_scope_separate(
         assert response_id == 7
         return orders if type_id == 2393 else ()
 
-    connection = Mock(side_effect=lambda *args, **kwargs: nullcontext(object()))
-    monkeypatch.setattr(command, "db_connection_manager", connection)
+    def connection_context(*_args: object, **_kwargs: object) -> nullcontext[object]:
+        return nullcontext(object())
+
+    connection = Mock(side_effect=connection_context)
+    monkeypatch.setattr(operation, "db_connection_manager", connection)
     monkeypatch.setattr(
-        command.dynamic_read,
+        operation.dynamic_read,
         "market_orders_responses",
         Mock(return_value=(response, other_response)),
     )
-    monkeypatch.setattr(command.dynamic_read, "market_orders_filtered", filtered)
+    monkeypatch.setattr(operation.dynamic_read, "market_orders_filtered", filtered)
     snapshot = Mock()
     snapshot.release_id = "20260101T000000Z"
     snapshot.records.return_value = [
@@ -93,7 +96,11 @@ def test_standalone_report_uses_latest_orders_and_keeps_scope_separate(
         for type_id, material in catalog.items()
     ]
     snapshot.market_groups.return_value = {}
-    monkeypatch.setattr(command, "open_snapshot", lambda _: nullcontext(snapshot))
+
+    def static_context(_settings: EveArgusSettings) -> nullcontext[Mock]:
+        return nullcontext(snapshot)
+
+    monkeypatch.setattr(operation, "open_snapshot", static_context)
 
     output = tmp_path / "operations.html"
     original = tmp_path / "index.html"
@@ -203,7 +210,7 @@ def test_missing_orders_does_not_create_output(
     settings = Mock(spec=EveArgusSettings)
     settings.argus_dynamic_database = tmp_path / "missing.db"
     connection = Mock()
-    monkeypatch.setattr(command, "db_connection_manager", connection)
+    monkeypatch.setattr(operation, "db_connection_manager", connection)
     output = tmp_path / "new" / "operations.html"
     result = CliRunner().invoke(
         app,

@@ -13,6 +13,7 @@ from unittest.mock import Mock
 
 import pytest
 from typer.testing import CliRunner, Result
+from whenever import Instant
 
 from pfmsoft.eve_argus.cli import app
 from pfmsoft.eve_argus.dynamic import read, util
@@ -253,6 +254,10 @@ def test_planetary_operations_uses_real_release_snapshot(
     ],
 ) -> None:
     """Keep embedded PI reports tied to the same actual SDE release."""
+    from pfmsoft.eve_argus.application.planetary_operations import (
+        collect_planetary_operations,
+    )
+
     dynamic_path = tmp_path / "dynamic.sqlite"
     with closing(sqlite3.connect(dynamic_path)) as connection:
         connection.executescript(util.load_table_definitions())
@@ -291,6 +296,9 @@ def test_planetary_operations_uses_real_release_snapshot(
             connection.execute(
                 "UPDATE market_orders SET type_id = 2393 WHERE type_id = 34"
             )
+    report = collect_planetary_operations(settings)
+    assert all(row.average_price is None for row in report.history.records)
+    assert not settings.market_history_database.exists()
     output = tmp_path / "operations.html"
 
     result = CliRunner().invoke(
@@ -307,6 +315,116 @@ def test_planetary_operations_uses_real_release_snapshot(
         for key in ("jita", "forge-prices", "forge-history")
     } == {"20260101T000000Z"}
     assert any(row["type_id"] == 2393 for row in reports["jita"]["records"])
+
+
+def test_planetary_operations_api_collects_history_and_price_scopes(
+    tmp_path: Path,
+    make_report_sde: Callable[
+        [Path, dict[str, tuple[str, list[dict[str, object]]]]], Path
+    ],
+) -> None:
+    """Applications receive a consistent report without writing or fetching."""
+    from decimal import Decimal
+
+    from pfmsoft.eve_argus.application.planetary_operations import (
+        collect_planetary_operations,
+    )
+    from pfmsoft.eve_argus.market_history import util as history_util
+
+    dynamic_path = tmp_path / "dynamic.sqlite"
+    with closing(sqlite3.connect(dynamic_path)) as connection:
+        connection.executescript(util.load_table_definitions())
+    catalog = load_catalog()
+    static_path = make_report_sde(
+        dynamic_path,
+        {
+            "marketGroups": ("marketGroupID", []),
+            "types": (
+                "typeID",
+                [
+                    {
+                        "typeID": type_id,
+                        "groupID": 1,
+                        "name": {"en": material.name},
+                        "published": True,
+                    }
+                    for type_id, material in catalog.items()
+                ],
+            ),
+        },
+    )
+    settings = Mock(spec=EveArgusSettings)
+    settings.application_directory = tmp_path
+    settings.eve_link_settings = get_settings(tmp_path).eve_link_settings
+    settings.argus_dynamic_database = dynamic_path
+    settings.market_history_database = tmp_path / "history.sqlite"
+    environment = Environment(
+        settings=cast(EveArgusSettings, settings),
+        dynamic_path=dynamic_path,
+        static_path=static_path,
+    )
+    save(environment)
+    with closing(sqlite3.connect(dynamic_path)) as connection, connection:
+        connection.execute("UPDATE market_orders SET type_id = 2393 WHERE type_id = 34")
+    with closing(sqlite3.connect(settings.market_history_database)) as history:
+        history.executescript(history_util.load_table_definitions())
+        history.execute(
+            """INSERT INTO market_history (
+                received_at, expires_at, region_id, type_id, average, date_,
+                highest, lowest, order_count, volume
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                RECEIVED,
+                "2026-11-18T00:00:00Z",
+                MARKET_HUBS[0].region_id,
+                2393,
+                12345,
+                "2026-10-17",
+                15000,
+                10000,
+                5,
+                10,
+            ),
+        )
+        history.commit()
+    timestamp = Instant.parse_iso("2026-10-18T00:00:00Z")
+
+    report = collect_planetary_operations(settings, generated_at=timestamp)
+
+    assert len(report.materials) == len(catalog)
+    assert {
+        report.jita.static_release_id,
+        report.forge.static_release_id,
+        report.history.static_release_id,
+    } == {"20260101T000000Z"}
+    assert {
+        report.jita.generated_at,
+        report.forge.generated_at,
+        report.history.generated_at,
+    } == {timestamp.format_iso()}
+    assert next(
+        row for row in report.history.records if row.type_id == 2393
+    ).average_price == Decimal("123.45")
+    assert any(row.type_id == 2393 for row in report.jita.records)
+    assert not list(tmp_path.glob("*.html"))
+
+
+@pytest.mark.parametrize("create_database", [False, True])
+def test_planetary_operations_api_requires_stored_orders(
+    tmp_path: Path, create_database: bool
+) -> None:
+    """Missing order inputs fail explicitly rather than generating an empty report."""
+    from pfmsoft.eve_argus.application.planetary_operations import (
+        collect_planetary_operations,
+    )
+
+    settings = Mock(spec=EveArgusSettings)
+    settings.argus_dynamic_database = tmp_path / "dynamic.sqlite"
+    if create_database:
+        with closing(sqlite3.connect(settings.argus_dynamic_database)) as connection:
+            connection.executescript(util.load_table_definitions())
+    with pytest.raises(ValueError, match="fetch market-orders --region-id 10000002"):
+        collect_planetary_operations(settings)
 
 
 def test_price_summaries_region_and_system_are_distinct_scopes(

@@ -223,6 +223,22 @@ Forge history windows where available. `--overwrite` replaces an existing
 report; `--quiet` keeps warnings and errors visible.
 Its embedded price and history reports include the current static release ID.
 
+Python callers can collect the same structured inputs without writing HTML:
+
+```python
+from pfmsoft.eve_argus.application.planetary_operations import (
+    collect_planetary_operations,
+)
+
+report = collect_planetary_operations(settings)
+```
+
+The collector opens and closes its own read-only order/history connections and
+release-pinned static snapshot. The snapshot holds the dynamic database's
+static lifecycle write lock during collection. It requires stored The Forge
+orders; missing history produces empty history rows. An optional `generated_at`
+controls freshness checks.
+
 Factory Planner compares two colony layouts using the workbook's building and
 link budgets. Change the Command Center, planet radius, optional extra link
 distance, and building counts to see CPU, powergrid, and setup cost update.
