@@ -1,7 +1,5 @@
 {
-  "python.autoComplete.extraPaths": [
-    "./src"
-  ],
+  "python.autoComplete.extraPaths": ["./src"],
   "python.testing.unittestEnabled": false,
   "python.testing.pytestEnabled": true,
   "python.testing.cwd": "${workspaceFolder}",
@@ -12,28 +10,21 @@
     "--cov-report=xml:coverage.xml"
   ],
   "[git-commit]": {
-    "editor.rulers": [
-      50
-    ]
+    "editor.rulers": [50]
   },
   "[toml]": {
     "editor.defaultFormatter": "tamasfe.even-better-toml",
     "editor.formatOnSave": true
-},
+  },
   "[python]": {
-    "editor.rulers": [
-      88,
-      120
-    ],
+    "editor.rulers": [88, 120],
     "editor.formatOnSave": true,
     "editor.codeActionsOnSave": {
       "source.organizeImports.ruff": "always"
     },
-    "editor.defaultFormatter": "charliermarsh.ruff",
+    "editor.defaultFormatter": "charliermarsh.ruff"
   },
-  "python.analysis.extraPaths": [
-    "./src"
-  ],
+  "python.analysis.extraPaths": ["./src"],
   "editor.quickSuggestions": {
     "comments": "on"
   },
@@ -42,5 +33,10 @@
   "[markdown]": {
     "editor.defaultFormatter": "esbenp.prettier-vscode",
     "editor.formatOnSave": true
-  }
+  },
+  "github.copilot.chat.commitMessageGeneration.instructions": [
+    {
+      "file": "COMMIT.md"
+    }
+  ]
 }
