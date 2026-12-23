@@ -104,6 +104,46 @@ Historical proof scripts may still refer to the retired static SQL store and
 are not supported against the release database. The default pytest suite runs
 the maintained tests under `tests/`, not historical proof-script tests.
 
+## Reusable market operations
+
+`collect_history_summaries()` reads stored history and the current static
+release and returns typed reports without writing files:
+
+```python
+from pfmsoft.eve_argus.application.history_summary import collect_history_summaries
+from pfmsoft.eve_argus.settings import get_settings
+
+settings = get_settings()
+reports = collect_history_summaries(settings, region_ids=(10000002,), period_days=10)
+```
+
+The operation opens and closes its own history connection and static snapshot.
+It preserves region order, removes duplicates, and raises an error for an
+unknown region or invalid options. An optional `on_event` callback receives
+typed `starting` and `empty` events; stale-history status is part of each
+report row. Input databases must already be populated and the derived
+market-group cache must match the current static release.
+
+For market orders, open `EveArgusResources` and call `fetch_market_orders()`
+within the same async context:
+
+```python
+from pfmsoft.eve_argus.application.market_orders import fetch_market_orders
+from pfmsoft.eve_argus.eve_argus import EveArgusResources
+
+async with EveArgusResources(settings) as resources:
+    results = await fetch_market_orders(
+        resources,
+        region_ids=(10000002,),
+        compatibility_date=settings.compatibility_date,
+    )
+```
+
+The caller owns the resource context. The operation returns one typed result
+per processed region, stops on a failed update or missing response, and emits
+optional typed progress events. Inspect each result's update status and
+`order_count`; no terminal output or file export is performed.
+
 ## Planetary Industry operations and unit costs
 
 To generate the Planetary Industry report, run:

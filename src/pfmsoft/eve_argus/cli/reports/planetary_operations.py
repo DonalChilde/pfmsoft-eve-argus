@@ -12,8 +12,8 @@ from pfmsoft.eve_sd.errors import SdeError
 from rich.console import Console
 from whenever import Instant
 
+from pfmsoft.eve_argus.application.history_summary import read_history_summary_inputs
 from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
-from pfmsoft.eve_argus.cli.reports.history_summary import _history_inputs
 from pfmsoft.eve_argus.dynamic import read as dynamic_read
 from pfmsoft.eve_argus.dynamic.models import BuySellOrders, MarketOrdersDataset
 from pfmsoft.eve_argus.dynamic.order_summary import calculate_dataset_summaries
@@ -101,7 +101,7 @@ def _collect_report(settings: EveArgusSettings) -> PiOperationsReport:
             history = stack.enter_context(
                 db_connection_manager(history_path, read_only=True)
             )
-            history_inputs = _history_inputs(
+            history_inputs = read_history_summary_inputs(
                 connection=history,
                 region_id=hub.region_id,
                 type_ids=tuple(catalog),

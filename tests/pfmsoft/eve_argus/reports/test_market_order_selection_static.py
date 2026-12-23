@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from typer.testing import CliRunner
 
+from pfmsoft.eve_argus.application import market_orders as operation
 from pfmsoft.eve_argus.cli import app
 from pfmsoft.eve_argus.cli.fetch import region_orders
 from pfmsoft.eve_argus.dynamic import util
@@ -115,8 +116,8 @@ def test_selection_uses_current_release_before_fetching(
         )
 
     updater = AsyncMock(side_effect=update)
-    monkeypatch.setattr(region_orders, "update_market_orders", updater)
-    monkeypatch.setattr(region_orders.read, "market_order_count", Mock(return_value=0))
+    monkeypatch.setattr(operation, "update_market_orders", updater)
+    monkeypatch.setattr(operation.read, "market_order_count", Mock(return_value=0))
     selection = tmp_path / "selection.json"
     selection.write_text(json.dumps({"region_ids": [selected_id]}))
 

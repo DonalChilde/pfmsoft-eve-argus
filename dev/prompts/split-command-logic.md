@@ -152,8 +152,18 @@ settings pattern.
 - The obsolete generated-model package has been removed. Test scratch files
   belong under the existing ignored `dev/tmp` directory, not elsewhere in
   the worktree.
-- Preparing the integrated app's static database remains pending; generating
-  models through another `eve-sd` instance does not populate that database.
+- The user reports that the integrated app's static database is now populated.
+- The history-summary vertical slice now has a presentation-independent
+  application operation with release-pinned reads, typed results and progress
+  events. The CLI remains responsible for rendering and file output.
+- Market-order fetching now has an async application operation over
+  caller-owned `EveArgusResources`, returning per-region results and optional
+  typed progress events. It processes unique regions in order and stops after
+  a failed update or missing response. The CLI owns selection-file validation,
+  resource lifetime, terminal reporting, and exit status.
+- After these two vertical slices, 1,229 tests pass when excluding the
+  unrelated missing performance-proof script; targeted lint, formatting, and
+  Pylance diagnostics pass.
 - Market-app extraction, managed-mode support, and the future server adapter
   remain later work.
 

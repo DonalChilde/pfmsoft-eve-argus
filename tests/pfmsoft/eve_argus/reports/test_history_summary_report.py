@@ -187,6 +187,88 @@ def invoke(environment: ReportEnvironment, destination: Path, *args: str) -> Res
     )
 
 
+def test_history_summary_api_returns_reports_without_writing_files(
+    environment: ReportEnvironment, tmp_path: Path
+) -> None:
+    """Collect release-pinned results directly and report empty regions as events."""
+    from pfmsoft.eve_argus.application.history_summary import (
+        collect_history_summaries,
+    )
+
+    events = []
+    generated_at = Instant.parse_iso("2026-11-02T18:00:00Z")
+    reports = collect_history_summaries(
+        environment.settings,
+        region_ids=(REGION_ID, MARKET_HUBS[1].region_id, REGION_ID),
+        period_days=3,
+        start_date="2026-10-20",
+        generated_at=generated_at,
+        on_event=events.append,
+    )
+
+    assert [report.region_id for report in reports] == [
+        REGION_ID,
+        MARKET_HUBS[1].region_id,
+    ]
+    assert reports[0].static_release_id == "20260101T000000Z"
+    assert reports[0].generated_at == generated_at.format_iso()
+    assert {row.type_id for row in reports[0].records} == {34, 35}
+    assert reports[1].records == ()
+    assert [(event.kind, event.region_id) for event in events] == [
+        ("starting", REGION_ID),
+        ("starting", MARKET_HUBS[1].region_id),
+        ("empty", MARKET_HUBS[1].region_id),
+    ]
+    assert not list(tmp_path.glob("history-summary-*"))
+
+
+def test_history_summary_api_rejects_unknown_region(
+    environment: ReportEnvironment,
+) -> None:
+    """Reject invalid regions without depending on the CLI or writing files."""
+    from pfmsoft.eve_argus.application.history_summary import (
+        InvalidHistoryRegionError,
+        collect_history_summaries,
+    )
+
+    events = []
+    with pytest.raises(InvalidHistoryRegionError, match="999"):
+        collect_history_summaries(
+            environment.settings, region_ids=(REGION_ID, 999), on_event=events.append
+        )
+    assert events == []
+
+
+@pytest.mark.parametrize(
+    ("region_ids", "period_days", "start_date"),
+    [
+        ((), 10, None),
+        ((REGION_ID,), 0, None),
+        ((REGION_ID,), 10, "2026-2-01"),
+        ((REGION_ID,), 10, "2026-11-03"),
+    ],
+)
+def test_history_summary_api_rejects_invalid_options(
+    environment: ReportEnvironment,
+    region_ids: tuple[int, ...],
+    period_days: int,
+    start_date: str | None,
+) -> None:
+    """Validate direct API requests independently of Typer's option checks."""
+    from pfmsoft.eve_argus.application.history_summary import (
+        collect_history_summaries,
+    )
+
+    with pytest.raises(ValueError):
+        collect_history_summaries(
+            environment.settings,
+            region_ids=region_ids,
+            period_days=period_days,
+            start_date=start_date,
+            generated_at=Instant.parse_iso("2026-11-02T18:00:00Z"),
+        )
+
+
 def test_history_summary_formats_keep_window_and_market_path(
     environment: ReportEnvironment, tmp_path: Path
 ) -> None:

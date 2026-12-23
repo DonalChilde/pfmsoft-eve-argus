@@ -1,5 +1,6 @@
 """Tests for regional and hub selection in the market-orders command."""
 
+import asyncio
 import json
 from contextlib import nullcontext
 from dataclasses import dataclass
@@ -9,6 +10,7 @@ from unittest.mock import AsyncMock, Mock, call
 import pytest
 from typer.testing import CliRunner
 
+from pfmsoft.eve_argus.application import market_orders as operation
 from pfmsoft.eve_argus.cli import app
 from pfmsoft.eve_argus.cli.fetch import region_orders as command
 from pfmsoft.eve_argus.dynamic.models import MarketOrdersResponse
@@ -16,6 +18,111 @@ from pfmsoft.eve_argus.eve_sde_msgspec import converters
 from pfmsoft.eve_argus.fetch_esi.update import UpdateResult, UpdateStatus
 from pfmsoft.eve_argus.models.market_hubs import MARKET_HUBS
 from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings
+
+
+def test_market_orders_api_stops_on_failure_and_preserves_results() -> None:
+    """Direct callers receive ordered events and the failure without CLI output."""
+    from pfmsoft.eve_argus.application.market_orders import (
+        MarketOrdersResult,
+        MarketOrdersStarted,
+        fetch_market_orders,
+    )
+
+    resources = Mock()
+    events = []
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        updater = AsyncMock(
+            return_value=UpdateResult(
+                status=UpdateStatus.FAILED,
+                previous_state=None,
+                failure_message="ESI unavailable",
+            )
+        )
+        monkeypatch.setattr(
+            "pfmsoft.eve_argus.application.market_orders.update_market_orders",
+            updater,
+        )
+        results = asyncio.run(
+            fetch_market_orders(
+                resources,
+                region_ids=(42, 42, 43),
+                compatibility_date="2026-01-01",
+                on_event=events.append,
+            )
+        )
+
+    assert len(results) == 1
+    assert results[0].region_id == 42
+    assert results[0].update.failure_message == "ESI unavailable"
+    assert results[0].order_count is None
+    assert isinstance(events[0], MarketOrdersStarted)
+    assert isinstance(events[1], MarketOrdersResult)
+    assert events[1] == results[0]
+    updater.assert_awaited_once_with(
+        resources.esi_link,
+        resources.argus_dynamic_db_connection,
+        region_id=42,
+        compatibility_date="2026-01-01",
+    )
+
+
+def test_market_orders_api_deduplicates_and_returns_order_counts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Direct callers receive each unique region's stored response and count."""
+    resources = Mock()
+    response = MarketOrdersResponse(
+        response_metadata_id=7,
+        received_at="2026-10-25T00:00:00Z",
+        expires_at=None,
+        argus_expires_at=None,
+        region_id=42,
+    )
+    updater = AsyncMock(
+        return_value=UpdateResult(status=UpdateStatus.SKIPPED, previous_state=response)
+    )
+    counter = Mock(return_value=4)
+    monkeypatch.setattr(operation, "update_market_orders", updater)
+    monkeypatch.setattr(operation.read, "market_order_count", counter)
+
+    results = asyncio.run(operation.fetch_market_orders(resources, region_ids=(42, 42)))
+
+    assert len(results) == 1
+    assert results[0].region_id == 42
+    assert results[0].update.status is UpdateStatus.SKIPPED
+    assert results[0].order_count == 4
+    updater.assert_awaited_once()
+    counter.assert_called_once_with(
+        resources.argus_dynamic_db_connection, response_metadata_id=7
+    )
+
+
+def test_market_orders_api_stops_on_missing_response(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Do not fetch later regions or count orders when a response is missing."""
+    resources = Mock()
+    updater = AsyncMock(
+        return_value=UpdateResult(status=UpdateStatus.UPDATED, previous_state=None)
+    )
+    counter = Mock()
+    monkeypatch.setattr(operation, "update_market_orders", updater)
+    monkeypatch.setattr(operation.read, "market_order_count", counter)
+
+    results = asyncio.run(operation.fetch_market_orders(resources, region_ids=(42, 43)))
+
+    assert len(results) == 1
+    assert results[0].order_count is None
+    updater.assert_awaited_once()
+    counter.assert_not_called()
+
+
+def test_market_orders_api_requires_regions() -> None:
+    """Reject an empty direct request before accessing any resources."""
+    resources = Mock()
+    with pytest.raises(ValueError, match="at least one region"):
+        asyncio.run(operation.fetch_market_orders(resources, region_ids=()))
+    assert resources.mock_calls == []
 
 
 @dataclass(slots=True, kw_only=True)
@@ -51,9 +158,9 @@ def environment(monkeypatch: pytest.MonkeyPatch) -> CommandEnvironment:
             status=UpdateStatus.UPDATED, previous_state=None, new_state=response
         )
     )
-    monkeypatch.setattr(command, "update_market_orders", updater)
+    monkeypatch.setattr(operation, "update_market_orders", updater)
     order_counter = Mock(return_value=12345)
-    monkeypatch.setattr(command.read, "market_order_count", order_counter)
+    monkeypatch.setattr(operation.read, "market_order_count", order_counter)
     return CommandEnvironment(
         settings=Mock(spec=EveArgusSettings),
         resources=resources,

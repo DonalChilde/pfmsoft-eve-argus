@@ -10,16 +10,21 @@ import typer
 from pfmsoft.eve_sd.errors import SdeError
 from rich.console import Console
 
+from pfmsoft.eve_argus.application.market_orders import (
+    MarketOrdersResult,
+    MarketOrdersStarted,
+)
+from pfmsoft.eve_argus.application.market_orders import (
+    fetch_market_orders as fetch_market_orders_operation,
+)
 from pfmsoft.eve_argus.cli.fetch._helpers import report_update_result
 from pfmsoft.eve_argus.cli.fetch._selection_file import (
     load_selection_file,
     validate_region_ids,
 )
 from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
-from pfmsoft.eve_argus.dynamic import read
 from pfmsoft.eve_argus.eve_argus import EveArgusResources
 from pfmsoft.eve_argus.eve_sde_msgspec import converters
-from pfmsoft.eve_argus.fetch_esi import update_market_orders
 from pfmsoft.eve_argus.fetch_esi.update import UpdateStatus
 from pfmsoft.eve_argus.models.market_hubs import MARKET_HUBS
 from pfmsoft.eve_argus.settings import EveArgusSettings
@@ -119,31 +124,33 @@ async def _fetch_region_orders(
     errors: Console,
 ) -> None:
     """Fetch selected regions with shared resources and report update results."""
+
+    def report_progress(event: MarketOrdersStarted | MarketOrdersResult) -> None:
+        if isinstance(event, MarketOrdersStarted):
+            messenger.print(f"Checking market data for region {event.region_id}...")
+            return
+        result = event.update
+        response = (
+            result.previous_state
+            if result.status is UpdateStatus.SKIPPED
+            else result.new_state
+        )
+        report_update_result(
+            result,
+            messenger=(
+                errors
+                if result.status is UpdateStatus.FAILED or response is None
+                else messenger
+            ),
+            dataset_name=f"market orders for region {event.region_id}",
+        )
+        if event.order_count is not None:
+            messenger.print(f"\tStored orders: {event.order_count:,}")
+
     async with EveArgusResources(settings) as resources:
-        for region_id in region_ids:
-            messenger.print(f"Checking market data for region {region_id}...")
-            result = await update_market_orders(
-                resources.esi_link,
-                resources.argus_dynamic_db_connection,
-                region_id=region_id,
-                compatibility_date=settings.compatibility_date,
-            )
-            response = (
-                result.previous_state
-                if result.status is UpdateStatus.SKIPPED
-                else result.new_state
-            )
-            response = report_update_result(
-                result,
-                messenger=(
-                    errors
-                    if result.status is UpdateStatus.FAILED or response is None
-                    else messenger
-                ),
-                dataset_name=f"market orders for region {region_id}",
-            )
-            order_count = read.market_order_count(
-                resources.argus_dynamic_db_connection,
-                response_metadata_id=response.response_metadata_id,
-            )
-            messenger.print(f"\tStored orders: {order_count:,}")
+        await fetch_market_orders_operation(
+            resources,
+            region_ids=region_ids,
+            compatibility_date=settings.compatibility_date,
+            on_event=report_progress,
+        )

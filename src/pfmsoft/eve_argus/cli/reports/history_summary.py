@@ -11,26 +11,20 @@ from pfmsoft.eve_sd.errors import SdeError
 from rich.console import Console
 from whenever import Instant
 
-from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
-from pfmsoft.eve_argus.eve_sde_msgspec import converters
-from pfmsoft.eve_argus.eve_sde_msgspec.models import MapRegionsRecord
-from pfmsoft.eve_argus.helpers.connection_helpers import db_connection_manager
-from pfmsoft.eve_argus.helpers.file_safe_string import file_safe_string
-from pfmsoft.eve_argus.market_history import read as history_read
-from pfmsoft.eve_argus.market_history.helpers import first_possible_date
-from pfmsoft.eve_argus.market_history.history_summary import date_range_days
-from pfmsoft.eve_argus.models.market_hubs import MARKET_HUBS
-from pfmsoft.eve_argus.reports.history_summary import (
-    HistorySummaryInput,
-    HistorySummaryReport,
-    collect_history_summary_report,
+from pfmsoft.eve_argus.application.history_summary import (
+    HistorySummaryEvent,
+    InvalidHistoryRegionError,
+    collect_history_summaries,
 )
+from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
+from pfmsoft.eve_argus.helpers.file_safe_string import file_safe_string
+from pfmsoft.eve_argus.models.market_hubs import MARKET_HUBS
+from pfmsoft.eve_argus.reports.history_summary import HistorySummaryReport
 from pfmsoft.eve_argus.reports.history_summary_render import (
     render_history_summary_csv,
     render_history_summary_json,
 )
 from pfmsoft.eve_argus.settings import EveArgusSettings
-from pfmsoft.eve_argus.static.snapshot import open_snapshot
 
 logger = logging.getLogger(__name__)
 app = typer.Typer(no_args_is_help=True)
@@ -105,79 +99,12 @@ def history_summary(
             messenger=Console(stderr=True, quiet=quiet),
             errors=errors,
         )
+    except InvalidHistoryRegionError as error:
+        raise typer.BadParameter(str(error), param_hint="--region-id") from error
     except (OSError, sqlite3.Error, SdeError, ValueError) as error:
         logger.error("History summary export failed: %s", error)
         errors.print(f"Error: {error}", markup=False, soft_wrap=True)
         raise typer.Exit(code=1) from error
-
-
-def _selected_regions(
-    *,
-    region_ids: list[int],
-    hubs: bool,
-    regions: dict[int, MapRegionsRecord],
-) -> list[tuple[int, str]]:
-    """Resolve explicit and hub regions, preserving order and removing duplicates."""
-    selected_ids = list(region_ids)
-    if hubs:
-        selected_ids.extend(hub.region_id for hub in MARKET_HUBS)
-    selected: list[tuple[int, str]] = []
-    seen: set[int] = set()
-    for selected_region_id in selected_ids:
-        if selected_region_id <= 0 or selected_region_id not in regions:
-            raise typer.BadParameter(
-                f"Unknown or invalid region ID {selected_region_id}.",
-                param_hint="--region-id",
-            )
-        if selected_region_id not in seen:
-            selected.append((selected_region_id, regions[selected_region_id].name.en))
-            seen.add(selected_region_id)
-    return selected
-
-
-def _history_inputs(
-    *,
-    connection: sqlite3.Connection,
-    region_id: int,
-    type_ids: tuple[int, ...],
-    period_days: int,
-    start_date: str | None,
-) -> tuple[HistorySummaryInput, ...]:
-    """Read each type's independent window plus latest metadata for empty windows."""
-    inputs: list[HistorySummaryInput] = []
-    for type_id in sorted(type_ids):
-        latest = history_read.market_history(
-            connection, region_id=region_id, type_id=type_id, count=1
-        )
-        latest_record = latest[0] if latest else None
-        selected_start = start_date
-        if selected_start is None and latest_record is not None:
-            selected_start = first_possible_date(latest_record.received_at)
-        dates = (
-            tuple(date_range_days(selected_start, period_days))
-            if selected_start is not None
-            else ()
-        )
-        records = (
-            history_read.market_history_date_range(
-                connection,
-                region_id=region_id,
-                type_id=type_id,
-                start=dates[0],
-                end=dates[-1],
-            )
-            if dates
-            else ()
-        )
-        inputs.append(
-            HistorySummaryInput(
-                type_id=type_id,
-                dates=dates,
-                records=records,
-                latest_record=latest_record,
-            )
-        )
-    return tuple(inputs)
 
 
 def _output_stems(
@@ -250,87 +177,49 @@ def _generate_reports(
     """Collect and render every selected region before writing any report files."""
     if destination.exists() and not destination.is_dir():
         raise ValueError(f"Report destination is not a directory: {destination}")
-    if not settings.market_history_database.is_file():
-        raise FileNotFoundError(
-            f"Market history database not found at {settings.market_history_database}. "
-            "Fetch source data with 'eve-argus fetch market-history'."
-        )
     generated_at = Instant.now()
     outputs: dict[Path, str] = {}
-    with (
-        db_connection_manager(
-            settings.market_history_database, read_only=True
-        ) as history,
-        open_snapshot(settings) as static,
-    ):
-        regions = {
-            record.regionID: record
-            for _, record in static.records(
-                "mapRegions", converter=converters.mapRegions
-            )
-        }
-        selected_regions = _selected_regions(
-            region_ids=region_ids, hubs=hubs, regions=regions
-        )
-        types = {
-            record.typeID: record
-            for _, record in static.records("types", converter=converters.types)
-        }
-        market_groups = static.market_groups()
-        reports: list[HistorySummaryReport] = []
-        for selected_region_id, region_name in selected_regions:
+    selected_ids = list(region_ids)
+    if hubs:
+        selected_ids.extend(hub.region_id for hub in MARKET_HUBS)
+
+    def report_progress(event: HistorySummaryEvent) -> None:
+        if event.kind == "starting":
             messenger.print(
-                f"Summarizing market history for {region_name} ({selected_region_id})...",
+                f"Summarizing market history for {event.region_name} ({event.region_id})...",
                 markup=False,
             )
-            type_ids = history_read.types_in_region(
-                history, region_id=selected_region_id
+        else:
+            errors.print(
+                f"Warning: no stored market history for {event.region_name} "
+                f"({event.region_id}). Fetch source data with "
+                f"'eve-argus fetch market-history --region-id {event.region_id} "
+                "--market-types'.",
+                markup=False,
+                soft_wrap=True,
             )
-            if not type_ids:
-                errors.print(
-                    f"Warning: no stored market history for {region_name} "
-                    f"({selected_region_id}). Fetch source data with "
-                    f"'eve-argus fetch market-history --region-id {selected_region_id} "
-                    "--market-types'.",
-                    markup=False,
-                    soft_wrap=True,
-                )
-            inputs = _history_inputs(
-                connection=history,
-                region_id=selected_region_id,
-                type_ids=type_ids,
-                period_days=period_days,
-                start_date=start_date,
-            )
-            reports.append(
-                collect_history_summary_report(
-                    region_id=selected_region_id,
-                    region_name=region_name,
-                    period_days=period_days,
-                    start_date=start_date,
-                    summaries=inputs,
-                    types=types,
-                    market_groups=market_groups,
-                    static_release_id=static.release_id,
-                    generated_at=generated_at,
-                )
-            )
-        report_tuple = tuple(reports)
-        _warn_stale_rows(report_tuple, errors)
-        stems = _output_stems(
-            destination=destination,
-            reports=report_tuple,
-            generated_at=generated_at,
-            overwrite=overwrite,
+
+    reports = collect_history_summaries(
+        settings,
+        region_ids=selected_ids,
+        period_days=period_days,
+        start_date=start_date,
+        generated_at=generated_at,
+        on_event=report_progress,
+    )
+    _warn_stale_rows(reports, errors)
+    stems = _output_stems(
+        destination=destination,
+        reports=reports,
+        generated_at=generated_at,
+        overwrite=overwrite,
+    )
+    for report in reports:
+        stem = stems[report.region_id]
+        outputs[stem.with_name(stem.name + ".csv")] = render_history_summary_csv(report)
+        outputs[stem.with_name(stem.name + ".json")] = render_history_summary_json(
+            report
         )
-        for report in report_tuple:
-            stem = stems[report.region_id]
-            outputs[stem.with_name(stem.name + ".csv")] = render_history_summary_csv(
-                report
-            )
-            outputs[stem.with_name(stem.name + ".json")] = render_history_summary_json(
-                report
-            )
 
     destination.mkdir(parents=True, exist_ok=True)
     for path, content in outputs.items():
