@@ -67,7 +67,8 @@ class StaticSnapshot:
         except msgspec.ValidationError as error:
             raise ValueError(
                 f"Cannot validate {dataset} for release {self.release_id}: {error}. "
-                "Update Argus or roll back to a compatible retained release."
+                "Update to the latest SDE release using "
+                "'eve-argus util eve-sd db sync'."
             ) from error
 
     def market_groups(self) -> dict[int, DerivedMarketGroup]:
@@ -78,15 +79,14 @@ class StaticSnapshot:
             )
         except ValueError as error:
             raise ValueError(
-                f"{error}. Fix the derived data or use 'eve-argus static rollback' "
-                "to select a compatible retained release."
+                f"{error}. Rebuild derived data using 'eve-argus static sync'."
             ) from error
 
 
 @contextmanager
 def open_snapshot(settings: EveArgusSettings) -> Generator[StaticSnapshot]:
     """Open the current release under the shared Argus lifecycle lock."""
-    path = settings.application_directory / "eve-static-db.sqlite"
+    path = settings.eve_link_settings.eve_sd_settings.sde_database_file
     with locked_dynamic_database(settings) as connection:
         with SdeDatabase.open(path) as database:
             yield StaticSnapshot(

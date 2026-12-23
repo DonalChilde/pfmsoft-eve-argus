@@ -26,7 +26,7 @@ from pfmsoft.eve_argus.dynamic.models import (
     MarketOrdersDataset,
     MarketOrdersResponse,
 )
-from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import TypesRecord
+from pfmsoft.eve_argus.eve_sde_msgspec.models import TypesRecord
 from pfmsoft.eve_argus.models.market_hubs import MARKET_HUBS, MarketHub
 from pfmsoft.eve_argus.reports.station_trades import (
     OrdersFreshness,

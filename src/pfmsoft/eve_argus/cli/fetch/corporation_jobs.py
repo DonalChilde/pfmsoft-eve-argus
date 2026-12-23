@@ -2,7 +2,6 @@
 
 import asyncio
 from typing import Annotated
-from uuid import UUID
 
 import typer
 from rich.console import Console
@@ -40,11 +39,11 @@ def fetch_corporation_jobs(
             show_default=True,
         ),
     ] = None,
-    credential_id: Annotated[
-        UUID | None,
+    credential_name: Annotated[
+        str | None,
         typer.Option(
-            "--credential-id",
-            help="The UUID of the credential to use, or the configured default.",
+            "--credential-name",
+            help="The credential name to use, or the configured default.",
             show_default=True,
         ),
     ] = None,
@@ -63,7 +62,7 @@ def fetch_corporation_jobs(
         settings=settings,
         corporation_id=corporation_id,
         character_id=character_id,
-        credential_id=credential_id,
+        credential_name=credential_name,
     )
     messenger = Console(stderr=True, quiet=quiet)
     asyncio.run(
@@ -71,7 +70,7 @@ def fetch_corporation_jobs(
             settings=settings,
             corporation_id=ids[0],
             character_id=ids[1],
-            credential_id=ids[2],
+            credential_name=ids[2],
             messenger=messenger,
         )
     )
@@ -82,7 +81,7 @@ async def _fetch_corporation_jobs(
     settings: EveArgusSettings,
     corporation_id: int,
     character_id: int,
-    credential_id: UUID,
+    credential_name: str,
     messenger: Console,
 ) -> None:
     """Fetch corporation industry jobs and report the result."""
@@ -90,11 +89,11 @@ async def _fetch_corporation_jobs(
     async with EveArgusResources(settings) as resources:
         result = await update_corporation_industry_jobs(
             resources.esi_link,
-            resources.esi_schema,
             resources.argus_dynamic_db_connection,
             corporation_id=corporation_id,
             character_id=character_id,
-            credential_id=credential_id,
+            credential_name=credential_name,
+            compatibility_date=settings.compatibility_date,
         )
         response = report_update_result(
             result, messenger=messenger, dataset_name="corporation industry jobs"

@@ -1,9 +1,9 @@
 """Tests for type-material membership helpers."""
 
-from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import (
+from pfmsoft.eve_argus.eve_sde_msgspec.models import (
     TypeMaterialsRecord,
 )
-from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import (
+from pfmsoft.eve_argus.eve_sde_msgspec.models import (
     typeMaterials_TypeMaterialsMaterials as Materials,
 )
 from pfmsoft.eve_argus.helpers.type_materials import (

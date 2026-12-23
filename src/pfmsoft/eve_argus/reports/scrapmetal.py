@@ -27,7 +27,7 @@ from pfmsoft.eve_argus.dynamic.models import (
     OrderSummaryDataset,
     ResponseMetadata,
 )
-from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import (
+from pfmsoft.eve_argus.eve_sde_msgspec.models import (
     TypeMaterialsRecord,
     TypesRecord,
 )

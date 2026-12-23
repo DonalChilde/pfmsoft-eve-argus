@@ -12,8 +12,8 @@ from rich.console import Console
 from whenever import Instant
 
 from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
-from pfmsoft.eve_argus.esd.eve_sde_msgspec import converters
-from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import MapRegionsRecord
+from pfmsoft.eve_argus.eve_sde_msgspec import converters
+from pfmsoft.eve_argus.eve_sde_msgspec.models import MapRegionsRecord
 from pfmsoft.eve_argus.helpers.connection_helpers import db_connection_manager
 from pfmsoft.eve_argus.helpers.file_safe_string import file_safe_string
 from pfmsoft.eve_argus.market_history import read as history_read

@@ -12,7 +12,7 @@ from typer.testing import CliRunner
 from pfmsoft.eve_argus.cli import app
 from pfmsoft.eve_argus.cli.fetch import region_orders as command
 from pfmsoft.eve_argus.dynamic.models import MarketOrdersResponse
-from pfmsoft.eve_argus.esd.eve_sde_msgspec import converters
+from pfmsoft.eve_argus.eve_sde_msgspec import converters
 from pfmsoft.eve_argus.fetch_esi.update import UpdateResult, UpdateStatus
 from pfmsoft.eve_argus.models.market_hubs import MARKET_HUBS
 from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings
@@ -96,9 +96,9 @@ def test_fetch_selected_regions(
     assert environment.updater.await_args_list == [
         call(
             environment.resources.esi_link,
-            environment.resources.esi_schema,
             environment.resources.argus_dynamic_db_connection,
             region_id=region_id,
+            compatibility_date=environment.settings.compatibility_date,
         )
         for region_id in region_ids
     ]

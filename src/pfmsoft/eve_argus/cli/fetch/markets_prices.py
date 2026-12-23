@@ -43,8 +43,8 @@ async def _fetch_markets_prices(
     async with EveArgusResources(settings) as resources:
         result = await update_markets_prices(
             resources.esi_link,
-            resources.esi_schema,
             resources.argus_dynamic_db_connection,
+            compatibility_date=settings.compatibility_date,
         )
         response = report_update_result(
             result, messenger=messenger, dataset_name="market prices"

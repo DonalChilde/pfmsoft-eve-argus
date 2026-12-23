@@ -20,8 +20,8 @@ from pfmsoft.eve_argus.dynamic.order_summary import (
     calculate_dataset_summaries,
     validate_summary_options,
 )
-from pfmsoft.eve_argus.esd.eve_sde_msgspec import converters
-from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import (
+from pfmsoft.eve_argus.eve_sde_msgspec import converters
+from pfmsoft.eve_argus.eve_sde_msgspec.models import (
     MapRegionsRecord,
     MapSolarSystemsRecord,
 )

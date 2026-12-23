@@ -21,8 +21,8 @@ from pfmsoft.eve_argus.cli import app
 from pfmsoft.eve_argus.dynamic import models
 from pfmsoft.eve_argus.dynamic import util as dynamic_util
 from pfmsoft.eve_argus.dynamic.order_summary import calculate_dataset_summaries
-from pfmsoft.eve_argus.esd.eve_sde_msgspec import converters
-from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import (
+from pfmsoft.eve_argus.eve_sde_msgspec import converters
+from pfmsoft.eve_argus.eve_sde_msgspec.models import (
     TypeMaterialsRecord,
     TypesRecord,
 )
@@ -47,7 +47,7 @@ from pfmsoft.eve_argus.reports.scrapmetal_render import (
     render_scrapmetal_price_points_csv,
     render_scrapmetal_price_points_json,
 )
-from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings
+from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings, get_settings
 from pfmsoft.eve_argus.static.derived_market_groups import (
     DerivedMarketGroup,
     derive_market_groups,
@@ -725,6 +725,7 @@ def environment(
     make_report_sde(dynamic_path, static_datasets())
     settings = Mock(spec=EveArgusSettings)
     settings.application_directory = tmp_path
+    settings.eve_link_settings = get_settings(tmp_path).eve_link_settings
     settings.argus_dynamic_database = dynamic_path
     settings.market_history_database = tmp_path / "history.sqlite"
     monkeypatch.setattr(
@@ -893,7 +894,7 @@ def test_cli_rejects_stale_derived_data(
     assert result.exit_code == 1
     assert "old-release" in result.stderr
     assert "20260101T000000Z" in result.stderr
-    assert "rollback" in result.stderr
+    assert "eve-argus static sync" in result.stderr
     assert not destination.exists()
 
 
@@ -930,6 +931,7 @@ def test_cli_reports_incompatible_material_records(
     make_report_sde(dynamic_path, datasets)
     settings = Mock(spec=EveArgusSettings)
     settings.application_directory = tmp_path
+    settings.eve_link_settings = get_settings(tmp_path).eve_link_settings
     settings.argus_dynamic_database = dynamic_path
     settings.market_history_database = tmp_path / "missing-history.sqlite"
     environment = Environment(
@@ -943,7 +945,7 @@ def test_cli_reports_incompatible_material_records(
     assert result.exit_code == 1
     assert "typeMaterials" in result.stderr
     assert "20260101T000000Z" in result.stderr
-    assert "roll back" in result.stderr
+    assert "Update to the latest SDE release" in result.stderr
     assert not destination.exists()
 
 

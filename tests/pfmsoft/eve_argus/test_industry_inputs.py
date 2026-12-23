@@ -18,7 +18,7 @@ from pfmsoft.eve_argus.cli import app
 from pfmsoft.eve_argus.cli.reports._industry_inputs import read_inputs
 from pfmsoft.eve_argus.dynamic import read as dynamic_read
 from pfmsoft.eve_argus.dynamic.models import MarketsPricesResponse
-from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings
+from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings, get_settings
 from tests.pfmsoft.eve_argus.reports.conftest import make_report_sde as make_report_sde
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -40,10 +40,11 @@ class DatabasePaths:
     def settings(self) -> EveArgusSettings:
         """Create the release on first use and return application settings."""
         if not self.created:
-            self.make_sde(self.dynamic, self.datasets)
+            self.static = self.make_sde(self.dynamic, self.datasets)
             self.created = True
         settings = Mock(spec=EveArgusSettings)
-        settings.application_directory = self.static.parent
+        settings.application_directory = self.dynamic.parent
+        settings.eve_link_settings = get_settings(self.dynamic.parent).eve_link_settings
         settings.argus_dynamic_database = self.dynamic
         settings.market_history_database = self.history
         settings.corporation_id = 7

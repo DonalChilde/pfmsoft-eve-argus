@@ -5,6 +5,7 @@ import json
 from collections.abc import Mapping
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from io import StringIO
 from pathlib import Path
 from typing import Literal
@@ -12,7 +13,7 @@ from unittest.mock import AsyncMock, Mock
 
 import msgspec
 import pytest
-from pfmsoft.eve_link import EsiRequest, EsiResponse, FailedEsiResponse
+from pfmsoft.eve_link import EsiError, EsiFailure, EsiResult, EsiSuccess
 from rich.console import Console
 from rich.progress import Progress, ProgressColumn
 from typer.testing import CliRunner, Result
@@ -20,8 +21,9 @@ from typer.testing import CliRunner, Result
 from pfmsoft.eve_argus.cli import app
 from pfmsoft.eve_argus.cli.fetch import market_history as command
 from pfmsoft.eve_argus.cli.fetch._market_history_selection import active_type_ids
-from pfmsoft.eve_argus.esd.eve_sde_msgspec import converters
-from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import Localized, TypesRecord
+from pfmsoft.eve_argus.esi import fetch as esi_fetch
+from pfmsoft.eve_argus.eve_sde_msgspec import converters
+from pfmsoft.eve_argus.eve_sde_msgspec.models import Localized, TypesRecord
 from pfmsoft.eve_argus.fetch_esi import market_history_bulk as bulk
 from pfmsoft.eve_argus.fetch_esi.update import UpdateResult, UpdateStatus
 from pfmsoft.eve_argus.models.market_hubs import MARKET_HUBS
@@ -140,8 +142,10 @@ def environment(monkeypatch: pytest.MonkeyPatch) -> Environment:
     monkeypatch.setattr(bulk, "update_market_history", updater)
     discovery = AsyncMock(return_value={10, 11, 12, 13, 99})
     monkeypatch.setattr(command, "active_type_ids", discovery)
+    settings = Mock(spec=EveArgusSettings)
+    settings.compatibility_date = None
     return Environment(
-        settings=Mock(spec=EveArgusSettings),
+        settings=settings,
         manager=manager,
         resources=resources,
         updater=updater,
@@ -268,22 +272,32 @@ def test_real_discovery_failures_continue(
     quiet: bool,
 ) -> None:
     """Real discovery validates ESI failures and continues to later regions."""
-    response = Mock(spec=EsiResponse)
-    response.esi_request = EsiRequest(
-        operation_id="GetMarketsRegionIdTypes", path_parameters={"region_id": 100}
+
+    def success_for(region_id: int, data: list[object]) -> EsiResult:
+        return EsiResult(
+            input_index=0,
+            request={"path_parameters": {"region_id": region_id}},
+            result=EsiSuccess(
+                data=data,
+                http_status=200,
+                received_at=datetime(2026, 10, 21, tzinfo=UTC),
+                expires_at=None,
+                cache_status="miss",
+            ),
+        )
+
+    response = success_for(100, ["not-an-id"])
+    failed = EsiResult(
+        input_index=0,
+        request=None,
+        result=EsiFailure(
+            error=EsiError(
+                code="http",
+                message="discovery broke" if failure == "response" else " ",
+            )
+        ),
     )
-    response.response_data = ["not-an-id"]
-    failed = Mock(spec=FailedEsiResponse)
-    failed.failed_response.error_messages = (
-        [" ", "discovery broke"] if failure == "response" else [" "]
-    )
-    success = Mock(spec=EsiResponse)
-    success.esi_request = EsiRequest(
-        operation_id="GetMarketsRegionIdTypes", path_parameters={"region_id": 200}
-    )
-    success.response.metadata.received_at = "2026-10-21T00:00:00Z"
-    success.response.metadata.expires_at_instant = None
-    success.response_data = [12, 12]
+    success = success_for(200, [12, 12])
     first = (
         RuntimeError("discovery broke")
         if failure == "exception"
@@ -291,8 +305,8 @@ def test_real_discovery_failures_continue(
         if failure == "malformed"
         else failed
     )
-    environment.resources.esi_link.make_request = AsyncMock(
-        side_effect=[first, success]
+    monkeypatch.setattr(
+        esi_fetch, "market_types", AsyncMock(side_effect=[first, success])
     )
     monkeypatch.setattr(command, "active_type_ids", active_type_ids)
     result = _invoke(
@@ -811,7 +825,9 @@ def test_active_regions_are_isolated_and_sequential(environment: Environment) ->
     """A region's history completes before discovery for the next region begins."""
     events: list[tuple[str, int, int]] = []
 
-    async def discover(*args: object, region_id: int) -> set[int]:
+    async def discover(
+        *args: object, region_id: int, compatibility_date: str | None = None
+    ) -> set[int]:
         events.append(("discover", region_id, 0))
         return {10} if region_id == 200 else {12}
 
@@ -882,7 +898,9 @@ def test_abort_cleanup_precedes_next_region(environment: Environment) -> None:
     cleaned = False
     started: asyncio.Event | None = None
 
-    async def discover(*args: object, region_id: int) -> set[int]:
+    async def discover(
+        *args: object, region_id: int, compatibility_date: str | None = None
+    ) -> set[int]:
         nonlocal started
         if region_id == 100:
             started = asyncio.Event()

@@ -10,7 +10,7 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import TypesRecord
+from pfmsoft.eve_argus.eve_sde_msgspec.models import TypesRecord
 
 
 @dataclass(slots=True, kw_only=True, frozen=True)

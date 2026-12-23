@@ -3,7 +3,7 @@
 from functools import partial
 from sqlite3 import Connection
 
-from pfmsoft.eve_link import EsiLink, EsiResponse, EsiSchema
+from pfmsoft.eve_link import EsiResult, EveLink
 from whenever import Instant
 
 from pfmsoft.eve_argus.esi import fetch as EsiFetch
@@ -29,31 +29,31 @@ def _current_state(
     return records[0] if records else None
 
 
-def _store(connection: Connection, response: EsiResponse) -> None:
+def _store(connection: Connection, response: EsiResult) -> None:
     """Validate and write a market-history response."""
     history = EsiValidate.market_history(response)
     write.write_market_history(connection, history=history)
 
 
 async def update_market_history(
-    esi_link: EsiLink,
-    schema: EsiSchema,
+    esi_link: EveLink,
     connection: Connection,
     *,
     region_id: int,
     type_id: int,
     stale_after_days: int | None = None,
+    compatibility_date: str | None = None,
 ) -> MarketHistoryUpdateResult:
     """Update market history for a region and type when stored data expires.
 
     Args:
         esi_link: ESI client used to fetch market history.
-        schema: Schema used for the ESI request.
         connection: Market-history database connection.
         region_id: Region whose market history is requested.
         type_id: Item type whose market history is requested.
         stale_after_days: Skip responses no older than this many 24-hour days.
             None or zero disables this additional gate; expiry checks still apply.
+        compatibility_date: Optional ESI compatibility date.
 
     Returns:
         Update outcome with previous metadata and, on success, new metadata.
@@ -83,9 +83,9 @@ async def update_market_history(
         fetch=partial(
             EsiFetch.market_history,
             esi_link,
-            schema,
             region_id=region_id,
             type_id=type_id,
+            compatibility_date=compatibility_date,
         ),
         store=partial(_store, connection),
     )

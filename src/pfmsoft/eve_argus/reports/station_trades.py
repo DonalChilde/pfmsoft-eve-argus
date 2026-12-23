@@ -30,7 +30,7 @@ from pfmsoft.eve_argus.dynamic.models import (
     OrderSummaryRecord,
 )
 from pfmsoft.eve_argus.dynamic.order_summary import calculate_dataset_summaries
-from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import TypesRecord
+from pfmsoft.eve_argus.eve_sde_msgspec.models import TypesRecord
 from pfmsoft.eve_argus.market_history.history_summary import (
     calculate_history_summary,
     date_range_days,

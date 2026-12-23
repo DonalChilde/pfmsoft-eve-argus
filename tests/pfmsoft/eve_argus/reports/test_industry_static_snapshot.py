@@ -10,7 +10,7 @@ import pytest
 
 from pfmsoft.eve_argus.cli.reports._industry_inputs import read_inputs
 from pfmsoft.eve_argus.dynamic.util import load_table_definitions
-from pfmsoft.eve_argus.settings import EveArgusSettings
+from pfmsoft.eve_argus.settings import EveArgusSettings, get_settings
 
 
 def test_unknown_system_is_checked_in_current_release(
@@ -36,6 +36,7 @@ def test_unknown_system_is_checked_in_current_release(
     )
     settings = Mock(spec=EveArgusSettings)
     settings.application_directory = tmp_path
+    settings.eve_link_settings = get_settings(tmp_path).eve_link_settings
     settings.argus_dynamic_database = dynamic
     settings.market_history_database = tmp_path / "history.sqlite"
     with pytest.raises(ValueError, match="Unknown solar system ID 999"):

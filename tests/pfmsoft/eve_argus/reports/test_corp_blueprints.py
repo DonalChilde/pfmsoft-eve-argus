@@ -8,6 +8,7 @@ import sqlite3
 from collections.abc import Callable
 from contextlib import closing, nullcontext
 from dataclasses import asdict, dataclass, fields, replace
+from datetime import UTC, datetime
 from io import StringIO
 from pathlib import Path
 from typing import Literal
@@ -15,7 +16,7 @@ from unittest.mock import AsyncMock, Mock
 
 import msgspec
 import pytest
-from pfmsoft.eve_link import EsiLink, EsiResponse, EsiSchema, FailedEsiResponse
+from pfmsoft.eve_link import EsiError, EsiFailure, EsiResult, EsiSuccess, EveLink
 from typer.testing import CliRunner
 from whenever import Instant
 
@@ -23,8 +24,8 @@ from pfmsoft.eve_argus.dynamic.models import (
     CorporationBlueprintRecord,
     CorporationBlueprintsDataset,
 )
-from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import Localized, TypesRecord
 from pfmsoft.eve_argus.esi import fetch
+from pfmsoft.eve_argus.eve_sde_msgspec.models import Localized, TypesRecord
 from pfmsoft.eve_argus.reports.corp_blueprints import (
     CorporationBlueprintsReport,
     classify_blueprint_quantity,
@@ -102,13 +103,20 @@ def inputs(monkeypatch: pytest.MonkeyPatch) -> Inputs:
         path_names=("Blueprints",),
         type_ids=(),
     )
-    response = Mock(spec=EsiResponse)
-    response.response_data = [
-        {"id": 98000001, "name": "Example Corp", "category": "corporation"},
-        {"id": 60009454, "name": "Station | A", "category": "station"},
-    ]
-    response.response.metadata.received_at = "2026-10-18T00:00:00Z"
-    response.response.metadata.expires_at_instant = None
+    response = EsiResult(
+        input_index=0,
+        request={},
+        result=EsiSuccess(
+            data=[
+                {"id": 98000001, "name": "Example Corp", "category": "corporation"},
+                {"id": 60009454, "name": "Station | A", "category": "station"},
+            ],
+            http_status=200,
+            received_at=datetime(2026, 10, 18, tzinfo=UTC),
+            expires_at=None,
+            cache_status="miss",
+        ),
+    )
     names = AsyncMock(return_value=[response])
     monkeypatch.setattr(fetch, "universe_names", names)
     return Inputs(
@@ -160,8 +168,7 @@ def collect(inputs: Inputs) -> CorporationBlueprintsReport:
             types=inputs.types,
             market_groups=inputs.groups,
             static_release_id=RELEASE,
-            esi_link=Mock(spec=EsiLink),
-            schema=Mock(spec=EsiSchema),
+            esi_link=Mock(spec=EveLink),
             generated_at=Instant.parse_iso("2026-10-18T00:00:00Z"),
         )
     )
@@ -322,19 +329,22 @@ def test_lookup_failures(
     """Failed requests and invalid names are never disguised as UNKNOWN locations."""
     match problem:
         case "batch":
-            failure = Mock(spec=FailedEsiResponse)
-            failure.failed_response.error_messages = ["HTTP 503"]
+            failure = EsiResult(
+                input_index=0,
+                request={},
+                result=EsiFailure(error=EsiError(code="http", message="HTTP 503")),
+            )
             inputs.names.return_value.append(failure)
         case "empty":
             inputs.names.return_value = []
         case "missing_corp":
-            inputs.names.return_value[0].response_data.pop(0)
+            inputs.names.return_value[0].result.data.pop(0)
         case "category":
-            inputs.names.return_value[0].response_data[1]["category"] = "inventory_type"
+            inputs.names.return_value[0].result.data[1]["category"] = "inventory_type"
         case "malformed":
-            inputs.names.return_value[0].response_data = [{}]
+            inputs.names.return_value[0].result.data = [{}]
         case "conflict":
-            inputs.names.return_value[0].response_data.append(
+            inputs.names.return_value[0].result.data.append(
                 {"id": 98000001, "name": "Other Corp", "category": "corporation"}
             )
     with pytest.raises((ValueError, RuntimeError)):
@@ -343,7 +353,7 @@ def test_lookup_failures(
 
 def test_missing_station_name_is_unknown(inputs: Inputs) -> None:
     """An omitted location name retains its raw ID and diagnostic."""
-    inputs.names.return_value[0].response_data.pop()
+    inputs.names.return_value[0].result.data.pop()
     report = collect(inputs)
     assert report.inventory[0].location_name == "UNKNOWN"
     assert any("60009454" in warning for warning in report.warnings)
@@ -468,7 +478,7 @@ def test_root_cli_four_files_and_latest_snapshot(
     from pfmsoft.eve_argus.dynamic import util, write
     from pfmsoft.eve_argus.esi.models import GetCorporationsCorporationIdBlueprints
     from pfmsoft.eve_argus.helpers.file_safe_string import file_safe_string
-    from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings
+    from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings, get_settings
 
     dynamic_path = tmp_path / "dynamic.sqlite"
     with closing(sqlite3.connect(dynamic_path)) as connection:
@@ -502,7 +512,7 @@ def test_root_cli_four_files_and_latest_snapshot(
                 }
             ),
         )
-        make_report_sde(
+        static_path = make_report_sde(
             dynamic_path,
             {
                 "marketGroups": (
@@ -535,9 +545,11 @@ def test_root_cli_four_files_and_latest_snapshot(
         settings = Mock(spec=EveArgusSettings)
         settings.application_directory = tmp_path
         settings.argus_dynamic_database = dynamic_path
+        settings.eve_link_settings = get_settings(tmp_path).eve_link_settings
+        settings.compatibility_date = None
         settings.corporation_id = None
         settings.character_id = None
-        settings.credential_id = None
+        settings.credential_name = None
         name_responses = inputs.names.return_value
 
         async def lookup_without_static_lock(
@@ -604,7 +616,7 @@ def test_root_cli_four_files_and_latest_snapshot(
         incompatible = msgspec.to_builtins(inputs.types[100])
         incompatible["groupID"] = "incompatible"
         with (
-            closing(sqlite3.connect(tmp_path / "eve-static-db.sqlite")) as static,
+            closing(sqlite3.connect(static_path)) as static,
             static,
         ):
             static.execute(

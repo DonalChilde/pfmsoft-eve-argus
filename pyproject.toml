@@ -14,6 +14,7 @@ dependencies = [
     "pfmsoft-eve-link>=0.5.0",
     "pfmsoft-eve-snippets>=0.1.8",
     "pydantic>=2.13.5",
+    "python-dotenv>=1.2.4",
     "whenever>=0.11",
 ]
 

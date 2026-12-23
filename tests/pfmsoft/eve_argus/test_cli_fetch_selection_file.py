@@ -12,7 +12,7 @@ from pfmsoft.eve_argus.cli.fetch._selection_file import (
     validate_market_type_ids,
     validate_region_ids,
 )
-from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import Localized, TypesRecord
+from pfmsoft.eve_argus.eve_sde_msgspec.models import Localized, TypesRecord
 
 
 def _write(tmp_path: Path, content: object) -> Path:

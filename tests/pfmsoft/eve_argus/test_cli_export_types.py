@@ -11,7 +11,7 @@ from pfmsoft.eve_sd.errors import DatasetNotFoundError
 from typer.testing import CliRunner
 
 from pfmsoft.eve_argus.cli import app
-from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import (
+from pfmsoft.eve_argus.eve_sde_msgspec.models import (
     CategoriesRecord,
     GroupsRecord,
     Localized,

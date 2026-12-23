@@ -19,7 +19,7 @@ from pfmsoft.eve_argus.cli.reports._hub_snapshots import (
     select_hub_snapshots,
 )
 from pfmsoft.eve_argus.dynamic import read as dynamic_read
-from pfmsoft.eve_argus.esd.eve_sde_msgspec import converters
+from pfmsoft.eve_argus.eve_sde_msgspec import converters
 from pfmsoft.eve_argus.helpers.file_safe_string import file_safe_string
 from pfmsoft.eve_argus.reports.hub_trades import (
     HubStationBooks,

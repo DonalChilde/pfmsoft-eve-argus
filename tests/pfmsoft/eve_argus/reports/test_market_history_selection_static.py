@@ -16,7 +16,7 @@ from pfmsoft.eve_argus.cli import app
 from pfmsoft.eve_argus.cli.fetch import market_history as command
 from pfmsoft.eve_argus.dynamic import util
 from pfmsoft.eve_argus.fetch_esi.market_history_bulk import MarketHistoryBulkResult
-from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings
+from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings, get_settings
 
 RELEASE = "20260101T000000Z"
 
@@ -154,6 +154,8 @@ def environment(
     settings = Mock(spec=EveArgusSettings)
     settings.application_directory = tmp_path
     settings.argus_dynamic_database = dynamic_path
+    settings.eve_link_settings = get_settings(tmp_path).eve_link_settings
+    settings.compatibility_date = None
     resources = Mock()
     manager = Mock()
     manager.__aenter__ = AsyncMock(return_value=resources)

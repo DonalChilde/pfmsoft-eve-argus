@@ -11,7 +11,7 @@ from pfmsoft.eve_sd.errors import DatasetNotFoundError
 from typer.testing import CliRunner
 
 from pfmsoft.eve_argus.cli import app
-from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import Localized, MarketGroupsRecord
+from pfmsoft.eve_argus.eve_sde_msgspec.models import Localized, MarketGroupsRecord
 from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings
 from pfmsoft.eve_argus.static.derived_market_groups import DerivedMarketGroup
 from pfmsoft.eve_argus.static.snapshot import StaticSnapshot

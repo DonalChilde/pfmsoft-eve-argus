@@ -125,6 +125,38 @@ settings pattern.
 
 ## Proposed phases
 
+### Implementation progress
+
+- Settings now use strict `msgspec` configuration and `python-dotenv` bootstrap,
+  with side-effect-free resolution and explicit child initialization.
+- The canonical static-data path now comes from the embedded `eve-link`
+  settings tree; no separate Argus static path is configured.
+- CLI startup, version/help, and embedded `eve-sd` database/model-export
+  commands now work against isolated test application directories.
+- Fetch operations and corporation report name resolution now use the
+  `EveLink` job/result API. Their callers and regression tests have been
+  migrated without compatibility shims.
+- The user generated and supplied models/converters for SDE release
+  `20261217T111834Z` (build `3857798`) at
+  `src/pfmsoft/eve_argus/eve_sde_msgspec`. Static/report/export consumers now
+  import this package directly. Compared with the previous generated package,
+  only release metadata/formatting changed; record shapes are unchanged.
+- Focused bootstrap/settings/static tests and report/export regression tests
+  pass. Invalid generated-record validation recommends the latest SDE;
+  mismatched derived caches recommend `eve-argus static sync`.
+- Integrated validation: 1,219 tests pass with
+  `uv run --no-sync pytest --ignore=tests/test_market_order_summary_performance_proof.py`.
+  The excluded experimental acceptance tests reference a missing proof script
+  and remain an unrelated baseline failure. Changed Python files pass Ruff;
+  application/test formatting and `git diff --check` pass.
+- The obsolete generated-model package has been removed. Test scratch files
+  belong under the existing ignored `dev/tmp` directory, not elsewhere in
+  the worktree.
+- Preparing the integrated app's static database remains pending; generating
+  models through another `eve-sd` instance does not populate that database.
+- Market-app extraction, managed-mode support, and the future server adapter
+  remain later work.
+
 ### Early prerequisite: working embedded static-data CLI and generated models
 
 Before migrating typed static-data consumers, restore enough of the Argus CLI
@@ -365,8 +397,9 @@ of recreating its import/update mechanism in Argus.
 
 Use the schema-generated models and converters provided by `eve-sd` for
 third-party apps instead of maintaining handwritten source-record models.
-Argus already contains a generated `msgspec` package under
-`src/pfmsoft/eve_argus/esd/eve_sde_msgspec`; identify which existing models are
+The supplied generated `msgspec` package now lives under
+`src/pfmsoft/eve_argus/eve_sde_msgspec`; replace imports of the previous
+`esd/eve_sde_msgspec` package and identify which existing models are
 generated, handwritten source-record representations, or Argus-specific
 domain/derived models before changing them. Do not remove domain models merely
 because they are based on static records.

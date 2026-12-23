@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from pfmsoft.eve_link import FailedEsiResponse
+from pfmsoft.eve_link import EsiError, EsiFailure, EsiResult, EsiSuccess
 
 from pfmsoft.eve_argus.fetch_esi.update import (
     UpdateResult,
@@ -61,16 +61,27 @@ def test_update_stores_and_rereads() -> None:
     new = _Stored(expires_at=_FUTURE)
     states = iter([old, new])
     store = MagicMock()
+    response = EsiResult(
+        input_index=0,
+        request={},
+        result=EsiSuccess(
+            data=[],
+            http_status=200,
+            received_at=None,
+            expires_at=None,
+            cache_status="miss",
+        ),
+    )
 
     result = asyncio.run(
         update_if_expired(
             read_current=lambda: next(states),
-            fetch=AsyncMock(return_value="raw"),
+            fetch=AsyncMock(return_value=response),
             store=store,
         )
     )
 
-    store.assert_called_once_with("raw")
+    store.assert_called_once_with(response)
     assert result.status is UpdateStatus.UPDATED
     assert result.previous_state is old
     assert result.new_state is new
@@ -78,26 +89,22 @@ def test_update_stores_and_rereads() -> None:
 
 
 @pytest.mark.parametrize(
-    ("error_messages", "expected"),
+    ("message", "expected"),
     [
-        (["boom"], "boom"),
-        (["first failure", "second failure"], "first failure; second failure"),
-        (["", "  boom \n", "\t"], "boom"),
-        ([], "ESI request failed without an error reason from pfmsoft.api_request."),
-        ([""], "ESI request failed without an error reason from pfmsoft.api_request."),
-        (
-            [" ", "\n", ""],
-            "ESI request failed without an error reason from pfmsoft.api_request.",
-        ),
+        ("boom", "boom"),
+        ("  boom \n", "boom"),
+        ("", "ESI request failed without an error reason from eve-link."),
+        (" \n", "ESI request failed without an error reason from eve-link."),
     ],
 )
-def test_update_reports_failed_fetch(
-    *, error_messages: list[str], expected: str
-) -> None:
+def test_update_reports_failed_fetch(*, message: str, expected: str) -> None:
     """Report useful reasons or an explicit fallback without list formatting."""
     store = MagicMock()
-    response = MagicMock(spec=FailedEsiResponse)
-    response.failed_response.error_messages = error_messages
+    response = EsiResult(
+        input_index=0,
+        request=None,
+        result=EsiFailure(error=EsiError(code="http", message=message)),
+    )
 
     result = asyncio.run(
         update_if_expired(
@@ -116,11 +123,22 @@ def test_update_reports_failed_fetch(
 def test_update_reports_store_exception() -> None:
     """Exceptions raised while storing become a FAILED result."""
     store = MagicMock(side_effect=ValueError("bad data"))
+    response = EsiResult(
+        input_index=0,
+        request={},
+        result=EsiSuccess(
+            data=[],
+            http_status=200,
+            received_at=None,
+            expires_at=None,
+            cache_status="miss",
+        ),
+    )
 
     result = asyncio.run(
         update_if_expired(
             read_current=lambda: None,
-            fetch=AsyncMock(return_value="raw"),
+            fetch=AsyncMock(return_value=response),
             store=store,
         )
     )

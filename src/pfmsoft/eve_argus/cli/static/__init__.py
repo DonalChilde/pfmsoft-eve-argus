@@ -20,7 +20,6 @@ from pfmsoft.eve_sd.cli.output import (
 )
 from pfmsoft.eve_sd.cli.storage import SourceOption, release_source
 from pfmsoft.eve_sd.errors import SdeError
-from pfmsoft.eve_sd.settings import DEFAULT_TENANT
 
 from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
 from pfmsoft.eve_argus.static.derived_market_groups import rebuild_market_groups
@@ -34,7 +33,7 @@ app = typer.Typer(
 
 def _database_path(ctx: typer.Context) -> Path:
     settings = get_eve_argus_settings_from_context(ctx)
-    return settings.application_directory / "eve-static-db.sqlite"
+    return settings.eve_link_settings.eve_sd_settings.sde_database_file
 
 
 @dataclass(slots=True)
@@ -57,8 +56,7 @@ def _change(ctx: typer.Context, *, operation: str) -> Generator[_Change]:
             raise ValueError(
                 f"{operation}: static database is now at release "
                 f"{state.published_release}, but the operation did not complete: "
-                f"{error}. Fix the issue or use 'eve-argus static rollback "
-                "--release RELEASE_ID' to select a compatible retained release."
+                f"{error}. Update to the latest SDE release and rebuild derived data."
             ) from error
         if isinstance(error, (sqlite3.Error, RuntimeError)):
             raise ValueError(f"{operation} failed: {error}") from error
@@ -84,11 +82,16 @@ def _check_sidecars(path: Path) -> None:
 def init(
     ctx: typer.Context,
     tenant: Annotated[
-        str, typer.Option("--tenant", help="Tenant the database will contain.")
-    ] = DEFAULT_TENANT,
+        str | None,
+        typer.Option("--tenant", help="Tenant; defaults to eve-sd settings."),
+    ] = None,
     indent: IndentOption = DEFAULT_INDENT,
 ) -> None:
     """Create an empty Argus static database without replacing an existing file."""
+    if tenant is None:
+        tenant = get_eve_argus_settings_from_context(
+            ctx
+        ).eve_link_settings.eve_sd_settings.default_tenant
     with report_errors():
         with _change(ctx, operation="init"):
             with SdeDatabase.init(_database_path(ctx), tenant=tenant) as database:
@@ -110,8 +113,9 @@ def releases(ctx: typer.Context, indent: IndentOption = DEFAULT_INDENT) -> None:
 def create(
     ctx: typer.Context,
     tenant: Annotated[
-        str, typer.Option("--tenant", help="Tenant the database will contain.")
-    ] = DEFAULT_TENANT,
+        str | None,
+        typer.Option("--tenant", help="Tenant; defaults to eve-sd settings."),
+    ] = None,
     download: Annotated[
         bool, typer.Option("--download", help="Download the latest release.")
     ] = False,
@@ -119,6 +123,10 @@ def create(
     indent: IndentOption = DEFAULT_INDENT,
 ) -> None:
     """Create and seed the Argus static database."""
+    if tenant is None:
+        tenant = get_eve_argus_settings_from_context(
+            ctx
+        ).eve_link_settings.eve_sd_settings.default_tenant
     with report_errors():
         _require_source(download=download, source=source)
         with _change(ctx, operation="create") as change:

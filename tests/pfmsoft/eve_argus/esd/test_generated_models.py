@@ -3,7 +3,7 @@
 import msgspec
 import pytest
 
-from pfmsoft.eve_argus.esd.eve_sde_msgspec import converters, models
+from pfmsoft.eve_argus.eve_sde_msgspec import converters, models
 
 
 def test_type_converter_preserves_localized_and_missing_fields() -> None:

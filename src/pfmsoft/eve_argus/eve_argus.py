@@ -6,7 +6,7 @@ from time import perf_counter_ns
 from types import TracebackType
 from typing import Self
 
-from pfmsoft.eve_link import EsiLink, EsiSchema, SimpleRequests
+from pfmsoft.eve_link import EveLink, create_eve_link
 
 from pfmsoft.eve_argus.dynamic.util import (
     load_table_definitions as load_argus_dynamic_table_definitions,
@@ -24,9 +24,7 @@ class EveArgusResources:
     def __init__(self, settings: EveArgusSettings) -> None:
         """Initialize the EveArgus instance."""
         self._settings = settings
-        self._simple_requests = SimpleRequests(settings=settings.eve_link_settings)
-        self._esi_link: EsiLink | None = None
-        self._esi_schema: EsiSchema | None = None
+        self._esi_link: EveLink | None = None
         self._argus_dynamic_db_connection: sqlite3.Connection | None = None
         self._history_db_connection: sqlite3.Connection | None = None
 
@@ -34,10 +32,7 @@ class EveArgusResources:
         """Enter the async context manager."""
         logger.info("Acquiring EveArgus resources")
         start = perf_counter_ns()
-        self._esi_link = self._simple_requests.esi_link_factory()
-        self._esi_schema = self._simple_requests.get_schema(
-            compatibility_date=self._settings.compatibility_date
-        )
+        self._esi_link = await create_eve_link(self._settings.eve_link_settings)
         await self._esi_link.__aenter__()
         self._argus_dynamic_db_connection = create_read_write_connection(
             self._settings.argus_dynamic_database,
@@ -68,26 +63,15 @@ class EveArgusResources:
         if self._history_db_connection is not None:
             self._history_db_connection.close()
             self._history_db_connection = None
-        if self._esi_schema is not None:
-            self._esi_schema = None
 
     @property
-    def esi_link(self) -> EsiLink:
-        """Get the EsiLink instance."""
+    def esi_link(self) -> EveLink:
+        """Get the EveLink instance."""
         if self._esi_link is None:
             raise RuntimeError(
                 "EveArgusResources is not initialized. Use 'async with' to initialize."
             )
         return self._esi_link
-
-    @property
-    def esi_schema(self) -> EsiSchema:
-        """Get the EsiSchema instance."""
-        if self._esi_schema is None:
-            raise RuntimeError(
-                "EveArgusResources is not initialized. Use 'async with' to initialize."
-            )
-        return self._esi_schema
 
     @property
     def argus_dynamic_db_connection(self) -> sqlite3.Connection:

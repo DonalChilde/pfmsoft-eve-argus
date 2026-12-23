@@ -51,7 +51,7 @@ def make_report_sde(tmp_path: Path) -> Callable[[Path, dict[str, Dataset]], Path
                 }
             )
         )
-        path = tmp_path / "eve-static-db.sqlite"
+        path = tmp_path / "eve_link" / "eve_sd" / "sde_db.sqlite"
         with (
             SdeDatabase.create(path, tenant="tranquility", source=source) as database,
             closing(sqlite3.connect(dynamic_path)) as connection,

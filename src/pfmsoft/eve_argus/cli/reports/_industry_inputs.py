@@ -11,8 +11,8 @@ import msgspec
 
 from pfmsoft.eve_argus.dynamic import read as dynamic_read
 from pfmsoft.eve_argus.dynamic.models import ResponseMetadata
-from pfmsoft.eve_argus.esd.eve_sde_msgspec import converters
-from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import (
+from pfmsoft.eve_argus.eve_sde_msgspec import converters
+from pfmsoft.eve_argus.eve_sde_msgspec.models import (
     CategoriesRecord,
     GroupsRecord,
     MapSolarSystemsRecord,

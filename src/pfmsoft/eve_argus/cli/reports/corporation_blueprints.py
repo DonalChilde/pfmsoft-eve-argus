@@ -14,9 +14,9 @@ from whenever import Instant
 
 from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
 from pfmsoft.eve_argus.dynamic import read as dynamic_read
-from pfmsoft.eve_argus.esd.eve_sde_msgspec import converters
-from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import TypesRecord
 from pfmsoft.eve_argus.eve_argus import EveArgusResources
+from pfmsoft.eve_argus.eve_sde_msgspec import converters
+from pfmsoft.eve_argus.eve_sde_msgspec.models import TypesRecord
 from pfmsoft.eve_argus.helpers.file_safe_string import file_safe_string
 from pfmsoft.eve_argus.reports.corp_blueprints import (
     collect_corporation_blueprints_report,
@@ -152,7 +152,6 @@ async def _generate_reports(
             market_groups=market_groups,
             static_release_id=release_id,
             esi_link=resources.esi_link,
-            schema=resources.esi_schema,
             generated_at=Instant.now(),
         )
     if report.is_stale:

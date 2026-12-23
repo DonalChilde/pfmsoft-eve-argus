@@ -8,6 +8,7 @@ import sqlite3
 from collections.abc import Callable
 from contextlib import closing
 from dataclasses import asdict, fields, replace
+from datetime import UTC, datetime
 from decimal import Decimal
 from io import StringIO
 from pathlib import Path
@@ -16,7 +17,7 @@ from unittest.mock import AsyncMock, Mock
 
 import msgspec
 import pytest
-from pfmsoft.eve_link import EsiLink, EsiResponse, EsiSchema, FailedEsiResponse
+from pfmsoft.eve_link import EsiError, EsiFailure, EsiResult, EsiSuccess, EveLink
 from typer.testing import CliRunner
 from whenever import Instant
 
@@ -24,13 +25,13 @@ from pfmsoft.eve_argus.dynamic.models import (
     CorporationIndustryJobRow,
     CorporationIndustryJobsDataset,
 )
-from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import (
+from pfmsoft.eve_argus.esi import fetch
+from pfmsoft.eve_argus.esi.models import GetCorporationsCorporationIdIndustryJobs
+from pfmsoft.eve_argus.eve_sde_msgspec.models import (
     IndustryActivitiesRecord,
     Localized,
     TypesRecord,
 )
-from pfmsoft.eve_argus.esi import fetch
-from pfmsoft.eve_argus.esi.models import GetCorporationsCorporationIdIndustryJobs
 from pfmsoft.eve_argus.reports.corp_industry_jobs import (
     CorporationJobsReport,
     collect_corporation_jobs_report,
@@ -42,7 +43,7 @@ from pfmsoft.eve_argus.reports.corp_industry_jobs_render import (
     render_corporation_jobs_json,
     render_corporation_jobs_markdown,
 )
-from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings
+from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings, get_settings
 from pfmsoft.eve_argus.static.derived_market_groups import DerivedMarketGroup
 
 RELEASE = "20260101T000000Z"
@@ -183,16 +184,23 @@ def type_record() -> TypesRecord:
 @pytest.fixture
 def names_fetch(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     """Mock successful singleton/batched ESI name responses without network access."""
-    response = Mock(spec=EsiResponse)
-    response.response_data = [
-        {"id": 98000001, "name": "Test Corp", "category": "corporation"},
-        {"id": 93000001, "name": "Installer", "category": "character"},
-        {"id": 93000002, "name": "Completer", "category": "character"},
-        {"id": 60014572, "name": "Factory", "category": "station"},
-        {"id": 60014573, "name": "Station", "category": "station"},
-    ]
-    response.response.metadata.received_at = "2026-10-18T00:00:00Z"
-    response.response.metadata.expires_at_instant = None
+    response = EsiResult(
+        input_index=0,
+        request={},
+        result=EsiSuccess(
+            data=[
+                {"id": 98000001, "name": "Test Corp", "category": "corporation"},
+                {"id": 93000001, "name": "Installer", "category": "character"},
+                {"id": 93000002, "name": "Completer", "category": "character"},
+                {"id": 60014572, "name": "Factory", "category": "station"},
+                {"id": 60014573, "name": "Station", "category": "station"},
+            ],
+            http_status=200,
+            received_at=datetime(2026, 10, 18, tzinfo=UTC),
+            expires_at=None,
+            cache_status="miss",
+        ),
+    )
     mocked = AsyncMock(return_value=[response])
     monkeypatch.setattr(fetch, "universe_names", mocked)
     return mocked
@@ -221,8 +229,7 @@ def collect(
                 )
             },
             static_release_id=RELEASE,
-            esi_link=Mock(spec=EsiLink),
-            schema=Mock(spec=EsiSchema),
+            esi_link=Mock(spec=EveLink),
             generated_at=Instant.parse_iso("2026-10-18T00:00:00Z"),
         )
     )
@@ -322,17 +329,20 @@ def test_lookup_errors_are_explicit(
     """API, missing-identity, category, and validation failures never look successful."""
     match problem:
         case "failed":
-            failed = Mock(spec=FailedEsiResponse)
-            failed.failed_response.error_messages = ["HTTP 503"]
+            failed = EsiResult(
+                input_index=0,
+                request={},
+                result=EsiFailure(error=EsiError(code="http", message="HTTP 503")),
+            )
             names_fetch.return_value = [failed]
         case "empty":
             names_fetch.return_value = []
         case "missing":
-            names_fetch.return_value[0].response_data = []
+            names_fetch.return_value[0].result.data = []
         case "category":
-            names_fetch.return_value[0].response_data[0]["category"] = "inventory_type"
+            names_fetch.return_value[0].result.data[0]["category"] = "inventory_type"
         case "malformed":
-            names_fetch.return_value[0].response_data = [{"id": "bad"}]
+            names_fetch.return_value[0].result.data = [{"id": "bad"}]
     with pytest.raises((ValueError, RuntimeError)):
         collect(jobs, type_record)
 
@@ -344,7 +354,7 @@ def test_missing_public_location_is_unknown_with_warning(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """An omitted station name is a visible enrichment limitation."""
-    names_fetch.return_value[0].response_data.pop()
+    names_fetch.return_value[0].result.data.pop()
     report = collect(jobs, type_record)
     assert report.jobs[0].location_name == "UNKNOWN"
     assert any("60014573" in warning for warning in report.warnings)
@@ -445,7 +455,7 @@ def test_summary_counts_status_sorting_and_duplicate_names(
         )
     ]
     source.append(replace(base, installer_id=93000002, job_id=base.job_id + 10))
-    names_fetch.return_value[0].response_data[2]["name"] = "Installer"
+    names_fetch.return_value[0].result.data[2]["name"] = "Installer"
     report = collect(
         replace(jobs, records={job.job_id: job for job in reversed(source)}),
         type_record,
@@ -636,7 +646,7 @@ def test_wrong_location_category_is_not_treated_as_a_name(
     names_fetch: AsyncMock,
 ) -> None:
     """A successful lookup for an unrelated namespace is an explicit error."""
-    names_fetch.return_value[0].response_data[-1]["category"] = "inventory_type"
+    names_fetch.return_value[0].result.data[-1]["category"] = "inventory_type"
     with pytest.raises(ValueError, match="Expected station"):
         collect(jobs, type_record)
 
@@ -677,7 +687,7 @@ def test_cli_end_to_end_with_real_collection_and_renderers(
             }
         )
         write.corporation_industry_jobs(connection, latest)
-        make_report_sde(
+        static_path = make_report_sde(
             dynamic_path,
             {
                 "marketGroups": (
@@ -713,6 +723,8 @@ def test_cli_end_to_end_with_real_collection_and_renderers(
         settings.corporation_id = jobs.corporation_id
         settings.application_directory = tmp_path
         settings.argus_dynamic_database = dynamic_path
+        settings.eve_link_settings = get_settings(tmp_path).eve_link_settings
+        settings.compatibility_date = None
         name_responses = names_fetch.return_value
 
         async def lookup_without_static_lock(
@@ -749,7 +761,7 @@ def test_cli_end_to_end_with_real_collection_and_renderers(
                 "UPDATE sde_market_groups_state SET release_id = ?", (RELEASE,)
             )
         with (
-            closing(sqlite3.connect(tmp_path / "eve-static-db.sqlite")) as static,
+            closing(sqlite3.connect(static_path)) as static,
             static,
         ):
             static.execute(

@@ -2,7 +2,7 @@
 
 import msgspec
 
-from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import (
+from pfmsoft.eve_argus.eve_sde_msgspec.models import (
     BlueprintsRecord,
     blueprints_InventionActivity,
     blueprints_ProductionActivity,

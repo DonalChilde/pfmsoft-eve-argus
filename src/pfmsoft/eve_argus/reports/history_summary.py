@@ -7,7 +7,7 @@ from typing import Literal
 
 from whenever import Instant
 
-from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import TypesRecord
+from pfmsoft.eve_argus.eve_sde_msgspec.models import TypesRecord
 from pfmsoft.eve_argus.market_history.history_summary import (
     calculate_history_summary,
 )

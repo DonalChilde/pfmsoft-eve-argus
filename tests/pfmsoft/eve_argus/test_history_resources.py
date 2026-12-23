@@ -19,12 +19,11 @@ def test_resources_initialize_history_database(monkeypatch: pytest.MonkeyPatch) 
             "market_history_database",
         ]
     )
-    simple_requests = Mock()
     esi_link = Mock()
     esi_link.__aenter__ = AsyncMock()
     esi_link.__aexit__ = AsyncMock()
-    simple_requests.esi_link_factory.return_value = esi_link
-    monkeypatch.setattr(eve_argus, "SimpleRequests", Mock(return_value=simple_requests))
+    create_link = AsyncMock(return_value=esi_link)
+    monkeypatch.setattr(eve_argus, "create_eve_link", create_link)
 
     def create_connection(
         path: object, *, init_sql: str | None = None
@@ -51,5 +50,6 @@ def test_resources_initialize_history_database(monkeypatch: pytest.MonkeyPatch) 
             connection.execute("SELECT 1")
 
     asyncio.run(check_resources())
+    create_link.assert_awaited_once_with(settings.eve_link_settings)
     esi_link.__aenter__.assert_awaited_once()
     esi_link.__aexit__.assert_awaited_once()

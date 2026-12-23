@@ -19,8 +19,8 @@ from whenever import Instant
 from pfmsoft.eve_argus.cli import app
 from pfmsoft.eve_argus.dynamic import models
 from pfmsoft.eve_argus.dynamic import util as dynamic_util
-from pfmsoft.eve_argus.esd.eve_sde_msgspec import converters
-from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import TypesRecord
+from pfmsoft.eve_argus.eve_sde_msgspec import converters
+from pfmsoft.eve_argus.eve_sde_msgspec.models import TypesRecord
 from pfmsoft.eve_argus.helpers.file_safe_string import file_safe_string
 from pfmsoft.eve_argus.helpers.markdown import format_markdown
 from pfmsoft.eve_argus.market_history import util as history_util
@@ -47,7 +47,7 @@ from pfmsoft.eve_argus.reports.station_trades_render import (
     render_station_trades_json,
     render_station_trades_markdown,
 )
-from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings
+from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings, get_settings
 from pfmsoft.eve_argus.static.derived_market_groups import (
     DerivedMarketGroup,
     derive_market_groups,
@@ -694,6 +694,7 @@ def environment(
     make_report_sde(dynamic_path, static_datasets())
     settings = Mock(spec=EveArgusSettings)
     settings.application_directory = tmp_path
+    settings.eve_link_settings = get_settings(tmp_path).eve_link_settings
     settings.argus_dynamic_database = dynamic_path
     settings.market_history_database = tmp_path / "history.sqlite"
     monkeypatch.setattr(
@@ -893,7 +894,7 @@ def test_cli_rejects_cache_from_another_release(
     assert result.exit_code == 1
     assert "old-release" in result.stderr
     assert "20260101T000000Z" in result.stderr
-    assert "rollback" in result.stderr
+    assert "eve-argus static sync" in result.stderr
     assert not destination.exists()
 
 

@@ -17,7 +17,7 @@ from pfmsoft.eve_argus.cli.reports.history_summary import _history_inputs
 from pfmsoft.eve_argus.dynamic import read as dynamic_read
 from pfmsoft.eve_argus.dynamic.models import BuySellOrders, MarketOrdersDataset
 from pfmsoft.eve_argus.dynamic.order_summary import calculate_dataset_summaries
-from pfmsoft.eve_argus.esd.eve_sde_msgspec import converters
+from pfmsoft.eve_argus.eve_sde_msgspec import converters
 from pfmsoft.eve_argus.helpers.connection_helpers import db_connection_manager
 from pfmsoft.eve_argus.pi.catalog import load_catalog
 from pfmsoft.eve_argus.reports.history_summary import (

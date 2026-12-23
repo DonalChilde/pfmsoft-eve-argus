@@ -16,7 +16,7 @@ from pfmsoft.eve_argus.dynamic.order_summary import (
     FILTER_FACTOR_DEFAULT,
     validate_summary_options,
 )
-from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import TypesRecord
+from pfmsoft.eve_argus.eve_sde_msgspec.models import TypesRecord
 from pfmsoft.eve_argus.static.derived_market_groups import (
     DerivedMarketGroup,
     resolve_market_path,

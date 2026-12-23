@@ -19,7 +19,7 @@ from pfmsoft.eve_argus.dynamic import read, util
 from pfmsoft.eve_argus.helpers.file_safe_string import file_safe_string
 from pfmsoft.eve_argus.models.market_hubs import MARKET_HUBS, MarketHub
 from pfmsoft.eve_argus.pi.catalog import load_catalog
-from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings
+from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings, get_settings
 
 RECEIVED = "2026-10-17T22:07:37.553890662Z"
 NAME = 'Mineral, "special"\nvariant'
@@ -119,6 +119,7 @@ def environment(
     )
     settings = Mock(spec=EveArgusSettings)
     settings.application_directory = tmp_path
+    settings.eve_link_settings = get_settings(tmp_path).eve_link_settings
     settings.argus_dynamic_database = dynamic_path
     monkeypatch.setattr(
         "pfmsoft.eve_argus.eve_argus.EveArgusResources.__aenter__",
@@ -241,7 +242,7 @@ def test_price_summaries_rejects_stale_derived_data(
     assert result.exit_code == 1
     assert "old-release" in result.stderr
     assert "20260101T000000Z" in result.stderr
-    assert "rollback" in result.stderr
+    assert "eve-argus static sync" in result.stderr
     assert not destination.exists()
 
 
@@ -276,6 +277,7 @@ def test_planetary_operations_uses_real_release_snapshot(
     )
     settings = Mock(spec=EveArgusSettings)
     settings.application_directory = tmp_path
+    settings.eve_link_settings = get_settings(tmp_path).eve_link_settings
     settings.argus_dynamic_database = dynamic_path
     settings.market_history_database = tmp_path / "missing-history.sqlite"
     environment = Environment(

@@ -2,7 +2,6 @@
 
 from io import StringIO
 from types import SimpleNamespace
-from uuid import UUID
 
 import pytest
 import typer
@@ -16,55 +15,304 @@ from pfmsoft.eve_argus.dynamic.models import ResponseMetadata
 from pfmsoft.eve_argus.fetch_esi.update import UpdateResult, UpdateStatus
 
 
+def test_fetch_job_returns_result_and_closes() -> None:
+    """Fetches consume and close the job rather than returning its iterator."""
+    import asyncio
+    from unittest.mock import Mock
+
+    from pfmsoft.eve_link import EsiResult, EsiSuccess
+
+    from pfmsoft.eve_argus.esi.fetch import markets_prices
+
+    expected = EsiResult(
+        input_index=0,
+        request={"operation_id": "GetMarketsPrices"},
+        result=EsiSuccess(
+            data=[],
+            http_status=200,
+            received_at=None,
+            expires_at=None,
+            cache_status="miss",
+        ),
+    )
+    closed = False
+
+    class Job:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            nonlocal closed
+            closed = True
+
+        async def results(self):
+            yield expected
+
+    link = Mock()
+    link.run.return_value = Job()
+    assert asyncio.run(markets_prices(link)) is expected
+    assert closed
+    assert link.run.call_args.args[0].operation_id == "GetMarketsPrices"
+
+
+def test_authenticated_fetch_uses_credential_name_and_compatibility_date() -> None:
+    """Corporation jobs submit name-based authorization to eve-link."""
+    import asyncio
+    from unittest.mock import Mock
+
+    from pfmsoft.eve_link import EsiError, EsiFailure, EsiResult
+
+    from pfmsoft.eve_argus.esi.fetch import corporation_industry_jobs
+
+    failure = EsiResult(
+        input_index=0,
+        request=None,
+        result=EsiFailure(error=EsiError(code="auth", message="Not authorized")),
+    )
+
+    class Job:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def results(self):
+            yield failure
+
+    link = Mock()
+    link.run.return_value = Job()
+    assert (
+        asyncio.run(
+            corporation_industry_jobs(
+                link,
+                corporation_id=10,
+                character_id=20,
+                credential_name="pilot",
+                compatibility_date="2026-01-01",
+            )
+        )
+        is failure
+    )
+    request = link.run.call_args.args[0]
+    assert request.authorization.credential_name == "pilot"
+    assert request.authorization.character_id == 20
+    assert request.compatibility_date == "2026-01-01"
+    assert request.query_parameters == {"include_completed": True}
+
+
+def test_market_history_job_persists_and_respects_expiry() -> None:
+    """A successful job stores correlated data and skips the next fresh fetch."""
+    import asyncio
+    import sqlite3
+    from datetime import UTC, datetime
+    from unittest.mock import Mock
+
+    import msgspec
+    from pfmsoft.eve_link import EsiResult, EsiSuccess
+
+    from pfmsoft.eve_argus.fetch_esi.market_history import update_market_history
+    from pfmsoft.eve_argus.market_history.util import load_table_definitions
+
+    class Job:
+        def __init__(self, request):
+            self.request = request
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def results(self):
+            yield EsiResult(
+                input_index=0,
+                request=msgspec.to_builtins(self.request),
+                result=EsiSuccess(
+                    data=[],
+                    http_status=200,
+                    received_at=datetime(2026, 1, 1, tzinfo=UTC),
+                    expires_at=datetime(2999, 1, 1, tzinfo=UTC),
+                    cache_status="miss",
+                ),
+            )
+
+    link = Mock()
+    link.run.side_effect = Job
+    with sqlite3.connect(":memory:") as connection:
+        connection.executescript(load_table_definitions())
+        first = asyncio.run(
+            update_market_history(link, connection, region_id=10, type_id=20)
+        )
+        second = asyncio.run(
+            update_market_history(link, connection, region_id=10, type_id=20)
+        )
+    assert first.status is UpdateStatus.UPDATED
+    assert first.new_state.received_at == "2026-01-01T00:00:00Z"
+    assert first.new_state.expires_at == "2999-01-01T00:00:00Z"
+    assert second.status is UpdateStatus.SKIPPED
+    link.run.assert_called_once()
+
+
+def test_failed_job_keeps_existing_state_and_reason() -> None:
+    """A failed result is reported without invoking the storage callback."""
+    import asyncio
+    from unittest.mock import Mock
+
+    from pfmsoft.eve_link import EsiError, EsiFailure, EsiResult
+
+    from pfmsoft.eve_argus.fetch_esi.update import update_if_expired
+
+    failure = EsiResult(
+        input_index=0,
+        request=None,
+        result=EsiFailure(error=EsiError(code="http", message="ESI unavailable")),
+    )
+
+    async def fetch():
+        return failure
+
+    store = Mock()
+    outcome = asyncio.run(
+        update_if_expired(read_current=lambda: None, fetch=fetch, store=store)
+    )
+    assert outcome.status is UpdateStatus.FAILED
+    assert outcome.failure_message == "ESI unavailable"
+    store.assert_not_called()
+
+
+def test_universe_names_batches_requests_and_consumes_all_results() -> None:
+    """Names are batched within ESI's body limit and all results are returned."""
+    import asyncio
+    from unittest.mock import Mock
+
+    from pfmsoft.eve_link import EsiResult, EsiSuccess
+
+    from pfmsoft.eve_argus.esi.fetch import universe_names
+
+    expected = [
+        EsiResult(
+            input_index=index,
+            request={},
+            result=EsiSuccess(
+                data=[],
+                http_status=200,
+                received_at=None,
+                expires_at=None,
+                cache_status="miss",
+            ),
+        )
+        for index in range(2)
+    ]
+
+    class Job:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def results(self):
+            for result in expected:
+                yield result
+
+    link = Mock()
+    link.run.return_value = Job()
+    assert asyncio.run(universe_names(link, ids=set(range(951)))) == expected
+    requests = link.run.call_args.args[0]
+    assert [len(request.request_body) for request in requests] == [950, 1]
+    link.reset_mock()
+    assert asyncio.run(universe_names(link, ids=set())) == []
+    link.run.assert_not_called()
+
+
+def test_job_terminal_failure_is_not_hidden_by_result() -> None:
+    """A job-level failure after a result propagates to the caller."""
+    import asyncio
+    from unittest.mock import Mock
+
+    from pfmsoft.eve_link import EsiError, EsiResult, EsiSuccess, EveLinkJobError
+
+    from pfmsoft.eve_argus.esi.fetch import markets_prices
+
+    class Job:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def results(self):
+            yield EsiResult(
+                input_index=0,
+                request={},
+                result=EsiSuccess(
+                    data=[],
+                    http_status=200,
+                    received_at=None,
+                    expires_at=None,
+                    cache_status="miss",
+                ),
+            )
+            raise EveLinkJobError(EsiError(code="job", message="job failed"))
+
+    link = Mock()
+    link.run.return_value = Job()
+    with pytest.raises(EveLinkJobError):
+        asyncio.run(markets_prices(link))
+
+
 def test_resolve_corporation_arguments_prefers_explicit_values() -> None:
     """Explicit corporation command arguments should override configured defaults."""
-    default_credential_id = UUID("00000000-0000-0000-0000-000000000001")
-    explicit_credential_id = UUID("00000000-0000-0000-0000-000000000002")
+    default_credential_name = "default"
+    explicit_credential_name = "explicit"
     settings = SimpleNamespace(
         corporation_id=100,
         character_id=200,
-        credential_id=default_credential_id,
+        credential_name=default_credential_name,
     )
 
     result = resolve_corporation_arguments(
         settings=settings,  # type: ignore[arg-type]
         corporation_id=0,
         character_id=300,
-        credential_id=explicit_credential_id,
+        credential_name=explicit_credential_name,
     )
 
-    assert result == (0, 300, explicit_credential_id)
+    assert result == (0, 300, explicit_credential_name)
 
 
 def test_resolve_corporation_arguments_uses_defaults() -> None:
     """Missing corporation command arguments should use configured defaults."""
-    credential_id = UUID("00000000-0000-0000-0000-000000000001")
+    credential_name = "default"
     settings = SimpleNamespace(
         corporation_id=100,
         character_id=200,
-        credential_id=credential_id,
+        credential_name=credential_name,
     )
 
     result = resolve_corporation_arguments(
         settings=settings,  # type: ignore[arg-type]
         corporation_id=None,
         character_id=None,
-        credential_id=None,
+        credential_name=None,
     )
 
-    assert result == (100, 200, credential_id)
+    assert result == (100, 200, credential_name)
 
 
 def test_resolve_corporation_arguments_requires_credential() -> None:
-    """The command should explain when no credential ID is configured."""
-    settings = SimpleNamespace(corporation_id=100, character_id=200, credential_id=None)
+    """The command should explain when no credential name is configured."""
+    settings = SimpleNamespace(
+        corporation_id=100, character_id=200, credential_name=None
+    )
 
-    with pytest.raises(typer.BadParameter, match="--credential-id"):
+    with pytest.raises(typer.BadParameter, match="--credential-name"):
         resolve_corporation_arguments(
             settings=settings,  # type: ignore[arg-type]
             corporation_id=None,
             character_id=None,
-            credential_id=None,
+            credential_name=None,
         )
 
 

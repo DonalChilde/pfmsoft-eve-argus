@@ -8,8 +8,8 @@ from dataclasses import dataclass
 import msgspec
 from pfmsoft.eve_sd import SdeDatabase
 
-from pfmsoft.eve_argus.esd.eve_sde_msgspec import converters
-from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import (
+from pfmsoft.eve_argus.eve_sde_msgspec import converters
+from pfmsoft.eve_argus.eve_sde_msgspec.models import (
     MarketGroupsRecord,
     TypesRecord,
 )

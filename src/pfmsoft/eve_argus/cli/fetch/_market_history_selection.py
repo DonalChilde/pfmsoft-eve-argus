@@ -2,33 +2,33 @@
 
 from collections.abc import Mapping
 
-from pfmsoft.eve_link import EsiLink, EsiSchema, FailedEsiResponse
+from pfmsoft.eve_link import EsiFailure, EveLink
 
-from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import TypesRecord
 from pfmsoft.eve_argus.esi import fetch as EsiFetch
 from pfmsoft.eve_argus.esi import validate as EsiValidate
+from pfmsoft.eve_argus.eve_sde_msgspec.models import TypesRecord
 from pfmsoft.eve_argus.helpers.market_groups import filter_type_ids_by_market_path
 from pfmsoft.eve_argus.static.derived_market_groups import DerivedMarketGroup
 
 
 async def active_type_ids(
-    esi_link: EsiLink, schema: EsiSchema, *, region_id: int
+    esi_link: EveLink,
+    *,
+    region_id: int,
+    compatibility_date: str | None = None,
 ) -> set[int]:
     """Discover regional active types through ESI's paginated request flow.
 
     Raises:
         ValueError: If ESI returns a failed response or invalid type data.
     """
-    response = await EsiFetch.market_types(esi_link, schema, region_id=region_id)
-    if isinstance(response, FailedEsiResponse):
-        reasons = [
-            message.strip()
-            for message in response.failed_response.error_messages
-            if message.strip()
-        ]
+    response = await EsiFetch.market_types(
+        esi_link, region_id=region_id, compatibility_date=compatibility_date
+    )
+    if isinstance(response.result, EsiFailure):
         raise ValueError(
-            "; ".join(reasons)
-            or "ESI request failed without an error reason from pfmsoft.api_request."
+            response.result.error.message.strip()
+            or "ESI request failed without an error reason from eve-link."
         )
     return set(EsiValidate.market_types(response).type_ids)
 

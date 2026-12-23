@@ -2,9 +2,8 @@
 
 from functools import partial
 from sqlite3 import Connection
-from uuid import UUID
 
-from pfmsoft.eve_link import EsiLink, EsiResponse, EsiSchema
+from pfmsoft.eve_link import EsiResult, EveLink
 
 from pfmsoft.eve_argus.dynamic import read, write
 from pfmsoft.eve_argus.dynamic.models import CorporationBlueprintsResponse
@@ -25,40 +24,40 @@ def _current_state(
     return responses[0] if responses else None
 
 
-def _store(connection: Connection, response: EsiResponse) -> None:
+def _store(connection: Connection, response: EsiResult) -> None:
     """Validate and write a blueprints response."""
     blueprints = EsiValidate.corporation_blueprints(response)
     write.corporation_blueprints(connection, blueprints=blueprints)
 
 
 async def update_corporation_blueprints(
-    esi_link: EsiLink,
-    schema: EsiSchema,
+    esi_link: EveLink,
     connection: Connection,
     *,
     corporation_id: int,
     character_id: int,
-    credential_id: UUID,
+    credential_name: str,
+    compatibility_date: str | None = None,
 ) -> CorporationBlueprintsUpdateResult:
     """Update corporation blueprints when their stored response has expired.
 
     Args:
         esi_link: ESI link instance.
-        schema: ESI schema.
         connection: Dynamic database connection.
         corporation_id: Corporation whose blueprints are being updated.
         character_id: Character authorized to access the corporation endpoint.
-        credential_id: ESI credential authorized for that character.
+        credential_name: ESI credential authorized for that character.
+        compatibility_date: Optional ESI compatibility date.
     """
     return await update_if_expired(
         read_current=partial(_current_state, connection, corporation_id=corporation_id),
         fetch=partial(
             EsiFetch.corporation_blueprints,
             esi_link,
-            schema,
             corporation_id=corporation_id,
             character_id=character_id,
-            credential_id=credential_id,
+            credential_name=credential_name,
+            compatibility_date=compatibility_date,
         ),
         store=partial(_store, connection),
     )

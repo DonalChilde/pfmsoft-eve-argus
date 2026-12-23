@@ -1,7 +1,7 @@
 """Generated SDE record converters.
 
-Release: 20261207T110646Z
-Build: 3787317
+Release: 20261217T111834Z
+Build: 3857798
 Format: msgspec
 """
 
@@ -9,9 +9,9 @@ import msgspec
 
 from . import models
 
-RELEASE_ID: str = "20261207T110646Z"
-BUILD_NUMBER: int = 3787317
-RELEASE_DATE: str = "2026-12-07T11:06:46Z"
+RELEASE_ID: str = "20261217T111834Z"
+BUILD_NUMBER: int = 3857798
+RELEASE_DATE: str = "2026-12-17T11:18:34Z"
 
 
 def _changes(record: dict[str, object]) -> models.ChangesRecord:

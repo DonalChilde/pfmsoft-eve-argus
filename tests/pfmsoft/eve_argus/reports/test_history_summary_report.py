@@ -22,7 +22,7 @@ from pfmsoft.eve_argus.helpers.file_safe_string import file_safe_string
 from pfmsoft.eve_argus.market_history import util as history_util
 from pfmsoft.eve_argus.market_history.helpers import first_possible_date
 from pfmsoft.eve_argus.models.market_hubs import MARKET_HUBS
-from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings
+from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings, get_settings
 
 REGION_ID = MARKET_HUBS[0].region_id
 REGION_NAME = MARKET_HUBS[0].region_name
@@ -169,6 +169,7 @@ def environment(
     settings = Mock(spec=EveArgusSettings)
     settings.market_history_database = history_path
     settings.application_directory = tmp_path
+    settings.eve_link_settings = get_settings(tmp_path).eve_link_settings
     settings.argus_dynamic_database = dynamic_path
     return ReportEnvironment(
         settings=cast(EveArgusSettings, settings),
@@ -271,7 +272,7 @@ def test_history_summary_rejects_stale_derived_data(
     assert result.exit_code == 1
     assert "old-release" in result.stderr
     assert "20260101T000000Z" in result.stderr
-    assert "rollback" in result.stderr
+    assert "eve-argus static sync" in result.stderr
     assert not destination.exists()
 
 
@@ -302,6 +303,7 @@ def test_history_summary_reports_incompatible_region_schema(
     settings = Mock(spec=EveArgusSettings)
     settings.market_history_database = history_path
     settings.application_directory = tmp_path
+    settings.eve_link_settings = get_settings(tmp_path).eve_link_settings
     settings.argus_dynamic_database = dynamic_path
     environment = ReportEnvironment(
         settings=cast(EveArgusSettings, settings),
@@ -315,7 +317,7 @@ def test_history_summary_reports_incompatible_region_schema(
     assert result.exit_code == 1
     assert "mapRegions" in result.stderr
     assert "20260101T000000Z" in result.stderr
-    assert "roll back" in result.stderr
+    assert "Update to the latest SDE release" in result.stderr
     assert not destination.exists()
 
 

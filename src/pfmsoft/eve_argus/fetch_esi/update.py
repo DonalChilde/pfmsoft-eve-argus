@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Protocol
 
-from pfmsoft.eve_link import FailedEsiResponse
+from pfmsoft.eve_link import EsiFailure, EsiResult, EsiSuccess
 from whenever import Instant
 
 
@@ -68,11 +68,11 @@ def is_expired(current: Expirable | None) -> bool:
     return expiration is None or Instant.parse_iso(expiration) <= Instant.now()
 
 
-async def update_if_expired[T: Expirable, R](
+async def update_if_expired[T: Expirable](
     *,
     read_current: Callable[[], T | None],
-    fetch: Callable[[], Awaitable[R | FailedEsiResponse]],
-    store: Callable[[R], None],
+    fetch: Callable[[], Awaitable[EsiResult]],
+    store: Callable[[EsiResult], None],
 ) -> UpdateResult[T]:
     """Fetch and store new data only when the stored response has expired.
 
@@ -91,18 +91,15 @@ async def update_if_expired[T: Expirable, R](
         return UpdateResult(status=UpdateStatus.SKIPPED, previous_state=previous)
 
     response = await fetch()
-    if isinstance(response, FailedEsiResponse):
-        reasons = [
-            message.strip()
-            for message in response.failed_response.error_messages
-            if message.strip()
-        ]
+    if isinstance(response.result, EsiFailure):
         return UpdateResult(
             status=UpdateStatus.FAILED,
             previous_state=previous,
-            failure_message="; ".join(reasons)
-            or "ESI request failed without an error reason from pfmsoft.api_request.",
+            failure_message=response.result.error.message.strip()
+            or "ESI request failed without an error reason from eve-link.",
         )
+    if not isinstance(response.result, EsiSuccess):
+        raise ValueError("Expected an ESI execution result.")
 
     try:
         store(response)

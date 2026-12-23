@@ -8,7 +8,7 @@ from functools import partial
 from itertools import product
 from sqlite3 import Connection
 
-from pfmsoft.eve_link import EsiLink, EsiSchema
+from pfmsoft.eve_link import EveLink
 
 from pfmsoft.eve_argus.fetch_esi.market_history import (
     MarketHistoryUpdateResult,
@@ -51,8 +51,7 @@ class MarketHistoryBulkResult:
 
 
 async def update_market_histories(
-    esi_link: EsiLink,
-    schema: EsiSchema,
+    esi_link: EveLink,
     connection: Connection,
     *,
     region_ids: set[int],
@@ -61,12 +60,12 @@ async def update_market_histories(
     worker_count: int = MARKET_HISTORY_WORKER_COUNT,
     failure_limit: int = MARKET_HISTORY_FAILURE_LIMIT,
     stale_after_days: int | None = None,
+    compatibility_date: str | None = None,
 ) -> MarketHistoryBulkResult:
     """Update unique region/type pairs using a bounded pool of async workers.
 
     Args:
         esi_link: Shared ESI client, including its caching and rate limiting.
-        schema: ESI request schema.
         connection: History connection used only on the event-loop thread.
         region_ids: Validated region IDs.
         type_ids: Selected market type IDs.
@@ -75,6 +74,7 @@ async def update_market_histories(
         failure_limit: Maximum number of failed pairs before aborting.
         stale_after_days: Additional received-age gate in 24-hour days.
             None or zero disables it; existing expiry checks still apply.
+        compatibility_date: Optional ESI compatibility date.
 
     Returns:
         Totals after all pairs finish or the global failure limit is reached.
@@ -99,6 +99,8 @@ async def update_market_histories(
         update_history = partial(
             update_market_history, stale_after_days=stale_after_days
         )
+    if compatibility_date is not None:
+        update_history = partial(update_history, compatibility_date=compatibility_date)
     summary = MarketHistoryBulkResult(total=len(region_ids) * len(type_ids))
     pairs = product(sorted(region_ids), sorted(type_ids))
     tasks: list[asyncio.Task[None]] = []
@@ -107,7 +109,10 @@ async def update_market_histories(
         result: MarketHistoryUpdateResult
         try:
             result = await update_history(
-                esi_link, schema, connection, region_id=region_id, type_id=type_id
+                esi_link,
+                connection,
+                region_id=region_id,
+                type_id=type_id,
             )
         except asyncio.CancelledError:
             summary.cancelled += 1

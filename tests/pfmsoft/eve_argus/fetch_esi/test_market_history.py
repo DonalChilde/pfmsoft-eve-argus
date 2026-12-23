@@ -4,18 +4,13 @@ import asyncio
 import sqlite3
 from collections.abc import Iterator
 from contextlib import closing
+from datetime import datetime
 from decimal import Decimal
 from typing import Literal
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import Mock, patch
 
 import pytest
-from pfmsoft.eve_link import (
-    EsiLink,
-    EsiRequest,
-    EsiResponse,
-    EsiSchema,
-    FailedEsiResponse,
-)
+from pfmsoft.eve_link import EsiError, EsiFailure, EsiResult, EsiSuccess, EveLink
 from whenever import Instant
 
 from pfmsoft.eve_argus.esi.models import GetMarketsRegionIdHistory
@@ -40,17 +35,9 @@ def _response(
     *,
     received_at: str = _RECEIVED,
     history: list[dict[str, str | int | float]] | None = None,
-) -> Mock:
+) -> EsiResult:
     """Build an ESI response using real request and timestamp objects."""
-    response = Mock(spec=EsiResponse)
-    response.esi_request = EsiRequest(
-        operation_id="GetMarketsRegionIdHistory",
-        path_parameters={"region_id": 10},
-        query_parameters={"type_id": 20},
-    )
-    response.response.metadata.received_at = received_at
-    response.response.metadata.expires_at_instant = Instant.parse_iso(_FUTURE)
-    response.response_data = (
+    data = (
         [
             {
                 "average": 123.45,
@@ -64,7 +51,46 @@ def _response(
         if history is None
         else history
     )
-    return response
+    return EsiResult(
+        input_index=0,
+        request={
+            "path_parameters": {"region_id": 10},
+            "query_parameters": {"type_id": 20},
+        },
+        result=EsiSuccess(
+            data=data,
+            http_status=200,
+            received_at=datetime.fromisoformat(received_at),
+            expires_at=datetime.fromisoformat(_FUTURE),
+            cache_status="miss",
+        ),
+    )
+
+
+class Job:
+    """A single-result job at the external client boundary."""
+
+    def __init__(self, response: EsiResult) -> None:
+        """Retain the result to publish."""
+        self.response = response
+
+    async def __aenter__(self):
+        """Enter the job context."""
+        return self
+
+    async def __aexit__(self, *args):
+        """Leave the job context."""
+        pass
+
+    async def results(self):
+        """Publish the result."""
+        yield self.response
+
+
+def _link(response: EsiResult) -> Mock:
+    link = Mock(spec=EveLink)
+    link.run.side_effect = lambda request: Job(response)
+    return link
 
 
 def _seed(
@@ -108,12 +134,10 @@ def _seed(
 
 def test_update_persists_validated_history(connection: sqlite3.Connection) -> None:
     """A missing pair is fetched, validated, stored, and returned."""
-    esi_link = Mock(spec=EsiLink)
-    esi_link.make_request = AsyncMock(return_value=_response())
-    schema = Mock(spec=EsiSchema)
+    esi_link = _link(_response())
 
     result = asyncio.run(
-        update_market_history(esi_link, schema, connection, region_id=10, type_id=20)
+        update_market_history(esi_link, connection, region_id=10, type_id=20)
     )
 
     assert result.status is UpdateStatus.UPDATED
@@ -127,11 +151,11 @@ def test_update_persists_validated_history(connection: sqlite3.Connection) -> No
     )
     assert result.new_state.received_at == _RECEIVED
     assert result.new_state.expires_at == _FUTURE
-    request = esi_link.make_request.await_args.kwargs["esi_request"]
+    request = esi_link.run.call_args.args[0]
     assert request.operation_id == "GetMarketsRegionIdHistory"
     assert request.path_parameters == {"region_id": 10}
     assert request.query_parameters == {"type_id": 20}
-    esi_link.make_request.assert_awaited_once_with(esi_request=request, schema=schema)
+    esi_link.run.assert_called_once_with(request)
     record = read.market_history(connection, region_id=10, type_id=20)[0]
     assert record.average == Decimal("123.45")
     assert record.highest == Decimal("130.00")
@@ -173,8 +197,7 @@ def test_update_respects_received_age(
     previous = read.market_history_responses(
         connection, region_id=10, type_id=20, count=1
     )[0]
-    esi_link = Mock(spec=EsiLink)
-    esi_link.make_request = AsyncMock(return_value=_response())
+    esi_link = _link(_response())
 
     with patch(
         "pfmsoft.eve_argus.fetch_esi.market_history.Instant", wraps=Instant
@@ -183,7 +206,6 @@ def test_update_respects_received_age(
         result = asyncio.run(
             update_market_history(
                 esi_link,
-                Mock(spec=EsiSchema),
                 connection,
                 region_id=10,
                 type_id=20,
@@ -193,17 +215,15 @@ def test_update_respects_received_age(
 
     assert result.status is expected
     assert result.previous_state == previous
-    assert esi_link.make_request.await_count == int(expected is UpdateStatus.UPDATED)
+    assert esi_link.run.call_count == int(expected is UpdateStatus.UPDATED)
 
 
 def test_age_gate_fetches_missing_pair(connection: sqlite3.Connection) -> None:
     """A missing response is fetched even with the age gate enabled."""
-    esi_link = Mock(spec=EsiLink)
-    esi_link.make_request = AsyncMock(return_value=_response())
+    esi_link = _link(_response())
     result = asyncio.run(
         update_market_history(
             esi_link,
-            Mock(spec=EsiSchema),
             connection,
             region_id=10,
             type_id=20,
@@ -211,25 +231,23 @@ def test_age_gate_fetches_missing_pair(connection: sqlite3.Connection) -> None:
         )
     )
     assert result.status is UpdateStatus.UPDATED
-    esi_link.make_request.assert_awaited_once()
+    esi_link.run.assert_called_once()
 
 
 def test_negative_age_is_rejected(connection: sqlite3.Connection) -> None:
     """Invalid age limits fail before requesting external data."""
-    esi_link = Mock(spec=EsiLink)
-    esi_link.make_request = AsyncMock()
+    esi_link = _link(_response())
     with pytest.raises(ValueError, match="stale_after_days"):
         asyncio.run(
             update_market_history(
                 esi_link,
-                Mock(spec=EsiSchema),
                 connection,
                 region_id=10,
                 type_id=20,
                 stale_after_days=-1,
             )
         )
-    esi_link.make_request.assert_not_awaited()
+    esi_link.run.assert_not_called()
 
 
 @pytest.mark.parametrize("has_history", [False, True])
@@ -259,22 +277,19 @@ def test_update_respects_expiration(
     previous = read.market_history_responses(
         connection, region_id=10, type_id=20, count=1
     )[0]
-    esi_link = Mock(spec=EsiLink)
-    esi_link.make_request = AsyncMock(return_value=_response())
+    esi_link = _link(_response())
 
     result = asyncio.run(
-        update_market_history(
-            esi_link, Mock(spec=EsiSchema), connection, region_id=10, type_id=20
-        )
+        update_market_history(esi_link, connection, region_id=10, type_id=20)
     )
 
     assert result.status is expected
     assert result.previous_state == previous
     if expected is UpdateStatus.SKIPPED:
-        esi_link.make_request.assert_not_awaited()
+        esi_link.run.assert_not_called()
         assert result.new_state is None
     else:
-        esi_link.make_request.assert_awaited_once()
+        esi_link.run.assert_called_once()
 
 
 @pytest.mark.parametrize(
@@ -298,20 +313,17 @@ def test_update_uses_response_expiration(
             "UPDATE market_history SET expires_at = ? WHERE region_id = 10 AND type_id = 20",
             (history_expiration,),
         )
-    esi_link = Mock(spec=EsiLink)
-    esi_link.make_request = AsyncMock(return_value=_response())
+    esi_link = _link(_response())
 
     result = asyncio.run(
-        update_market_history(
-            esi_link, Mock(spec=EsiSchema), connection, region_id=10, type_id=20
-        )
+        update_market_history(esi_link, connection, region_id=10, type_id=20)
     )
 
     assert result.status is expected
     if expected is UpdateStatus.SKIPPED:
-        esi_link.make_request.assert_not_awaited()
+        esi_link.run.assert_not_called()
     else:
-        esi_link.make_request.assert_awaited_once()
+        esi_link.run.assert_called_once()
 
 
 @pytest.mark.parametrize("existing_pair", [False, True])
@@ -324,13 +336,10 @@ def test_update_isolates_pairs_and_selects_latest(
         _seed(connection, received_at="2026-10-01T00:00:00Z")
     _seed(connection, expires_at=_FUTURE, region_id=11)
     _seed(connection, expires_at=_FUTURE, type_id=21)
-    esi_link = Mock(spec=EsiLink)
-    esi_link.make_request = AsyncMock(return_value=_response())
+    esi_link = _link(_response())
 
     result = asyncio.run(
-        update_market_history(
-            esi_link, Mock(spec=EsiSchema), connection, region_id=10, type_id=20
-        )
+        update_market_history(esi_link, connection, region_id=10, type_id=20)
     )
 
     assert result.status is (
@@ -375,16 +384,13 @@ def test_update_preserves_older_dates(connection: sqlite3.Connection) -> None:
             expires_at=_PAST,
             region_id=10,
             type_id=20,
-            history=old.response_data,
+            history=old.result.data,
         ),
     )
-    esi_link = Mock(spec=EsiLink)
-    esi_link.make_request = AsyncMock(return_value=_response())
+    esi_link = _link(_response())
 
     result = asyncio.run(
-        update_market_history(
-            esi_link, Mock(spec=EsiSchema), connection, region_id=10, type_id=20
-        )
+        update_market_history(esi_link, connection, region_id=10, type_id=20)
     )
 
     assert result.status is UpdateStatus.UPDATED
@@ -396,13 +402,10 @@ def test_update_preserves_older_dates(connection: sqlite3.Connection) -> None:
 
 def test_update_stores_empty_response(connection: sqlite3.Connection) -> None:
     """Empty history records freshness and skips a second request."""
-    esi_link = Mock(spec=EsiLink)
-    esi_link.make_request = AsyncMock(return_value=_response(history=[]))
+    esi_link = _link(_response(history=[]))
 
     result = asyncio.run(
-        update_market_history(
-            esi_link, Mock(spec=EsiSchema), connection, region_id=10, type_id=20
-        )
+        update_market_history(esi_link, connection, region_id=10, type_id=20)
     )
 
     assert result.status is UpdateStatus.UPDATED
@@ -416,13 +419,11 @@ def test_update_stores_empty_response(connection: sqlite3.Connection) -> None:
         == _RECEIVED
     )
     cached = asyncio.run(
-        update_market_history(
-            esi_link, Mock(spec=EsiSchema), connection, region_id=10, type_id=20
-        )
+        update_market_history(esi_link, connection, region_id=10, type_id=20)
     )
     assert cached.status is UpdateStatus.SKIPPED
     assert cached.previous_state == result.new_state
-    esi_link.make_request.assert_awaited_once()
+    esi_link.run.assert_called_once()
 
 
 @pytest.mark.parametrize("failure", ["esi", "validation", "write"])
@@ -437,10 +438,15 @@ def test_update_reports_failure_without_partial_writes(
     response = _response()
     match failure:
         case "esi":
-            response = Mock(spec=FailedEsiResponse)
-            response.failed_response.error_messages = ["ESI unavailable"]
+            response = EsiResult(
+                input_index=0,
+                request=None,
+                result=EsiFailure(
+                    error=EsiError(code="http", message="ESI unavailable")
+                ),
+            )
         case "validation":
-            response.response_data = [{"average": "invalid"}]
+            response.result.data = [{"average": "invalid"}]
         case "write":
             with connection:
                 connection.execute(
@@ -452,9 +458,9 @@ def test_update_reports_failure_without_partial_writes(
                     """,
                     (_PAST,),
                 )
-            response.response_data.append(
+            response.result.data.append(
                 {
-                    **response.response_data[0],
+                    **response.result.data[0],
                     "date": "2026-10-18",
                 }
             )
@@ -468,13 +474,10 @@ def test_update_reports_failure_without_partial_writes(
                 """
             )
     previous_records = read.market_history(connection, region_id=10, type_id=20)
-    esi_link = Mock(spec=EsiLink)
-    esi_link.make_request = AsyncMock(return_value=response)
+    esi_link = _link(response)
 
     result = asyncio.run(
-        update_market_history(
-            esi_link, Mock(spec=EsiSchema), connection, region_id=10, type_id=20
-        )
+        update_market_history(esi_link, connection, region_id=10, type_id=20)
     )
 
     assert result.status is UpdateStatus.FAILED
@@ -493,14 +496,12 @@ def test_update_reads_only_latest_response_and_replaces_repeat_occurrence(
     """Read only the newest metadata, with no duplicate-existence query."""
     _seed(connection, received_at=_RECEIVED)
     _seed(connection, received_at="2026-10-19T00:00:00Z")
-    esi_link = Mock(spec=EsiLink)
-    esi_link.make_request = AsyncMock(return_value=_response())
-    schema = Mock(spec=EsiSchema)
+    esi_link = _link(_response())
     statements: list[str] = []
     connection.set_trace_callback(statements.append)
 
     repeated = asyncio.run(
-        update_market_history(esi_link, schema, connection, region_id=10, type_id=20)
+        update_market_history(esi_link, connection, region_id=10, type_id=20)
     )
     assert repeated.status is UpdateStatus.UPDATED
     assert repeated.previous_state is not None
@@ -512,7 +513,7 @@ def test_update_reads_only_latest_response_and_replaces_repeat_occurrence(
     )
     assert len(read.market_history_responses(connection, region_id=10, type_id=20)) == 2
 
-    esi_link.make_request.return_value = _response(
+    response = _response(
         received_at="2026-10-20T00:00:00Z",
         history=[
             {
@@ -525,8 +526,9 @@ def test_update_reads_only_latest_response_and_replaces_repeat_occurrence(
             }
         ],
     )
+    esi_link.run.side_effect = lambda request: Job(response)
     updated = asyncio.run(
-        update_market_history(esi_link, schema, connection, region_id=10, type_id=20)
+        update_market_history(esi_link, connection, region_id=10, type_id=20)
     )
     assert updated.status is UpdateStatus.UPDATED
     assert updated.new_state is not None

@@ -3,11 +3,12 @@
 import asyncio
 import sqlite3
 from contextlib import closing
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, Mock
 
+import msgspec
 import pytest
-from pfmsoft.eve_link import EsiLink, EsiRequest, EsiResponse, EsiSchema
-from whenever import Instant
+from pfmsoft.eve_link import EsiRequest, EsiResult, EsiSuccess, EveLink
 
 from pfmsoft.eve_argus.fetch_esi import market_history_bulk as bulk
 from pfmsoft.eve_argus.fetch_esi.update import UpdateResult, UpdateStatus
@@ -54,8 +55,7 @@ def test_invalid_limits_prevent_updates(
     with pytest.raises(ValueError, match=message):
         asyncio.run(
             bulk.update_market_histories(
-                Mock(spec=EsiLink),
-                Mock(spec=EsiSchema),
+                Mock(spec=EveLink),
                 Mock(spec=sqlite3.Connection),
                 region_ids={10},
                 type_ids=set(),
@@ -97,8 +97,7 @@ def test_workers_refill_without_exceeding_limit(
         monkeypatch.setattr(bulk, "update_market_history", update)
         summary = await asyncio.wait_for(
             bulk.update_market_histories(
-                Mock(spec=EsiLink),
-                Mock(spec=EsiSchema),
+                Mock(spec=EveLink),
                 Mock(spec=sqlite3.Connection),
                 region_ids={10},
                 type_ids=set(range(5)),
@@ -136,8 +135,7 @@ def test_global_failure_threshold(
     reported: list[str] = []
     summary = asyncio.run(
         bulk.update_market_histories(
-            Mock(spec=EsiLink),
-            Mock(spec=EsiSchema),
+            Mock(spec=EveLink),
             Mock(spec=sqlite3.Connection),
             region_ids={11, 10},
             type_ids=set(range(12)),
@@ -193,8 +191,7 @@ def test_abort_cancels_pending_and_preserves_commits(
 
         monkeypatch.setattr(bulk, "update_market_history", update)
         summary = await bulk.update_market_histories(
-            Mock(spec=EsiLink),
-            Mock(spec=EsiSchema),
+            Mock(spec=EveLink),
             connection,
             region_ids={10},
             type_ids=set(range(8)),
@@ -239,8 +236,7 @@ def test_parent_cancellation_is_not_a_failure(monkeypatch: pytest.MonkeyPatch) -
         monkeypatch.setattr(bulk, "update_market_history", update)
         task = asyncio.create_task(
             bulk.update_market_histories(
-                Mock(spec=EsiLink),
-                Mock(spec=EsiSchema),
+                Mock(spec=EveLink),
                 Mock(spec=sqlite3.Connection),
                 region_ids={10},
                 type_ids={1, 2, 3},
@@ -280,8 +276,7 @@ def test_parent_cancellation_prevents_refill_after_returned_outcome(
         monkeypatch.setattr(bulk, "update_market_history", update)
         task = asyncio.create_task(
             bulk.update_market_histories(
-                Mock(spec=EsiLink),
-                Mock(spec=EsiSchema),
+                Mock(spec=EveLink),
                 Mock(spec=sqlite3.Connection),
                 region_ids={10},
                 type_ids={0, 1, 2},
@@ -305,8 +300,7 @@ def test_empty_selection(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(bulk, "update_market_history", update)
     summary = asyncio.run(
         bulk.update_market_histories(
-            Mock(spec=EsiLink),
-            Mock(spec=EsiSchema),
+            Mock(spec=EveLink),
             Mock(spec=sqlite3.Connection),
             region_ids={10},
             type_ids=set(),
@@ -324,8 +318,7 @@ def test_negative_age_prevents_updates(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(ValueError, match="stale_after_days"):
         asyncio.run(
             bulk.update_market_histories(
-                Mock(spec=EsiLink),
-                Mock(spec=EsiSchema),
+                Mock(spec=EveLink),
                 Mock(spec=sqlite3.Connection),
                 region_ids={10},
                 type_ids=set(),
@@ -359,8 +352,7 @@ def test_reconciles_updates_finishing_during_abort(
 
         monkeypatch.setattr(bulk, "update_market_history", update)
         summary = await bulk.update_market_histories(
-            Mock(spec=EsiLink),
-            Mock(spec=EsiSchema),
+            Mock(spec=EveLink),
             Mock(spec=sqlite3.Connection),
             region_ids={10},
             type_ids={0, 1},
@@ -383,19 +375,13 @@ def test_real_updater_persists_pairs_and_skips_current_data(
         gate = asyncio.Event()
         requests = 0
 
-        async def request(*, esi_request: EsiRequest, schema: EsiSchema) -> Mock:
+        async def request(esi_request: EsiRequest) -> EsiResult:
             nonlocal requests
             requests += 1
             if requests == 4:
                 gate.set()
             await gate.wait()
-            response = Mock(spec=EsiResponse)
-            response.esi_request = esi_request
-            response.response.metadata.received_at = "2026-10-18T00:00:00Z"
-            response.response.metadata.expires_at_instant = Instant.parse_iso(
-                "2999-01-01T00:00:00Z"
-            )
-            response.response_data = [
+            data = [
                 {
                     "average": 1.25,
                     "highest": 2.0,
@@ -406,15 +392,36 @@ def test_real_updater_persists_pairs_and_skips_current_data(
                 }
             ]
             if empty_history and esi_request.query_parameters["type_id"] == 21:
-                response.response_data = []
-            return response
+                data = []
+            return EsiResult(
+                input_index=0,
+                request=msgspec.to_builtins(esi_request),
+                result=EsiSuccess(
+                    data=data,
+                    http_status=200,
+                    received_at=datetime(2026, 10, 18, tzinfo=UTC),
+                    expires_at=datetime(2999, 1, 1, tzinfo=UTC),
+                    cache_status="miss",
+                ),
+            )
 
-        esi_link = Mock(spec=EsiLink)
-        esi_link.make_request = AsyncMock(side_effect=request)
-        schema = Mock(spec=EsiSchema)
+        class Job:
+            def __init__(self, esi_request: EsiRequest) -> None:
+                self.esi_request = esi_request
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                pass
+
+            async def results(self):
+                yield await request(self.esi_request)
+
+        esi_link = Mock(spec=EveLink)
+        esi_link.run.side_effect = Job
         summary = await bulk.update_market_histories(
             esi_link,
-            schema,
             connection,
             region_ids={10, 11},
             type_ids={20, 21},
@@ -438,7 +445,6 @@ def test_real_updater_persists_pairs_and_skips_current_data(
         ).fetchone() == (4,)
         cached = await bulk.update_market_histories(
             esi_link,
-            schema,
             connection,
             region_ids={10, 11},
             type_ids={20, 21},
@@ -446,7 +452,7 @@ def test_real_updater_persists_pairs_and_skips_current_data(
         assert cached.skipped == 4
         assert cached.updated == 0
         assert cached.failed == 0
-        assert esi_link.make_request.await_count == 4
+        assert esi_link.run.call_count == 4
         with connection:
             connection.execute(
                 """
@@ -457,14 +463,13 @@ def test_real_updater_persists_pairs_and_skips_current_data(
             )
         refreshed = await bulk.update_market_histories(
             esi_link,
-            schema,
             connection,
             region_ids={10, 11},
             type_ids={20, 21},
         )
         assert refreshed.updated == 4
         assert refreshed.skipped == refreshed.failed == 0
-        assert esi_link.make_request.await_count == 8
+        assert esi_link.run.call_count == 8
 
     with closing(sqlite3.connect(":memory:")) as connection:
         connection.executescript(load_table_definitions())

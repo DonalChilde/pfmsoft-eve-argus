@@ -2,117 +2,97 @@
 
 from pathlib import Path
 
+import msgspec
 import pytest
-from pydantic import ValidationError
-from typer.testing import CliRunner
 
-from pfmsoft.eve_argus.cli import main_typer
 from pfmsoft.eve_argus.settings import (
-    TOML_SETTINGS_FILE,
-    EveArgusTomlSettings,
-    RateLimitSettings,
+    APPLICATION_DIRECTORY_ENV,
+    CONFIG_FILENAME,
     get_settings,
+    initialize_settings,
 )
 
 
-def test_rate_limit_settings_accepts_positive_finite_values() -> None:
-    """Positive finite rate-limit values should be accepted."""
-    settings = RateLimitSettings(max_rate=1.5, time_period=2.0)
-
-    assert settings.max_rate == 1.5
-    assert settings.time_period == 2.0
+def test_settings_resolution_has_no_filesystem_side_effects(tmp_path: Path) -> None:
+    """Resolve parent and child settings without initializing their directories."""
+    directory = tmp_path / "argus"
+    settings = get_settings(directory)
+    assert not directory.exists()
+    assert settings.eve_link_settings.application_directory == directory / "eve_link"
+    assert settings.eve_link_settings.eve_sd_settings.sde_database_file == (
+        directory / "eve_link" / "eve_sd" / "sde_db.sqlite"
+    )
 
 
 @pytest.mark.parametrize(
-    ("field", "value"),
-    (
-        ("max_rate", 0),
-        ("max_rate", -1),
-        ("max_rate", float("nan")),
-        ("max_rate", float("inf")),
-        ("time_period", 0),
-        ("time_period", -1),
-        ("time_period", float("nan")),
-        ("time_period", float("inf")),
-    ),
+    "source", ["argument", "environment", "dev", "dotenv", "default"]
 )
-def test_rate_limit_settings_rejects_non_positive_or_non_finite_values(
-    field: str, value: float
+def test_application_directory_precedence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
 ) -> None:
-    """Non-positive and non-finite rate-limit values should be rejected."""
-    with pytest.raises(ValidationError):
-        RateLimitSettings(**{field: value})
-
-
-def test_rate_limit_settings_rejects_extra_fields() -> None:
-    """Unknown rate-limit fields should be rejected rather than ignored."""
-    with pytest.raises(ValidationError):
-        RateLimitSettings(maxrate=7.0)
-
-
-def test_toml_settings_rejects_extra_fields() -> None:
-    """Unknown top-level TOML fields should be rejected rather than ignored."""
-    with pytest.raises(ValidationError):
-        EveArgusTomlSettings(rate_limit=RateLimitSettings(), retries=3)
-
-
-def test_toml_settings_defaults_missing_rate_limit_table() -> None:
-    """A missing rate-limit table should use its field defaults."""
-    settings = EveArgusTomlSettings.model_validate({})
-
-    assert settings.rate_limit == RateLimitSettings()
-
-
-def test_toml_settings_defaults_missing_rate_limit_field() -> None:
-    """A missing rate-limit field should use its field default."""
-    settings = EveArgusTomlSettings.model_validate({"rate_limit": {"max_rate": 7.5}})
-
-    assert settings.rate_limit.max_rate == 7.5
-    assert settings.rate_limit.time_period == 1.0
-
-
-def test_get_settings_rejects_toml_directory(tmp_path) -> None:
-    """A directory at the TOML configuration path should raise an error."""
-    (tmp_path / TOML_SETTINGS_FILE).mkdir()
-
-    with pytest.raises(ValueError, match="is not a file"):
-        get_settings(tmp_path)
-
-
-def test_settings_does_not_create_legacy_static_store(tmp_path: Path) -> None:
-    """Fresh installations use the release database, not a build-number store."""
-    settings = get_settings(tmp_path)
-    assert settings.application_directory == tmp_path
-    assert not (tmp_path / "static-db-store").exists()
-    assert "[data_sources]" not in (tmp_path / TOML_SETTINGS_FILE).read_text()
+    """Explicit values override process, dev dotenv, dotenv, and platform values."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv(APPLICATION_DIRECTORY_ENV, raising=False)
+    monkeypatch.setattr(
+        "pfmsoft.eve_argus.settings.get_app_dir", lambda _: str(tmp_path / "default")
+    )
+    if source in {"argument", "environment", "dev", "dotenv"}:
+        (tmp_path / ".env").write_text(
+            f"{APPLICATION_DIRECTORY_ENV}={tmp_path / 'dotenv'}\n"
+        )
+    if source in {"argument", "environment", "dev"}:
+        (tmp_path / ".env.dev").write_text(
+            f"{APPLICATION_DIRECTORY_ENV}={tmp_path / 'dev'}\n"
+        )
+    if source in {"argument", "environment"}:
+        monkeypatch.setenv(APPLICATION_DIRECTORY_ENV, str(tmp_path / "environment"))
+    settings = get_settings(tmp_path / "argument" if source == "argument" else None)
+    assert settings.application_directory == tmp_path / source
 
 
 @pytest.mark.parametrize(
-    "old_section", ["[data_sources]\n", "[data_sources]\nbuild_number = 1\n"]
+    "content",
+    [
+        'log_level = "INVALID"\n',
+        "unknown = 1\n",
+        "[default_ids]\ncharacter_id = true\n",
+    ],
 )
-def test_legacy_static_config_requires_explicit_removal(
-    tmp_path: Path, *, old_section: str
-) -> None:
-    """Do not silently reinterpret old static build configuration."""
-    config = tmp_path / TOML_SETTINGS_FILE
-    config.write_text(old_section, encoding="utf-8")
-    old_store = tmp_path / "static-db-store"
-    old_store.mkdir()
-    marker = old_store / "old.sqlite"
-    marker.write_bytes(b"untouched")
-    with pytest.raises(ValueError, match=r"Remove the obsolete \[data_sources\]"):
+def test_invalid_configuration_is_not_replaced(tmp_path: Path, content: str) -> None:
+    """Reject unknown keys and invalid types without altering user configuration."""
+    config = tmp_path / CONFIG_FILENAME
+    config.write_text(content)
+    with pytest.raises(msgspec.ValidationError):
         get_settings(tmp_path)
-    assert config.read_text(encoding="utf-8") == old_section
-    assert marker.read_bytes() == b"untouched"
+    assert config.read_text() == content
 
 
-def test_cli_explains_legacy_static_configuration(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_initialize_preserves_config_and_initializes_children(tmp_path: Path) -> None:
+    """Initialize configuration and logs but leave data databases unopened."""
+    content = 'log_level = "WARNING"\n[default_ids]\ncredential_name = "industry"\n'
+    (tmp_path / CONFIG_FILENAME).write_text(content)
+    settings = initialize_settings(get_settings(tmp_path))
+    assert (tmp_path / CONFIG_FILENAME).read_text() == content
+    assert settings.log_level == "WARNING"
+    assert settings.credential_name == "industry"
+    for directory in (
+        tmp_path,
+        settings.eve_link_settings.application_directory,
+        settings.eve_link_settings.eve_sd_settings.application_directory,
+        settings.eve_link_settings.eve_auth_settings.application_directory,
+    ):
+        assert (directory / CONFIG_FILENAME).is_file()
+        assert (directory / "logs").is_dir()
+    assert not settings.eve_link_settings.eve_sd_settings.sde_database_file.exists()
+    assert not settings.argus_dynamic_database.exists()
+
+
+@pytest.mark.parametrize("value", ["", "   "])
+def test_empty_environment_directory_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str
 ) -> None:
-    """CLI startup reports the required configuration change without a traceback."""
-    (tmp_path / TOML_SETTINGS_FILE).write_text("[data_sources]\n", encoding="utf-8")
-    monkeypatch.setattr(main_typer, "get_settings", lambda: get_settings(tmp_path))
-    result = CliRunner().invoke(main_typer.app, ["version"])
-    assert result.exit_code == 1
-    assert "Remove the obsolete [data_sources]" in result.output
-    assert "Traceback" not in result.output
+    """Empty explicit bootstrap values do not silently select another directory."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv(APPLICATION_DIRECTORY_ENV, value)
+    with pytest.raises(ValueError, match="empty"):
+        get_settings()

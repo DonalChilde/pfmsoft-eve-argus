@@ -1,136 +1,182 @@
 """Fetch functions for ESI endpoints."""
 
-from asyncio import TaskGroup
 from itertools import batched
-from uuid import UUID
 
-from pfmsoft.eve_link import (
-    EsiLink,
-    EsiRequest,
-    EsiResponse,
-    EsiSchema,
-    FailedEsiResponse,
-)
+from pfmsoft.eve_link import EsiRequest, EsiResult, EveLink
+from pfmsoft.eve_link.models import EsiAuthorization
+
+
+async def _run(esi_link: EveLink, request: EsiRequest) -> EsiResult:
+    """Consume the complete single-request job, including terminal errors."""
+    async with esi_link.run(request) as job:
+        results = [result async for result in job.results()]
+    if len(results) != 1:
+        raise RuntimeError(f"Expected one ESI result, received {len(results)}.")
+    return results[0]
 
 
 async def market_history(
-    esi_link: EsiLink, schema: EsiSchema, *, region_id: int, type_id: int
-) -> EsiResponse | FailedEsiResponse:
-    """Fetches market history from ESI."""
-    request = EsiRequest(
-        operation_id="GetMarketsRegionIdHistory",
-        path_parameters={"region_id": region_id},
-        query_parameters={"type_id": type_id},
+    esi_link: EveLink,
+    *,
+    region_id: int,
+    type_id: int,
+    compatibility_date: str | None = None,
+) -> EsiResult:
+    """Fetch market history from ESI."""
+    return await _run(
+        esi_link,
+        EsiRequest(
+            operation_id="GetMarketsRegionIdHistory",
+            compatibility_date=compatibility_date,
+            path_parameters={"region_id": region_id},
+            query_parameters={"type_id": type_id},
+        ),
     )
-    response = await esi_link.make_request(esi_request=request, schema=schema)
-    return response
 
 
 async def system_cost_indices(
-    esi_link: EsiLink,
-    schema: EsiSchema,
-) -> EsiResponse | FailedEsiResponse:
-    """Fetches system cost indices from ESI."""
-    request = EsiRequest(
-        operation_id="GetIndustrySystems",
+    esi_link: EveLink,
+    *,
+    compatibility_date: str | None = None,
+) -> EsiResult:
+    """Fetch system cost indices from ESI."""
+    return await _run(
+        esi_link,
+        EsiRequest(
+            operation_id="GetIndustrySystems",
+            compatibility_date=compatibility_date,
+        ),
     )
-    response = await esi_link.make_request(esi_request=request, schema=schema)
-    return response
 
 
 async def region_market_orders(
-    esi_link: EsiLink, schema: EsiSchema, *, region_id: int
-) -> EsiResponse | FailedEsiResponse:
-    """Fetches market orders for a region."""
-    request = EsiRequest(
-        operation_id="GetMarketsRegionIdOrders",
-        path_parameters={"region_id": region_id},
-        query_parameters={"order_type": "all"},
+    esi_link: EveLink,
+    *,
+    region_id: int,
+    compatibility_date: str | None = None,
+) -> EsiResult:
+    """Fetch market orders for a region."""
+    return await _run(
+        esi_link,
+        EsiRequest(
+            operation_id="GetMarketsRegionIdOrders",
+            compatibility_date=compatibility_date,
+            path_parameters={"region_id": region_id},
+            query_parameters={"order_type": "all"},
+        ),
     )
-    return await esi_link.make_request(esi_request=request, schema=schema)
 
 
 async def markets_prices(
-    esi_link: EsiLink, schema: EsiSchema
-) -> EsiResponse | FailedEsiResponse:
-    """Fetches market prices from ESI."""
-    request = EsiRequest(
-        operation_id="GetMarketsPrices",
+    esi_link: EveLink,
+    *,
+    compatibility_date: str | None = None,
+) -> EsiResult:
+    """Fetch market prices from ESI."""
+    return await _run(
+        esi_link,
+        EsiRequest(
+            operation_id="GetMarketsPrices",
+            compatibility_date=compatibility_date,
+        ),
     )
-    return await esi_link.make_request(esi_request=request, schema=schema)
 
 
 async def universe_names(
-    esi_link: EsiLink, schema: EsiSchema, *, ids: set[int]
-) -> list[EsiResponse | FailedEsiResponse]:
-    """Fetch universe names for IDs in batches of at most 950."""
-    async with TaskGroup() as task_group:
-        tasks = [
-            task_group.create_task(
-                esi_link.make_request(
-                    esi_request=EsiRequest(
-                        operation_id="PostUniverseNames",
-                        request_body=list(batch),
-                    ),
-                    schema=schema,
-                )
-            )
-            for batch in batched(ids, 950, strict=False)
-        ]
-    return [task.result() for task in tasks]
+    esi_link: EveLink,
+    *,
+    ids: set[int],
+    compatibility_date: str | None = None,
+) -> list[EsiResult]:
+    """Fetch universe names in batches of at most 950."""
+    requests = [
+        EsiRequest(
+            operation_id="PostUniverseNames",
+            compatibility_date=compatibility_date,
+            request_body=list(batch),
+        )
+        for batch in batched(ids, 950, strict=False)
+    ]
+    if not requests:
+        return []
+    async with esi_link.run(requests) as job:
+        return [result async for result in job.results()]
 
 
 async def corporation_industry_jobs(
-    esi_link: EsiLink,
-    schema: EsiSchema,
+    esi_link: EveLink,
     *,
     corporation_id: int,
     character_id: int,
-    credential_id: UUID,
-) -> EsiResponse | FailedEsiResponse:
+    credential_name: str,
+    compatibility_date: str | None = None,
+) -> EsiResult:
     """Fetch corporation industry jobs."""
-    request = EsiRequest(
-        operation_id="GetCorporationsCorporationIdIndustryJobs",
-        path_parameters={"corporation_id": corporation_id},
-        query_parameters={"include_completed": True},
-        auth_character_id=character_id,
-        auth_credential_id=credential_id,
+    return await _run(
+        esi_link,
+        EsiRequest(
+            operation_id="GetCorporationsCorporationIdIndustryJobs",
+            compatibility_date=compatibility_date,
+            path_parameters={"corporation_id": corporation_id},
+            query_parameters={"include_completed": True},
+            authorization=EsiAuthorization(
+                character_id=character_id,
+                credential_name=credential_name,
+            ),
+        ),
     )
-    return await esi_link.make_request(esi_request=request, schema=schema)
 
 
 async def corporation_blueprints(
-    esi_link: EsiLink,
-    schema: EsiSchema,
+    esi_link: EveLink,
     *,
     corporation_id: int,
     character_id: int,
-    credential_id: UUID,
-) -> EsiResponse | FailedEsiResponse:
+    credential_name: str,
+    compatibility_date: str | None = None,
+) -> EsiResult:
     """Fetch corporation blueprints."""
-    request = EsiRequest(
-        operation_id="GetCorporationsCorporationIdBlueprints",
-        path_parameters={"corporation_id": corporation_id},
-        auth_character_id=character_id,
-        auth_credential_id=credential_id,
+    return await _run(
+        esi_link,
+        EsiRequest(
+            operation_id="GetCorporationsCorporationIdBlueprints",
+            compatibility_date=compatibility_date,
+            path_parameters={"corporation_id": corporation_id},
+            authorization=EsiAuthorization(
+                character_id=character_id,
+                credential_name=credential_name,
+            ),
+        ),
     )
-    return await esi_link.make_request(esi_request=request, schema=schema)
 
 
 async def universe_type_ids(
-    esi_link: EsiLink, schema: EsiSchema
-) -> EsiResponse | FailedEsiResponse:
+    esi_link: EveLink,
+    *,
+    compatibility_date: str | None = None,
+) -> EsiResult:
     """Fetch universe type IDs."""
-    request = EsiRequest(operation_id="GetUniverseTypes")
-    return await esi_link.make_request(esi_request=request, schema=schema)
+    return await _run(
+        esi_link,
+        EsiRequest(
+            operation_id="GetUniverseTypes",
+            compatibility_date=compatibility_date,
+        ),
+    )
 
 
 async def market_types(
-    esi_link: EsiLink, schema: EsiSchema, *, region_id: int
-) -> EsiResponse | FailedEsiResponse:
+    esi_link: EveLink,
+    *,
+    region_id: int,
+    compatibility_date: str | None = None,
+) -> EsiResult:
     """Fetch market types for a region."""
-    request = EsiRequest(
-        operation_id="GetMarketsRegionIdTypes",
-        path_parameters={"region_id": region_id},
+    return await _run(
+        esi_link,
+        EsiRequest(
+            operation_id="GetMarketsRegionIdTypes",
+            compatibility_date=compatibility_date,
+            path_parameters={"region_id": region_id},
+        ),
     )
-    return await esi_link.make_request(esi_request=request, schema=schema)

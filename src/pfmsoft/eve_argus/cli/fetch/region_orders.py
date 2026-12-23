@@ -17,8 +17,8 @@ from pfmsoft.eve_argus.cli.fetch._selection_file import (
 )
 from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
 from pfmsoft.eve_argus.dynamic import read
-from pfmsoft.eve_argus.esd.eve_sde_msgspec import converters
 from pfmsoft.eve_argus.eve_argus import EveArgusResources
+from pfmsoft.eve_argus.eve_sde_msgspec import converters
 from pfmsoft.eve_argus.fetch_esi import update_market_orders
 from pfmsoft.eve_argus.fetch_esi.update import UpdateStatus
 from pfmsoft.eve_argus.models.market_hubs import MARKET_HUBS
@@ -124,9 +124,9 @@ async def _fetch_region_orders(
             messenger.print(f"Checking market data for region {region_id}...")
             result = await update_market_orders(
                 resources.esi_link,
-                resources.esi_schema,
                 resources.argus_dynamic_db_connection,
                 region_id=region_id,
+                compatibility_date=settings.compatibility_date,
             )
             response = (
                 result.previous_state

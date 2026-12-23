@@ -1,11 +1,47 @@
 # Pfmsoft Eve Argus
 
+## Configuration and embedded apps
+
+Argus uses `python-dotenv` for application-directory selection and `msgspec`
+for strict TOML configuration validation. Directory precedence is
+`--application-directory`, `PFMSOFT_EVE_ARGUS_APPLICATION_DIRECTORY` in the
+process environment, `.env.dev`, `.env`, then the platform default. Empty or
+bare directory values are rejected. Other settings belong in `config.toml`
+inside the selected directory.
+
+Settings resolution does not create files. CLI startup initializes missing
+configuration and logging directories without replacing existing config or
+opening data databases. `--help` and `--version` bypass initialization.
+This refactor starts fresh; old configuration layouts are not supported.
+
+The embedded `eve-link` app lives in `eve_link/` under the Argus directory.
+Its `eve-sd` and `eve-auth` children own their configuration and storage under
+that directory. Static data uses the database selected by
+`eve-link`'s `eve_sd_settings`, normally `eve_link/eve_sd/sde_db.sqlite`.
+Configure ESI scheduling in `eve_link/config.toml`; Argus's optional
+`[default_ids]` settings are `character_id`, `corporation_id`, and
+`credential_name`.
+
+Use the embedded static-data CLI to initialize/download data and generate
+models from its stored schemas:
+
+```bash
+uv run eve-argus --application-directory ./dev/app-dir util eve-sd db create --download
+uv run eve-argus --application-directory ./dev/app-dir util eve-sd db sync
+uv run eve-argus --application-directory ./dev/app-dir util eve-sd db models \
+  --to ./dev/tmp/generated-sde --format msgspec --exercise
+```
+
+Generation refuses to overwrite existing output unless explicitly requested.
+Review generated models before adding them to the Argus package; never
+regenerate application source implicitly during normal startup.
+
 ## Static database access
 
-Argus uses eve-sd 0.6.0. The generated msgspec package in
-[`esd/eve_sde_msgspec`](src/pfmsoft/eve_argus/esd/eve_sde_msgspec) represents
-SDE release `20261207T110646Z`. The lifecycle commands manage
-`eve-static-db.sqlite` in the application directory and rebuild a
+Argus uses eve-sd through eve-link. The generated msgspec package in
+[`eve_sde_msgspec`](src/pfmsoft/eve_argus/eve_sde_msgspec) represents
+SDE release `20261217T111834Z`. The lifecycle commands manage
+the configured eve-sd database and rebuild a
 release-keyed market-group cache in the dynamic database. Market-group and type
 exports, market-order and market-history selection, and the price, history, planetary
 operations, station trades, hub trades, scrapmetal, corporation-blueprints,
@@ -31,11 +67,6 @@ release files do not identify their tenant; supply files for the database's
 tenant. Use only Argus commands to modify the Argus static database. The
 standalone eve-sd CLI can still download release files separately.
 
-Existing installations must remove the obsolete `[data_sources]` section,
-including any `build_number` setting, from their Argus TOML configuration.
-Argus does not modify or import the old `static-db-store`; create the new
-release database using one of the commands above.
-
 Argus static CLI commands serialize through the dynamic database. Close other
 programs and database connections before resetting, including read-only SQLite
 connections: a reader need not create a sidecar file. Reset also refuses existing
@@ -49,7 +80,9 @@ If a sync or rollback changes the current release but rebuilding fails, the
 command reports the active release; correct the issue or explicitly roll back
 to a compatible retained release. A reset validates its staged market-group data before replacement, including
 when the release ID is unchanged. A failure after replacement may require the
-same manual recovery.
+same manual recovery. Embedded `eve-sd` database changes do not rebuild the
+Argus-derived cache; run `eve-argus static sync` before using reports that
+require it.
 
 To update the generated models, use a populated eve-sd database:
 
@@ -59,10 +92,13 @@ uv run eve-sd db models --db /path/to/sde.sqlite --to /path/to/output \
 ```
 
 Copy the resulting `eve_sde_msgspec` package into
-`src/pfmsoft/eve_argus/esd/`, run `uv run ruff check --fix` and
+`src/pfmsoft/eve_argus/`, run `uv run ruff check --fix` and
 `uv run ruff format` on that package, and run the relevant converter and
 application tests. Review changes affecting datasets Argus uses. Model updates
-are released in a new Argus point version.
+require corresponding Argus code/test updates and a new Argus point version.
+Older releases with incompatible schemas are not supported after a model
+update. Invalid record loads fail with guidance to update to the latest SDE
+release, rather than falling back to another model or changing data automatically.
 
 Historical proof scripts may still refer to the retired static SQL store and
 are not supported against the release database. The default pytest suite runs

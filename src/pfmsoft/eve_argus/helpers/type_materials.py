@@ -2,7 +2,7 @@
 
 from collections.abc import Mapping
 
-from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import TypeMaterialsRecord
+from pfmsoft.eve_argus.eve_sde_msgspec.models import TypeMaterialsRecord
 
 
 def types_in_type_materials(

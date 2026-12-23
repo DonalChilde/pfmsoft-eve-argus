@@ -2,7 +2,7 @@
 
 import pytest
 
-from pfmsoft.eve_argus.esd.eve_sde_msgspec import converters
+from pfmsoft.eve_argus.eve_sde_msgspec import converters
 from pfmsoft.eve_argus.static.helpers import types_in_blueprint
 
 

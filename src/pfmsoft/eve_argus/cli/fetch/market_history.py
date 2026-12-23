@@ -34,13 +34,13 @@ from pfmsoft.eve_argus.cli.fetch._selection_file import (
     validate_market_type_ids,
 )
 from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
-from pfmsoft.eve_argus.esd.eve_sde_msgspec import converters
-from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import (
+from pfmsoft.eve_argus.eve_argus import EveArgusResources
+from pfmsoft.eve_argus.eve_sde_msgspec import converters
+from pfmsoft.eve_argus.eve_sde_msgspec.models import (
     MapRegionsRecord,
     TypeMaterialsRecord,
     TypesRecord,
 )
-from pfmsoft.eve_argus.eve_argus import EveArgusResources
 from pfmsoft.eve_argus.fetch_esi import market_history_bulk as bulk
 from pfmsoft.eve_argus.fetch_esi.market_history import MarketHistoryUpdateResult
 from pfmsoft.eve_argus.fetch_esi.update import UpdateStatus
@@ -406,7 +406,9 @@ async def _fetch_market_history(
                 )
                 try:
                     type_ids = await active_type_ids(
-                        resources.esi_link, resources.esi_schema, region_id=region_id
+                        resources.esi_link,
+                        region_id=region_id,
+                        compatibility_date=settings.compatibility_date,
                     )
                 except Exception as error:
                     logger.exception(
@@ -456,6 +458,7 @@ async def _fetch_market_history(
             summary = await _fetch_region_history(
                 resources=resources,
                 options=options,
+                compatibility_date=settings.compatibility_date,
                 region_id=region_id,
                 region_label=label,
                 type_ids=type_ids,
@@ -505,6 +508,7 @@ async def _fetch_region_history(
     types: Mapping[int, TypesRecord],
     messenger: Console,
     errors: Console,
+    compatibility_date: str | None = None,
 ) -> bulk.MarketHistoryBulkResult:
     """Execute one region with independent limits, counters, and progress cleanup."""
     if not type_ids:
@@ -575,7 +579,6 @@ async def _fetch_region_history(
 
         return await bulk.update_market_histories(
             resources.esi_link,
-            resources.esi_schema,
             resources.market_history_db_connection,
             region_ids={region_id},
             type_ids=type_ids,
@@ -583,4 +586,5 @@ async def _fetch_region_history(
             worker_count=options.worker_count,
             failure_limit=options.failure_limit,
             stale_after_days=options.stale_after_days,
+            compatibility_date=compatibility_date,
         )

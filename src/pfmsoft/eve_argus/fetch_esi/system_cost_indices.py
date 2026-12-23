@@ -3,7 +3,7 @@
 from functools import partial
 from sqlite3 import Connection
 
-from pfmsoft.eve_link import EsiLink, EsiResponse, EsiSchema
+from pfmsoft.eve_link import EsiResult, EveLink
 
 from pfmsoft.eve_argus.dynamic import read, write
 from pfmsoft.eve_argus.dynamic.models import SystemCostIndicesResponse
@@ -20,20 +20,25 @@ def _current_state(connection: Connection) -> SystemCostIndicesResponse | None:
     return responses[0] if responses else None
 
 
-def _store(connection: Connection, response: EsiResponse) -> None:
+def _store(connection: Connection, response: EsiResult) -> None:
     """Validate and write a system cost indices response."""
     system_cost_indices = EsiValidate.system_cost_indices(response)
     write.system_cost_indices(connection, system_cost_indices=system_cost_indices)
 
 
 async def update_system_cost_indices(
-    esi_link: EsiLink,
-    schema: EsiSchema,
+    esi_link: EveLink,
     connection: Connection,
+    *,
+    compatibility_date: str | None = None,
 ) -> SystemCostIndicesUpdateResult:
     """Update system cost indices when the stored response has expired."""
     return await update_if_expired(
         read_current=partial(_current_state, connection),
-        fetch=partial(EsiFetch.system_cost_indices, esi_link, schema),
+        fetch=partial(
+            EsiFetch.system_cost_indices,
+            esi_link,
+            compatibility_date=compatibility_date,
+        ),
         store=partial(_store, connection),
     )

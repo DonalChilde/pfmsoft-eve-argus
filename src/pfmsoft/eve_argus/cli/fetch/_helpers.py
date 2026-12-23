@@ -1,13 +1,12 @@
 """Shared helpers for fetch commands."""
 
 from math import ceil
-from uuid import UUID
 
 import typer
 from rich.console import Console
 from whenever import Instant
 
-from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import TypesRecord
+from pfmsoft.eve_argus.eve_sde_msgspec.models import TypesRecord
 from pfmsoft.eve_argus.fetch_esi.update import Expirable, UpdateResult, UpdateStatus
 from pfmsoft.eve_argus.settings import EveArgusSettings
 
@@ -83,8 +82,8 @@ def resolve_corporation_arguments(
     settings: EveArgusSettings,
     corporation_id: int | None,
     character_id: int | None,
-    credential_id: UUID | None,
-) -> tuple[int, int, UUID]:
+    credential_name: str | None,
+) -> tuple[int, int, str]:
     """Resolve corporation command arguments from explicit values or defaults."""
     resolved_corporation_id = (
         settings.corporation_id if corporation_id is None else corporation_id
@@ -102,11 +101,11 @@ def resolve_corporation_arguments(
             "Provide --character-id or configure default_ids.character_id."
         )
 
-    resolved_credential_id = (
-        settings.credential_id if credential_id is None else credential_id
+    resolved_credential_name = (
+        settings.credential_name if credential_name is None else credential_name
     )
-    if resolved_credential_id is None:
+    if not resolved_credential_name or not resolved_credential_name.strip():
         raise typer.BadParameter(
-            "Provide --credential-id or configure default_ids.credential_id."
+            "Provide --credential-name or configure default_ids.credential_name."
         )
-    return resolved_corporation_id, resolved_character_id, resolved_credential_id
+    return resolved_corporation_id, resolved_character_id, resolved_credential_name

@@ -87,11 +87,11 @@ def test_fetch_reports_success(
     assert result.exit_code == 0, result.output
     environment.updater.assert_awaited_once_with(
         environment.resources.esi_link,
-        environment.resources.esi_schema,
         environment.resources.market_history_db_connection,
         region_id=10000002,
         type_id=34,
         stale_after_days=6,
+        compatibility_date=environment.settings.compatibility_date,
     )
     environment.manager.__aexit__.assert_awaited_once()
     if quiet:

@@ -13,7 +13,7 @@ from typer.testing import CliRunner
 from pfmsoft.eve_argus.cli import app
 from pfmsoft.eve_argus.cli.reports import planetary_operations as command
 from pfmsoft.eve_argus.dynamic.models import MarketOrderRecord, MarketOrdersResponse
-from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import Localized, TypesRecord
+from pfmsoft.eve_argus.eve_sde_msgspec.models import Localized, TypesRecord
 from pfmsoft.eve_argus.pi.catalog import load_catalog
 from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings
 

@@ -3,7 +3,7 @@
 from functools import partial
 from sqlite3 import Connection
 
-from pfmsoft.eve_link import EsiLink, EsiResponse, EsiSchema
+from pfmsoft.eve_link import EsiResult, EveLink
 
 from pfmsoft.eve_argus.dynamic import read, write
 from pfmsoft.eve_argus.dynamic.models import MarketOrdersResponse
@@ -22,7 +22,7 @@ def _current_state(
     return responses[0] if responses else None
 
 
-def _store(connection: Connection, response: EsiResponse, *, region_id: int) -> None:
+def _store(connection: Connection, response: EsiResult, *, region_id: int) -> None:
     """Validate and write a market-orders response.
 
     Raises:
@@ -41,17 +41,20 @@ def _store(connection: Connection, response: EsiResponse, *, region_id: int) -> 
 
 
 async def update_market_orders(
-    esi_link: EsiLink,
-    schema: EsiSchema,
+    esi_link: EveLink,
     connection: Connection,
     *,
     region_id: int,
+    compatibility_date: str | None = None,
 ) -> MarketOrdersUpdateResult:
     """Update a region's market orders when the stored response has expired."""
     return await update_if_expired(
         read_current=partial(_current_state, connection, region_id=region_id),
         fetch=partial(
-            EsiFetch.region_market_orders, esi_link, schema, region_id=region_id
+            EsiFetch.region_market_orders,
+            esi_link,
+            region_id=region_id,
+            compatibility_date=compatibility_date,
         ),
         store=partial(_store, connection, region_id=region_id),
     )

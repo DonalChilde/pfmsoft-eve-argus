@@ -1,254 +1,152 @@
-"""Application settings for pfmsoft-eve-argus.
+"""Resolve application configuration separately from resource initialization."""
 
-The application directory setting can be configured via an environment variable or .env file.
-
-Other settings are also configurable via a TOML configuration file in the application directory.
-"""
-
-import logging
-import tomllib
+import os
 from dataclasses import dataclass
+from importlib.resources import files
 from pathlib import Path
-from uuid import NAMESPACE_DNS, UUID, uuid5
+from typing import Annotated, Literal
 
-from pfmsoft.eve_link.settings import EsiLinkSettings
-from pfmsoft.eve_link.settings import get_settings as get_eve_link_settings
-from pfmsoft.eve_sd.settings import EveSDSettings
-from pfmsoft.eve_sd.settings import get_settings as get_eve_sd_settings
-from pydantic import BaseModel, ConfigDict, Field
-from pydantic_settings import BaseSettings, SettingsConfigDict
+import msgspec
+import msgspec.toml
+from dotenv import dotenv_values
+from pfmsoft.eve_link import EveLinkSettings
+from pfmsoft.eve_link import get_settings as get_eve_link_settings
+from pfmsoft.eve_link import initialize_settings as initialize_eve_link_settings
 from typer import get_app_dir
 
-from pfmsoft.eve_argus import (
-    __app_name__,
-    __url__,
-    __version__,
-)
-from pfmsoft.eve_argus.helpers.package_resource import load_package_resource_text
+from pfmsoft.eve_argus import __app_name__, __url__, __version__
+from pfmsoft.eve_argus.snippets.toml_config import initialize_config, load_config
+from pfmsoft.eve_argus.snippets.user_agent import HostIdentity, build_user_agent
 
-logger = logging.getLogger(__name__)
-
-# Typical application settings
-USER_AGENT = f"{__app_name__}/{__version__} ({__url__})"
-APP_DOMAIN = f"{__app_name__}"
-APP_NAMESPACE = uuid5(NAMESPACE_DNS, __app_name__)
 ENV_PREFIX = __app_name__.replace(".", "_").replace("-", "_").upper() + "_"
 SETTINGS_KEY = ENV_PREFIX + "SETTINGS"
-TOML_SETTINGS_FILE = f"{__app_name__}.toml"
+APPLICATION_DIRECTORY_ENV = ENV_PREFIX + "APPLICATION_DIRECTORY"
+CONFIG_FILENAME = "config.toml"
+HOST_IDENTITY: HostIdentity = {
+    "product_name": __app_name__,
+    "version": __version__,
+    "contact": __url__,
+}
+USER_AGENT = build_user_agent([HOST_IDENTITY])
+
+type LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
+type PositiveId = Annotated[int, msgspec.Meta(gt=0)]
+type CredentialName = Annotated[str, msgspec.Meta(min_length=1)]
 
 
-@dataclass(slots=True)
+class DefaultIdsConfig(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """Optional identity defaults for authenticated corporation operations."""
+
+    character_id: PositiveId | None = None
+    corporation_id: PositiveId | None = None
+    credential_name: CredentialName | None = None
+
+
+class ApplicationConfig(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """User-editable Argus configuration; eve-link owns its scheduler settings."""
+
+    log_level: LogLevel = "INFO"
+    compatibility_date: str | None = None
+    default_ids: DefaultIdsConfig = msgspec.field(default_factory=DefaultIdsConfig)
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
 class EveArgusSettings:
-    """Runtime settings consumed by pfmsoft-eve-argus."""
+    """Resolved Argus configuration and its owned eve-link settings snapshot."""
 
     application_directory: Path
-    """The directory where the application stores its data and logs."""
     logging_directory: Path
-    """The directory where the application stores its log files."""
     argus_dynamic_database: Path
-    """The path to the Argus dynamic database file used by the application."""
     market_orders_database: Path
-    """The path to the market orders database file used by the application."""
     market_history_database: Path
-    """The path to the market history database file."""
-    eve_link_settings: EsiLinkSettings
-    """The settings for the pfmsoft-eve-link package used by the application."""
-    eve_sd_settings: EveSDSettings
-    """The settings for the pfmsoft-eve-sd package used by the application."""
+    eve_link_settings: EveLinkSettings
+    log_level: LogLevel = "INFO"
     compatibility_date: str | None = None
-    """The date used for ESI compatibility checks, in YYYY-MM-DD format. If None, the 
-    most recent valid date is used."""
     character_id: int | None = None
-    """The default character ID associated with the application, if applicable."""
     corporation_id: int | None = None
-    """The default corporation ID associated with the application, if applicable."""
-    credential_id: UUID | None = None
-    """The default credential id associated with the application, if applicable."""
+    credential_name: str | None = None
 
 
-class EveArgusSettingsPydantic(BaseSettings):
-    """Settings for the application loaded from environment variables and optional `.env` files.
-
-    Values are read from environment variables prefixed with the application name,
-    altered to uppercase and with non-alphanumeric characters replaced by underscores.
-    Values are also read from `.env` or `.env.dev` when present.
-
-    The .env file name must be application specific, so that companion apps not not
-    error when trying to load someone elses settings.
-    """
-
-    model_config = SettingsConfigDict(
-        env_prefix=ENV_PREFIX,
-        env_file=("eve-argus.env", "eve-argus.env.dev"),
-        env_file_encoding="utf-8",
-    )
-
-    application_directory: Path = Path(get_app_dir(__app_name__))
-
-
-class RateLimitSettings(BaseModel):
-    """Settings for rate limiting of ESI requests."""
-
-    model_config = ConfigDict(allow_inf_nan=False, extra="forbid")
-
-    max_rate: float = Field(default=50.0, gt=0)
-    """The maximum rate for ESI requests per time period."""
-    time_period: float = Field(default=1.0, gt=0)
-    """The time period over which the maximum rate is applied."""
-
-
-class DefaultIdsSettings(BaseModel):
-    """Settings for default IDs associated with the application."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    character_id: int | None = Field(default=None)
-    """The default character ID associated with the application, if applicable."""
-
-    corporation_id: int | None = Field(default=None)
-    """The default corporation ID associated with the application, if applicable."""
-    credential_id: UUID | None = Field(default=None)
-    """The default credential ID associated with the application, if applicable."""
+def resolve_application_directory(
+    application_directory: str | Path | None = None,
+) -> Path:
+    """Resolve explicit, environment, dotenv, or platform bootstrap without writes."""
+    value: str | Path | None = application_directory
+    if value is None:
+        if APPLICATION_DIRECTORY_ENV in os.environ:
+            value = os.environ[APPLICATION_DIRECTORY_ENV]
+        else:
+            for path in (Path(".env.dev"), Path(".env")):
+                try:
+                    with path.open(encoding="utf-8") as stream:
+                        values = dotenv_values(stream=stream, interpolate=False)
+                except FileNotFoundError:
+                    continue
+                if APPLICATION_DIRECTORY_ENV in values:
+                    value = values[APPLICATION_DIRECTORY_ENV]
+                    if value is None:
+                        raise ValueError("Application directory must not be empty.")
+                    break
+            else:
+                value = get_app_dir(__app_name__)
+    if isinstance(value, str) and not value.strip():
+        raise ValueError("Application directory must not be empty.")
+    directory = Path(value).expanduser().resolve()
+    if directory.exists() and not directory.is_dir():
+        raise ValueError(f"Application directory is not a directory: {directory}")
+    return directory
 
 
-class EveArgusTomlSettings(BaseModel):
-    """Settings loaded from the TOML configuration file."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    rate_limit: RateLimitSettings = Field(default_factory=RateLimitSettings)
-    """The rate limit settings for ESI requests."""
-
-    default_ids: DefaultIdsSettings = Field(default_factory=DefaultIdsSettings)
-    """The default IDs settings for the application."""
-
-
-def _default_settings() -> EveArgusTomlSettings:
-    """Return the default TOML settings."""
-    return EveArgusTomlSettings(rate_limit=RateLimitSettings())
-
-
-def _load_toml_settings(toml_file: Path) -> EveArgusTomlSettings:
-    """Load settings from a TOML configuration file."""
-    if not toml_file.exists():
-        logger.warning("TOML file '%s' does not exist.", toml_file)
-        raise ValueError(f"TOML file '{toml_file}' does not exist.")
-    if toml_file.is_dir():
-        logger.warning("TOML file '%s' is a directory.", toml_file)
-        raise ValueError(f"TOML file '{toml_file}' is a directory.")
-    with toml_file.open("rb") as f:
-        try:
-            toml_data = tomllib.load(f)
-            if not toml_data:
-                # If the TOML file is empty, log the information and return the default settings.
-                # This is not considered an error; the application can proceed with default settings.
-                logger.info(
-                    "TOML file '%s' is empty. Using default settings.", toml_file
-                )
-                return _default_settings()
-            logger.info("Settings loaded from TOML file are: %r", toml_data)
-        except Exception as e:
-            logger.error("Failed to read TOML file '%s': %s", toml_file, e)
-            raise e
-    if "data_sources" in toml_data:
-        raise ValueError(
-            f"Remove the obsolete [data_sources] section from '{toml_file}'. "
-            "Argus now uses the current release in eve-static-db.sqlite; "
-            "initialize it with 'eve-argus static create --download' or "
-            "'eve-argus static create --from <release-directory>'. "
-            "Existing static stores are not modified."
-        )
+def get_settings(application_directory: str | Path | None = None) -> EveArgusSettings:
+    """Resolve and validate Argus and child configuration without creating files."""
+    directory = resolve_application_directory(application_directory)
+    config_path = directory / CONFIG_FILENAME
     try:
-        toml_settings = EveArgusTomlSettings.model_validate(toml_data)
-    except Exception as e:
-        logger.error("Failed to load TOML settings from '%s': %s", toml_file, e)
-        raise ValueError(f"Failed to load TOML settings from '{toml_file}': {e}") from e
-    return toml_settings
-
-
-def get_settings(
-    application_directory: Path | None = None,
-) -> EveArgusSettings:
-    """Build runtime settings from a Pydantic settings model or application directory.
-
-    Args:
-        application_directory (Path | None): Optional application directory path.
-            If not provided, the default application directory is used.
-
-    Returns:
-        Runtime settings dataclass used by the application.
-
-    Raises:
-        ValueError: If the provided application directory exists but is not a directory.
-    """
-    if application_directory is None:
-        # If the application directory is not provided, use the value from the Pydantic
-        # settings model. This allows for environment variable overrides and .env file loading.
-        application_directory = EveArgusSettingsPydantic().application_directory
-    application_directory = application_directory.expanduser().resolve()
-    if application_directory.exists() and not application_directory.is_dir():
-        raise ValueError(
-            f"Application directory '{application_directory}' exists but is not a directory."
+        config = load_config(
+            config_path,
+            lambda raw: msgspec.convert(raw, type=ApplicationConfig, strict=True),
         )
-    settings = _initialize_settings(application_directory)
-    return settings
-
-
-def _initialize_settings(application_directory: Path) -> EveArgusSettings:
-    """Build default runtime settings.
-
-    Also ensures that the application directories exist.
-    """
-    settings = EveArgusSettings(
-        application_directory=application_directory,
-        logging_directory=application_directory / "logs",
-        argus_dynamic_database=application_directory / "argus-dynamic-db.sqlite",
-        market_orders_database=application_directory / "market-orders-db.sqlite",
-        market_history_database=application_directory / "market-history-db.sqlite",
-        eve_link_settings=get_eve_link_settings(
-            application_directory=application_directory / "eve_link"
-        ),
-        eve_sd_settings=get_eve_sd_settings(
-            application_directory=application_directory / "eve_sd"
-        ),
+    except FileNotFoundError:
+        if config_path.is_symlink():
+            raise
+        config = msgspec.toml.decode(
+            files("pfmsoft.eve_argus").joinpath("default_config.toml").read_bytes(),
+            type=ApplicationConfig,
+        )
+    return EveArgusSettings(
+        application_directory=directory,
+        logging_directory=directory / "logs",
+        argus_dynamic_database=directory / "argus-dynamic-db.sqlite",
+        market_orders_database=directory / "market-orders-db.sqlite",
+        market_history_database=directory / "market-history-db.sqlite",
+        eve_link_settings=get_eve_link_settings(directory / "eve_link"),
+        log_level=config.log_level,
+        compatibility_date=config.compatibility_date,
+        character_id=config.default_ids.character_id,
+        corporation_id=config.default_ids.corporation_id,
+        credential_name=config.default_ids.credential_name,
     )
-    # Ensure that the application directories exist.
+
+
+def initialize_settings(settings: EveArgusSettings) -> EveArgusSettings:
+    """Create missing configuration and logs, initialize children, and reload.
+
+    Existing config is preserved. This does not open Argus, auth, or static
+    databases; callers own those resources separately.
+    """
+    content = (
+        files("pfmsoft.eve_argus")
+        .joinpath("default_config.toml")
+        .read_text(encoding="utf-8")
+    )
+    msgspec.toml.decode(content, type=ApplicationConfig)
     settings.application_directory.mkdir(parents=True, exist_ok=True)
-    settings.logging_directory.mkdir(parents=True, exist_ok=True)
-    _ensure_toml_settings_file(application_directory)
-
-    # Apply TOML settings if available.
-    toml_settings = _load_toml_settings(application_directory / TOML_SETTINGS_FILE)
-    settings = _apply_toml_settings(settings, toml_settings)
-    return settings
-
-
-def _ensure_toml_settings_file(application_directory: Path) -> None:
-    """Ensure that the TOML settings file exists in the application directory.
-
-    If the file does not exist, it will be created with default settings.
-    """
-    toml_file = application_directory / TOML_SETTINGS_FILE
-    if toml_file.exists():
-        if not toml_file.is_file():
-            raise ValueError(f"TOML settings path '{toml_file}' is not a file.")
-        return
-
-    # load the toml-settings-example.toml file as a package resource
-    example_toml = load_package_resource_text(
-        "pfmsoft.eve_argus", "toml-settings-example.toml"
-    )
-    toml_file.write_text(example_toml)
-
-
-def _apply_toml_settings(
-    settings: EveArgusSettings, toml_settings: EveArgusTomlSettings
-) -> EveArgusSettings:
-    """Apply TOML settings to the runtime settings."""
-    settings.eve_link_settings.max_rate = toml_settings.rate_limit.max_rate
-    settings.eve_link_settings.time_period = toml_settings.rate_limit.time_period
-    settings.character_id = toml_settings.default_ids.character_id
-    settings.corporation_id = toml_settings.default_ids.corporation_id
-    settings.credential_id = toml_settings.default_ids.credential_id
-
-    return settings
+    initialize_config(settings.application_directory / CONFIG_FILENAME, content)
+    resolved = get_settings(settings.application_directory)
+    resolved.logging_directory.mkdir(parents=True, exist_ok=True)
+    initialize_eve_link_settings(resolved.eve_link_settings)
+    return get_settings(settings.application_directory)

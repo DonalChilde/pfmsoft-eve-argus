@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from typing import Literal
 
-from pfmsoft.eve_link import EsiLink, EsiResponse, EsiSchema, FailedEsiResponse
+from pfmsoft.eve_link import EsiFailure, EsiResult, EveLink
 from whenever import Instant
 
 from pfmsoft.eve_argus.dynamic.models import (
@@ -14,12 +14,12 @@ from pfmsoft.eve_argus.dynamic.models import (
     CorporationBlueprintsDataset,
     ResponseMetadata,
 )
-from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import TypesRecord
 from pfmsoft.eve_argus.esi import fetch, validate
 from pfmsoft.eve_argus.esi.models import (
     PostUniverseNamesCategory,
     PostUniverseNamesDetail,
 )
+from pfmsoft.eve_argus.eve_sde_msgspec.models import TypesRecord
 from pfmsoft.eve_argus.static.derived_market_groups import (
     DerivedMarketGroup,
     resolve_market_path,
@@ -187,9 +187,9 @@ async def collect_corporation_blueprints_report(
     types: Mapping[int, TypesRecord],
     market_groups: Mapping[int, DerivedMarketGroup],
     static_release_id: str,
-    esi_link: EsiLink,
-    schema: EsiSchema,
+    esi_link: EveLink,
     generated_at: Instant,
+    compatibility_date: str | None = None,
 ) -> CorporationBlueprintsReport:
     """Enrich a supplied snapshot and derive originals without database or file access.
 
@@ -219,14 +219,13 @@ async def collect_corporation_blueprints_report(
         if row.type_id not in types:
             raise ValueError(f"Missing static blueprint type {row.type_id}.")
     ids = collect_universe_name_ids(blueprints)
-    successful: list[EsiResponse] = []
-    for response in await fetch.universe_names(esi_link, schema, ids=ids):
-        if isinstance(response, FailedEsiResponse):
+    successful: list[EsiResult] = []
+    for response in await fetch.universe_names(
+        esi_link, ids=ids, compatibility_date=compatibility_date
+    ):
+        if isinstance(response.result, EsiFailure):
             raise RuntimeError(
-                "Universe-name lookup failed: "
-                + "; ".join(
-                    response.failed_response.error_messages,
-                )
+                "Universe-name lookup failed: " + response.result.error.message
             )
         successful.append(response)
     if not successful:

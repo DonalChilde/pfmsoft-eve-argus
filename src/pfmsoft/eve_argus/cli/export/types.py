@@ -18,8 +18,8 @@ from pfmsoft.eve_argus.cli.export._helpers import (
     write_outputs,
 )
 from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
-from pfmsoft.eve_argus.esd.eve_sde_msgspec import converters
-from pfmsoft.eve_argus.esd.eve_sde_msgspec.models import (
+from pfmsoft.eve_argus.eve_sde_msgspec import converters
+from pfmsoft.eve_argus.eve_sde_msgspec.models import (
     CategoriesRecord,
     GroupsRecord,
     Localized,

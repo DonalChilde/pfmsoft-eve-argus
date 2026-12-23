@@ -5,15 +5,20 @@ import json
 import sqlite3
 from contextlib import closing, nullcontext
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import pytest
 from pfmsoft.eve_sd import SdeDatabase
 from typer.testing import CliRunner, Result
 
 from pfmsoft.eve_argus.cli import app
-from pfmsoft.eve_argus.esd.eve_sde_msgspec import converters
-from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings
+from pfmsoft.eve_argus.eve_sde_msgspec import converters
+from pfmsoft.eve_argus.settings import (
+    SETTINGS_KEY,
+    EveArgusSettings,
+    get_settings,
+    initialize_settings,
+)
 from pfmsoft.eve_argus.static.derived_market_groups import load_market_groups
 from pfmsoft.eve_argus.static.snapshot import open_snapshot
 
@@ -21,10 +26,7 @@ from pfmsoft.eve_argus.static.snapshot import open_snapshot
 @pytest.fixture
 def settings(tmp_path: Path) -> EveArgusSettings:
     """Provide an isolated Argus application directory."""
-    settings = Mock(spec=EveArgusSettings)
-    settings.application_directory = tmp_path
-    settings.argus_dynamic_database = tmp_path / "argus-dynamic-db.sqlite"
-    return settings
+    return initialize_settings(get_settings(tmp_path))
 
 
 def _invoke(settings: EveArgusSettings, *args: str) -> Result:
@@ -90,7 +92,7 @@ def _release(root: Path, *, day: int, group_name: str, invalid: bool = False) ->
 def test_init_creates_empty_argus_database(settings: EveArgusSettings) -> None:
     """Initialize the fixed database path with the selected tenant."""
     result = _invoke(settings, "init", "--tenant", "test-tenant")
-    path = settings.application_directory / "eve-static-db.sqlite"
+    path = settings.eve_link_settings.eve_sd_settings.sde_database_file
 
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout) == {"database": str(path), "tenant": "test-tenant"}
@@ -101,7 +103,7 @@ def test_init_creates_empty_argus_database(settings: EveArgusSettings) -> None:
 
 def test_init_does_not_replace_existing_database(settings: EveArgusSettings) -> None:
     """Refuse an existing target without changing it."""
-    path = settings.application_directory / "eve-static-db.sqlite"
+    path = settings.eve_link_settings.eve_sd_settings.sde_database_file
     path.write_bytes(b"existing data")
 
     result = _invoke(settings, "init")
@@ -123,6 +125,18 @@ def test_init_defaults_and_lists_empty_releases(settings: EveArgusSettings) -> N
     assert json.loads(releases_result.stdout) == []
 
 
+def test_init_uses_embedded_tenant(settings: EveArgusSettings) -> None:
+    """Resolve the default tenant from the owned eve-sd configuration."""
+    child = settings.eve_link_settings.eve_sd_settings
+    (child.application_directory / "config.toml").write_text(
+        'default_tenant = "test-tenant"\n', encoding="utf-8"
+    )
+    settings = get_settings(settings.application_directory)
+    result = _invoke(settings, "init")
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["tenant"] == "test-tenant"
+
+
 def test_init_rejects_empty_tenant(settings: EveArgusSettings) -> None:
     """Report invalid tenants without creating a database."""
     result = _invoke(settings, "init", "--tenant", "")
@@ -130,7 +144,7 @@ def test_init_rejects_empty_tenant(settings: EveArgusSettings) -> None:
     assert result.exit_code != 0
     assert result.stdout == ""
     assert "tenant" in result.stderr
-    assert not (settings.application_directory / "eve-static-db.sqlite").exists()
+    assert not (settings.eve_link_settings.eve_sd_settings.sde_database_file).exists()
 
 
 def test_init_does_not_accept_an_arbitrary_database(settings: EveArgusSettings) -> None:
@@ -140,12 +154,12 @@ def test_init_does_not_accept_an_arbitrary_database(settings: EveArgusSettings) 
 
     assert result.exit_code != 0
     assert not other_path.exists()
-    assert not (settings.application_directory / "eve-static-db.sqlite").exists()
+    assert not (settings.eve_link_settings.eve_sd_settings.sde_database_file).exists()
 
 
 def test_releases_lists_retained_releases(settings: EveArgusSettings) -> None:
     """Show retained releases in order and identify the current release."""
-    path = settings.application_directory / "eve-static-db.sqlite"
+    path = settings.eve_link_settings.eve_sd_settings.sde_database_file
     with SdeDatabase.init(path, tenant="tranquility") as database:
         with database.connection:
             database.connection.executemany(
@@ -173,7 +187,7 @@ def test_releases_lists_retained_releases(settings: EveArgusSettings) -> None:
 
 def test_releases_missing_database_reports_error(settings: EveArgusSettings) -> None:
     """Do not create a database when listing a missing target."""
-    path = settings.application_directory / "eve-static-db.sqlite"
+    path = settings.eve_link_settings.eve_sd_settings.sde_database_file
 
     result = _invoke(settings, "releases")
 
@@ -232,9 +246,9 @@ def test_failed_rebuild_reports_current_release_and_allows_rollback(
     assert result.stdout == ""
     assert broken.name in result.stderr
     assert "marketGroups" in result.stderr
-    assert "rollback" in result.stderr
+    assert "latest SDE release" in result.stderr
     with SdeDatabase.open(
-        settings.application_directory / "eve-static-db.sqlite"
+        settings.eve_link_settings.eve_sd_settings.sde_database_file
     ) as db:
         assert db.get_release().release_id == broken.name
     with closing(sqlite3.connect(settings.argus_dynamic_database)) as connection:
@@ -264,7 +278,7 @@ def test_reset_replaces_database_from_chosen_source(
 
     assert result.exit_code == 0, result.output
     with SdeDatabase.open(
-        settings.application_directory / "eve-static-db.sqlite"
+        settings.eve_link_settings.eve_sd_settings.sde_database_file
     ) as db:
         assert db.get_release().release_id == second.name
     with closing(sqlite3.connect(settings.argus_dynamic_database)) as connection:
@@ -287,7 +301,7 @@ def test_failed_reset_preserves_static_and_derived_data(
     assert result.stdout == ""
     assert "marketGroups" in result.stderr
     with SdeDatabase.open(
-        settings.application_directory / "eve-static-db.sqlite"
+        settings.eve_link_settings.eve_sd_settings.sde_database_file
     ) as db:
         assert db.get_release().release_id == first.name
     with closing(sqlite3.connect(settings.argus_dynamic_database)) as connection:
@@ -307,7 +321,7 @@ def test_requires_exactly_one_seed_source(
         assert result.exit_code != 0
         assert result.stdout == ""
         assert "exactly one" in result.stderr
-    assert not (settings.application_directory / "eve-static-db.sqlite").exists()
+    assert not (settings.eve_link_settings.eve_sd_settings.sde_database_file).exists()
 
 
 def test_sync_initializes_derived_data_after_init(
@@ -398,7 +412,7 @@ def test_reset_failure_preserves_existing_database(
     first = _release(tmp_path, day=1, group_name="Old")
     second = _release(tmp_path, day=2, group_name="New")
     assert _invoke(settings, "create", "--from", str(first)).exit_code == 0
-    path = settings.application_directory / "eve-static-db.sqlite"
+    path = settings.eve_link_settings.eve_sd_settings.sde_database_file
     if failure == "sidecar":
         path.with_name(path.name + "-wal").write_bytes(b"active")
     if failure == "source":
@@ -460,7 +474,7 @@ def test_failed_sync_keeps_existing_release(
     assert result.exit_code != 0
     assert result.stdout == ""
     with SdeDatabase.open(
-        settings.application_directory / "eve-static-db.sqlite"
+        settings.eve_link_settings.eve_sd_settings.sde_database_file
     ) as db:
         assert db.get_release().release_id == first.name
     with closing(sqlite3.connect(settings.argus_dynamic_database)) as connection:
@@ -521,7 +535,7 @@ def test_snapshot_rejects_stale_cache_and_identifies_invalid_dataset(
     with open_snapshot(settings) as snapshot:
         with pytest.raises(ValueError, match=f"{first.name}.*{broken.name}"):
             snapshot.market_groups()
-        with pytest.raises(ValueError, match=f"marketGroups.*{broken.name}"):
+        with pytest.raises(ValueError, match="latest SDE release"):
             snapshot.records("marketGroups", converter=converters.marketGroups)
         assert snapshot.records("types", converter=converters.types)[0][1].typeID == 34
 
@@ -585,7 +599,7 @@ def test_market_group_export_uses_current_release_and_derived_data(
     assert _invoke(settings, "create", "--from", str(first)).exit_code == 0
     assert _invoke(settings, "sync", "--from", str(second)).exit_code == 0
     destination = tmp_path / "output"
-    database = settings.application_directory / "eve-static-db.sqlite"
+    database = settings.eve_link_settings.eve_sd_settings.sde_database_file
     before = database.read_bytes()
 
     def export() -> Result:
@@ -723,7 +737,7 @@ def test_types_export_uses_validated_records_and_release(
     source = _types_release(tmp_path)
     assert _invoke(settings, "create", "--from", str(source)).exit_code == 0
     destination = tmp_path / "output"
-    database = settings.application_directory / "eve-static-db.sqlite"
+    database = settings.eve_link_settings.eve_sd_settings.sde_database_file
     before = database.read_bytes()
     args = ["export", "types", "--to", str(destination)]
 
