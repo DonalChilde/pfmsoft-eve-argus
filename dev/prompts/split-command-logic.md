@@ -20,9 +20,11 @@ to implement the web server or choose its HTTP framework.
   embedded `eve-link` app's `eve_sd_settings`, not independently by Argus.
   This is a dedicated database for the embedded app, so sharing it with
   independently installed applications is not a requirement.
-- The dedicated database removes the original need to introduce an `eve-sd`
-  managed mode solely to control sharing. A future market-app split must
-  establish its own integration needs rather than assuming this mode exists.
+- Market history and market orders remain part of `eve-argus`; they will not
+  be split into separate apps as part of this plan. Reusable Python APIs
+  remain useful for the CLI and future server.
+- The dedicated database and the decision to keep market functionality in
+  Argus remove the original shared-app premise for an `eve-sd` managed mode.
 - Package generated `msgspec` models and converters with Argus. Schema changes
   requiring new models also require updating affected Argus code and tests
   and publishing an Argus point release.
@@ -219,7 +221,8 @@ settings pattern.
   missing performance-proof script. Repository-wide formatting passes;
   repository-wide Ruff reports 28 pre-existing violations in unchanged files.
   Targeted lint and Pylance diagnostics pass.
-- Market-app extraction and the future server adapter remain later work.
+- Market history and orders remain in Argus; the future server adapter remains
+  later work.
 
 ### Early prerequisite: working embedded static-data CLI and generated models
 
@@ -317,8 +320,8 @@ rely on `eve-argus` paths or context. For each required capability:
 
 Embed `eve-link` in a subdirectory of the Argus application directory. Its
 settings resolve the owned `eve_sd` child directory and canonical static
-database path. Use that resolved configuration for Argus and integrated market
-apps instead of independently defining an Argus-private static path.
+database path. Use that resolved configuration throughout Argus instead of
+independently defining an Argus-private static path.
 
 #### Migrate to the new `eve-link` request API
 
@@ -377,8 +380,8 @@ public API changes.
 #### Settings and maintained snippets
 
 **Target:** Match the configuration architecture used by the refactored
-`eve-link`, `eve-sd`, `eve-auth`, and the namespace template for Argus and
-any split apps. The source examples are
+`eve-link`, `eve-sd`, `eve-auth`, and the namespace template for Argus.
+The source examples are
 [`eve-link` settings](https://github.com/DonalChilde/pfmsoft-eve-link/blob/main/src/pfmsoft/eve_link/settings.py),
 [`eve-sd` settings](https://github.com/DonalChilde/pfmsoft-eve-sd/blob/main/src/pfmsoft/eve_sd/settings.py),
 [`eve-auth` settings](https://github.com/DonalChilde/pfmsoft-eve-auth-manager/blob/main/src/pfmsoft/eve_auth_manager/settings.py),
@@ -477,8 +480,7 @@ Define a reproducible generation and update workflow:
   typed static-data consumers.
 - Generate the datasets and format Argus actually needs from a known
   `eve-sd` release/schema and package the generated models/converters with
-  Argus. Define how any split apps consume their own required model artifacts.
-  Record the source release, build, and dependency/tool version.
+  Argus. Record the source release, build, and dependency/tool version.
 - Use generated `msgspec` converters where validated records are required.
   They validate against generated types and supported constraints, not the
   complete JSON Schema; `eve-sd` sync itself does not perform that conversion.
@@ -516,7 +518,7 @@ full copy of static data is needed. Compare:
 
 Measure representative startup, lookup, rebuild, and memory costs. Compare
 query capability, data duplication, update complexity, release consistency,
-and reuse by the proposed market apps. For any retained cache, define its
+and reuse by Argus market operations. For any retained cache, define its
 owner, release identity, invalidation/rebuild, failure recovery, and
 coordination with sync, rollback, and retention. Initialize or rebuild the
 selected stores directly for this fresh start; no legacy data migration is
@@ -544,9 +546,6 @@ static lifecycle lock; sync, rollback, and staged reset rebuild or validate it.
 The `diskcache-oxide` evaluation below may supersede this storage choice; it is
 not yet implemented. An independent full static-data copy is not justified by
 these measurements.
-If future split apps need this derived data, supply it through an explicit
-provider or their own cache; they should not access Argus's private tables
-directly.
 Revisit the cache decision with representative concurrent workloads before
 introducing a long-lived server cache.
 
@@ -631,31 +630,20 @@ entries.
    after the replacement preserves the agreed contracts. No compatibility
    layer is required for this fresh-start refactor.
 
-### 5. Decide whether market stores become separate apps
+### 5. Keep market functionality in Argus
 
-Do not split market history and market orders solely to obtain API boundaries;
-first establish usable APIs and map current consumers, especially reports.
-Then compare the costs and benefits of:
+Market-history and market-order stores, settings, and operations remain owned
+by `eve-argus`. Preserve their reusable typed APIs and explicit resource
+lifetimes so the CLI and a future server can invoke the same functionality.
+Separate market applications, settings, static-data providers and release
+coordination between them are not goals of this plan.
 
-- keeping the stores owned by `eve-argus`;
-- moving them to separate pfmsoft apps with independent settings and
-  application directories.
+### Historical proposal: public APIs for split market apps
 
-If a split is justified, define database ownership, initialization,
-backups, settings discovery, and how reports
-locate the stores before moving files or changing defaults. Determine whether
-integrated market apps need a static-data provider or their own embedded
-database; do not assume cross-application database sharing. Any static data
-they consume must have explicit release and snapshot consistency.
-
-Decide ESI cache ownership separately from database ownership. Inspect
-`eve-link` cache persistence, locking/concurrency behavior, invalidation, and
-the data duplicated by multiple instances before choosing a shared or
-per-app cache. Prefer one explicitly owned cache if safe sharing is supported;
-otherwise document the expected duplication and lifecycle of separate caches.
-Do not share SQLite connections across independently managed app lifetimes.
-
-### Proposed public API for the split market apps
+**Status:** Superseded. The user decided not to split these functions into
+separate applications. The following prior proposal is retained only as
+historical context; its package names, app lifecycles, provider and API
+requirements are not active implementation work.
 
 Treat these as Python application APIs, not as APIs that expose database
 connections or reuse Typer command functions. Confirm package names and exact
@@ -707,13 +695,11 @@ and result conventions with order-specific request/result models. Both may be
 used by the CLI or by a future server without either caller needing to know
 database table layouts.
 
-#### Static database ownership
+### Current static database ownership
 
 The embedded `eve-link` owns a dedicated `eve-sd` database for Argus. A
-parent-managed flag in future market apps and an upstream `eve-sd` managed mode
-are not required merely to avoid sharing with independently installed apps.
-If market apps are split out, determine their actual integration and static
-data needs before selecting a provider or database arrangement.
+parent-managed flag for separate market apps and an upstream `eve-sd` managed
+mode are not requirements.
 
 The current Argus snapshot combines `eve-sd` records with release-pinned
 derived market-group data under a lifecycle lock. Direct mutations through the
@@ -724,8 +710,9 @@ database does not itself enforce this.
 ### Proposed `eve-sd` issue
 
 **Status:** Superseded historical proposal; not filed. The dedicated embedded
-database removes the original sharing premise, so managed mode and the
-checklist below are not current requirements. Keep this section as a record;
+database and the decision to keep market functionality in Argus remove the
+original sharing premise, so managed mode and the checklist below are not
+current requirements. Keep this section as a record;
 revisit it only if a concrete future integration establishes a need. Direct
 embedded CLI mutations bypassing Argus coordination remain a separate issue,
 not evidence that this proposed upstream solution is necessary.
@@ -825,19 +812,14 @@ exposing operations that fetch substantial datasets.
   API and nested settings while preserving existing fetch behavior?
 - Which edge-case semantics should apply to empty or bare dotenv values in
   the family settings target?
-- Which static datasets and generated models must Argus and the split apps
-  consume, and how are generated artifacts kept compatible with releases?
+- Which static datasets and generated models must Argus consume, and how are
+  generated artifacts kept compatible with releases?
 - Is the `eve-sd` store sufficient, or do measured workloads justify an
   Argus-owned derived cache or additional static-data store?
-- Should the two market stores become separate apps?
-- What should the market apps' public request/result APIs be, and which read
-  and summary operations are in their first release?
-- If market apps are split out, how should their static-data needs be supplied
-  without assuming they share the embedded database?
+- Which market read and summary operations should Argus expose to future
+  adapters, and what are their typed request/result contracts?
 - Where should the coherent static snapshot and release-dependent derived
   data API live?
-- Can multiple apps safely share the `eve-link` cache, or should each own its
-  own cache?
 - How should direct embedded `eve-sd` mutations be coordinated with Argus's
   release-dependent cache?
 
@@ -865,7 +847,7 @@ that are not yet needed.
   release, including after rollback to an incompatible older schema.
 - No command that needs a reusable companion capability depends on another
   package's CLI internals or on an undocumented `eve-argus` directory layout.
-- Any data-store split has documented ownership and initialization and tested
-  behavior before it becomes the default.
+- Market-history and market-order functionality remains within Argus, with
+  documented ownership and resource lifetimes.
 - The resulting package boundaries support a future server adapter without
   requiring a second implementation of application logic.
