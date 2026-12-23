@@ -10,6 +10,23 @@ those same capabilities.
 This work should establish stable internal boundaries first. It does not need
 to implement the web server or choose its HTTP framework.
 
+## Settled decisions
+
+- Existing application data has already been deleted. This is a fresh-start,
+  clean refactor: no legacy data/config migration, compatibility layers, or
+  shims are required. This does not authorize deleting unrelated files.
+- Embed `eve-link` under the Argus application directory using the family
+  app pattern. The canonical static database location is defined by that
+  embedded `eve-link` app's `eve_sd_settings`, not independently by Argus.
+- Package generated `msgspec` models and converters with Argus. Schema changes
+  requiring new models also require updating affected Argus code and tests
+  and publishing an Argus point release.
+- Do not support older incompatible schemas after an Argus model update.
+  `eve-sd` may roll back to retained releases, but Argus does not promise typed
+  retrieval from those releases. Fail when loading invalid records with an
+  error suggesting updating to the latest SDE release; do not silently switch
+  models, fall back to untyped records, or automatically change the database.
+
 ## Current starting point
 
 - The package already separates much of its domain work into modules such as
@@ -31,6 +48,55 @@ Treat these as initial observations, not a requirement to reorganize every
 module. Confirm actual dependencies and ownership while inventorying each
 command.
 
+### Family-app refactor update
+
+The `eve-link`, `eve-sd`, and `eve-auth` refactors provide newer examples for
+this work. `eve-argus` now directly depends on `pfmsoft-eve-link>=0.5.0`;
+`eve-link` depends on `pfmsoft-eve-sd` and `pfmsoft-eve-auth-manager` (the
+`eve-auth` app). The current lockfile resolves these to 0.5.0, 0.6.2, and
+0.5.3 respectively. Record versions again when implementation begins rather
+than assuming these remain current.
+
+The local family-app source shows the following integration patterns:
+
+- `eve-link` exposes `EveLink`, `EveLinkSettings`, `get_settings()`,
+  `initialize_settings()`, and async `create_eve_link()` as public APIs. Its
+  settings include owned `eve_sd_settings` and `eve_auth_settings` snapshots.
+- `eve-sd` separates side-effect-free settings resolution from initialization
+  and offers settings-driven client/database factories, as well as a
+  lower-level `SdeDatabase` API.
+- The [pfmsoft namespace project template](https://github.com/DonalChilde/pfmsoft-namespace-project-template)
+  is a starting point for family-app layout, settings, logging, reusable CLI
+  composition, tests, and documentation. Adapt its examples to actual needs
+  rather than copying all template machinery.
+
+The existing Argus `EveArgusResources` still imports the former `EsiLink` and
+`SimpleRequests` names, which the inspected `eve-link` public exports do not
+provide. Audit the entire integration against the installed versions; a
+dependency declaration alone does not establish compatibility. Rework Argus to
+use the new public APIs, preserving request, authentication, rate-limit, and
+error behavior, and verify it with targeted tests. Avoid planning around the
+former API or assuming the current source already runs against it.
+
+The earlier proposed `EveSDSettings.managed_mode` remains a proposal, not a
+completed feature: the inspected `eve-sd` settings do not define that field.
+Its settings-driven database factory currently returns a public `SdeDatabase`
+with direct path-based construction and mutation methods. The proposed issue
+below must account for both paths rather than assuming a settings flag alone
+enforces all mutations.
+
+EVE Online's revised static-data distribution provides schemas and incremental
+updates. Adapt Argus's import and update workflow to the new `eve-sd`
+capabilities rather than maintaining a separate implementation of the old
+distribution format.
+
+Argus now includes externally maintained snippets and their tests under
+`src/pfmsoft/eve_argus/snippets` and `tests/pfmsoft/eve_argus/snippets`.
+Their presence does not mean settings have already migrated: Argus still uses
+Pydantic settings and initializes files and directories from `get_settings()`.
+The family-app template illustrates the target `python-dotenv` and `msgspec`
+settings pattern.
+
 ## Design principles
 
 1. **Keep the CLI at the edge.** Typer commands should parse and validate
@@ -50,15 +116,42 @@ command.
    operations should receive settings/resources rather than discover files
    from the current working directory or require users to pass `eve-argus`
    private paths to companion-app commands.
-5. **Preserve data integrity before compatibility shortcuts.** The planned
-   removal of compatibility shims concerns old code interfaces, not silently
-   abandoning or overwriting existing user databases. Decide and document any
-   data migration separately.
+5. **Refactor cleanly without legacy compatibility.** Use the fresh-start
+   decisions above; do not add old-interface shims or migration machinery.
+   Preserve data integrity in the new implementation.
 6. **Keep boundaries proportionate.** Prefer Python APIs between packages we
    control. Use subprocess/CLI integration only where a package lacks a
    suitable API and cannot reasonably expose one.
 
 ## Proposed phases
+
+### Early prerequisite: working embedded static-data CLI and generated models
+
+Before migrating typed static-data consumers, restore enough of the Argus CLI
+to use the embedded `eve-sd` commands with the new family settings and context
+contracts. This is an early, bounded integration milestone, not a requirement
+to complete every fetch/report refactor first.
+
+- Fix startup, command registration, and obsolete imports that prevent the
+  embedded static-data commands from running. Ensure their configured database
+  path and settings come from the host's coherent child settings.
+- Make the embedded CLI usable to download/synchronize the required datasets
+  into the selected `eve-sd` store and export `msgspec` models and converters
+  from its stored schemas. Verify the actual embedded command path rather than
+  testing only the standalone `eve-sd` executable.
+- Generate and review the required models from a known release, place them in
+  the agreed Argus package location, and verify imports and conversion of
+  representative records. Existing generated artifacts are not proof of
+  compatibility with the newly selected schemas.
+- Do not migrate typed record retrieval until those generated models and
+  converters are available and validated. Do not substitute loosely typed
+  dictionaries or handwritten copies as a shortcut.
+
+Validate command wiring with mocked external services and controlled fixtures.
+Use the working embedded CLI for the actual dataset/model preparation when
+undertaking implementation, with explicit destination and overwrite policy.
+Keep static update authority with the parent; this bootstrap must not grant
+managed market-app consumers permission to update the shared database.
 
 ### 1. Inventory command responsibilities
 
@@ -111,8 +204,11 @@ direct API tests as well as CLI tests for the adapters.
 
 ### 4. Establish companion-package APIs
 
-Audit every mounted companion CLI and identify commands that rely on
-`eve-argus` paths, settings, or context. For each required capability:
+Use the refactored family apps and template as prior art for new package
+structure, public APIs, configuration, and CLI composition. Audit the
+`eve-link` integration and every mounted companion CLI, including their
+settings/context keys and initialization ownership. Identify commands that
+rely on `eve-argus` paths or context. For each required capability:
 
 - prefer a documented Python API that accepts explicit settings/resources;
 - move shared operation logic into the owning companion package, not into
@@ -120,9 +216,215 @@ Audit every mounted companion CLI and identify commands that rely on
 - keep mounted CLI commands as terminal entry points where they remain useful;
 - record cross-package changes and minimum dependency versions.
 
-Treat `eve-sd` storage under an `eve-argus` subdirectory as a configuration and
-ownership question to resolve with that package's maintainers. Avoid making
-the static-data API depend on a particular on-disk layout.
+Embed `eve-link` in a subdirectory of the Argus application directory. Its
+settings resolve the owned `eve_sd` child directory and canonical static
+database path. Use that resolved configuration for Argus and integrated market
+apps instead of independently defining an Argus-private static path.
+
+#### Migrate to the new `eve-link` request API
+
+The change is more than renaming imports. Argus currently calls
+`EsiLink.make_request()` with an `EsiSchema` and interprets legacy
+`EsiResponse`/`FailedEsiResponse` objects in its fetch, validation, and
+update layers. The refactored
+[`eve-link` API](https://github.com/DonalChilde/pfmsoft-eve-link/blob/main/docs/making-requests-api.md)
+uses a settings-driven `EveLink` facade and asynchronous jobs. Audit all
+consumers and adapt them together; do not retain a partial compatibility shim
+as the final design.
+
+- Resolve child settings and use `await create_eve_link(settings)` for the
+  standard facade. Explicitly own and close the facade and each job with
+  async contexts. Reuse a facade only within its supported single-event-loop
+  lifetime; distinguish factory-owned resources from caller-injected backends.
+  The factory initializes local cache/rate-limit resources, but schema and
+  auth storage access are lazy.
+- Construct new `EsiRequest` values with the selected compatibility date,
+  operation parameters, and authorization where required. `EveLink.run()`
+  accepts single requests or batches and returns a job whose `results()` stream
+  yields correlated `EsiResult` values in completion order. Use the submitted
+  request, input index, or `user_data` for correlation rather than relying on
+  output order. Schema selection and pagination are handled by `eve-link`;
+  verify the expected behavior for each operation instead of rebuilding them
+  around the old schema argument.
+- Interpret `EsiSuccess` and `EsiFailure` explicitly, including warnings and
+  structured error details; distinguish a request failure from a job-level
+  failure, cancellation, or incomplete stream. Never store failed or partial
+  results as successful data. Map response data, UTC `received_at` and
+  `expires_at` values, and cache status into Argus's validation, expiry, and
+  persistence contracts. Define explicit behavior for unavailable timestamps
+  instead of inventing expiry or acquisition times.
+- Update authenticated corporation requests: the new request authorization
+  identifies a character and credential **name**, whereas Argus currently
+  passes a character ID and credential UUID. Replace the old configuration
+  and call sites with the new contract. No legacy credential/default mapping
+  is needed for the fresh start; never silently select a different credential.
+- Review bulk history and order fetch scheduling, progress, failure limits,
+  retries, and cancellation against the job API. `eve-link` provides bounded
+  concurrency, X-Pages aggregation, caching, and persistent rate-limit
+  coordination; do not duplicate them without a measured or functional need.
+  Per-facade scheduler limits are not automatically shared across separate
+  instances; decide ownership before choosing shared or separate caches and
+  rate-limit state.
+- Preserve and test update-if-expired behavior, empty successful responses,
+  endpoint validation, metadata, report inputs, partial batch failures,
+  authentication errors, pagination failures, cancellation, and resource
+  cleanup. Mock external dependencies and cover both single-request and batch
+  flows, including out-of-order results.
+
+Verify signatures, supported models, and dependency versions against the
+installed `eve-link` release when implementing; update this section if its
+public API changes.
+
+#### Settings and maintained snippets
+
+**Target:** Match the configuration architecture used by the refactored
+`eve-link`, `eve-sd`, `eve-auth`, and the namespace template for Argus and
+any split apps. The source examples are
+[`eve-link` settings](https://github.com/DonalChilde/pfmsoft-eve-link/blob/main/src/pfmsoft/eve_link/settings.py),
+[`eve-sd` settings](https://github.com/DonalChilde/pfmsoft-eve-sd/blob/main/src/pfmsoft/eve_sd/settings.py),
+[`eve-auth` settings](https://github.com/DonalChilde/pfmsoft-eve-auth-manager/blob/main/src/pfmsoft/eve_auth_manager/settings.py),
+and the [template](https://github.com/DonalChilde/pfmsoft-namespace-project-template).
+The following describes the common target, not a claim that every app has
+identical error handling or command names.
+
+- Resolve the application directory, highest priority first, from an explicit
+  Python argument or standalone CLI `--application-directory`, the app's
+  `PFMSOFT_EVE_ARGUS_APPLICATION_DIRECTORY` process variable, that variable in
+  `.env.dev`, then `.env` in the current working directory, and finally the
+  platform-specific app directory. Use `python-dotenv` only for this bootstrap
+  value; do not load unrelated settings or mutate the process environment.
+  Expand and resolve the selected path and report invalid paths explicitly.
+- Place user-editable settings in `config.toml` inside the application
+  directory. Define an application-owned `msgspec.Struct` schema with strict
+  conversion and rejection of unknown keys, and keep it consistent with a
+  packaged `default_config.toml`. Load validated defaults when config is
+  absent; malformed, inaccessible, or invalid existing config must fail
+  explicitly, not be replaced or silently defaulted.
+- Expose a typed runtime settings snapshot distinct from the user-editable
+  schema. `get_settings()` resolves and validates without creating files or
+  directories. A separate explicit initialization operation creates needed
+  directories and missing default config without replacing existing config,
+  then reloads the effective settings; its ownership and side effects must be
+  documented.
+- The standalone CLI owns settings initialization and logging setup.
+  Embedded reusable command apps receive the host's resolved settings through
+  the appropriate `SETTINGS_KEY` in the Typer context and do not initialize
+  an independent application or logging configuration. Argus owns its
+  `eve-link` child settings; `eve-link` in turn owns its `eve-sd` and
+  `eve-auth` child settings. Initialize each through its public API and pass
+  the coherent child snapshots to mounted commands rather than resolving
+  duplicate child directories independently.
+- Follow `eve-link`'s configuration-management example where useful:
+  initialization preserves existing files, and an explicit reset protects the
+  old config with a backup and confirmation. Configuration management must
+  not reset market data, static data, credentials, or caches. Ensure recovery
+  from malformed configuration remains possible without normal startup
+  needing to parse it first.
+- Reuse the added `toml_config` snippet for applicable file lifecycle
+  operations and `user_agent` for the application/dependency identity chain.
+  Evaluate the other added snippets for directly relevant existing behavior;
+  do not replace working code simply because a snippet exists.
+- Treat the snippets and their tests as externally maintained copies. Preserve
+  their source/version metadata, avoid local modifications, and propose any
+  needed changes to their upstream maintainer rather than forking behavior
+  silently.
+- Replace the old settings layout with the family target directly; no legacy
+  dotenv/TOML migration or compatibility loader is required. Define new
+  configuration fields against `eve-link`'s current scheduler contract rather
+  than treating old rate-limit fields as equivalent.
+- Declare dependencies directly when imported. Review actual remaining uses
+  before removing Pydantic: it is also used outside settings. Ask before
+  installing or removing packages, including via dependency synchronization.
+
+Family implementations differ in details such as empty/bare dotenv values,
+interpolation, immutability of the settings dataclass, and the precise
+configuration utility command layout. Review those differences and select
+explicit behavior rather than claiming they are uniform. In particular,
+`eve-link` rejects a bare application-directory value while `eve-auth` and
+`eve-sd` can fall back to the platform default.
+
+After Argus is stabilized, compare configuration across the pfmsoft family
+and standardize settings patterns as much as practical. Treat that as a
+separate follow-up: record Argus's chosen behavior and any observed differences
+now, but do not block this refactor on a family-wide redesign.
+
+Add focused tests for every precedence level and chosen empty/bare-value
+behavior, strict validation, side-effect-free resolution, initialization
+without overwriting user configuration, reset/backup if provided, updated
+dependent call sites, child settings propagation, and any changed User-Agent
+integration.
+Update maintained configuration and CLI documentation when implementing.
+
+#### Static-data migration, generated models, and storage
+
+Inventory each static dataset Argus reads and its use by fetches, selections,
+exports, reports, and derived data. Map the existing import, update, rollback,
+and release-pinning flow to the new `eve-sd` APIs, including their treatment of
+incremental updates. Let `eve-sd` own source-data retrieval and storage instead
+of recreating its import/update mechanism in Argus.
+
+Use the schema-generated models and converters provided by `eve-sd` for
+third-party apps instead of maintaining handwritten source-record models.
+Argus already contains a generated `msgspec` package under
+`src/pfmsoft/eve_argus/esd/eve_sde_msgspec`; identify which existing models are
+generated, handwritten source-record representations, or Argus-specific
+domain/derived models before changing them. Do not remove domain models merely
+because they are based on static records.
+
+Define a reproducible generation and update workflow:
+
+- Complete the early embedded-CLI/model-generation milestone before adapting
+  typed static-data consumers.
+- Generate the datasets and format Argus actually needs from a known
+  `eve-sd` release/schema and package the generated models/converters with
+  Argus. Define how any split apps consume their own required model artifacts.
+  Record the source release, build, and dependency/tool version.
+- Use generated `msgspec` converters where validated records are required.
+  They validate against generated types and supported constraints, not the
+  complete JSON Schema; `eve-sd` sync itself does not perform that conversion.
+  Account explicitly for optional/missing fields, unknown fields, and schema
+  changes.
+- Validate records using the packaged generated converters. On invalid
+  records, report the dataset/release and validation failure with guidance to
+  update to the latest SDE release. Exercise representative datasets and use
+  `eve-sd`'s model exercise capability where appropriate. Coordinate generation
+  and exercise with release retention.
+
+As upstream schemas change, regenerate affected models and update Argus's
+consumers and tests, and publish an Argus point release. Older incompatible
+schemas are not supported by the updated Argus, even if `eve-sd` can roll back
+to their releases. Do not require exact release-ID equality for records that
+still validate against the packaged models. The datasets
+Argus actually uses may change infrequently, but verify that rather than
+assuming it. Distinguish record-only incremental updates from schema changes:
+new records do not by themselves require model regeneration, while an
+incompatible schema change must not silently activate unsupported typed reads.
+
+Evaluate whether Argus needs an additional custom static-data database or
+whether the `eve-sd` store is sufficient. The current
+`eve-static-db.sqlite` is already accessed through `SdeDatabase`; Argus also
+stores derived market-group paths and memberships, tagged with their source
+release, in the dynamic database. Do not treat either as proof that a second
+full copy of static data is needed. Compare:
+
+- querying the `eve-sd` store directly and deriving relationships on demand;
+- caching only Argus-specific derived data in memory or in an Argus-owned
+  store;
+- maintaining an additional custom store only if measured requirements
+  justify it.
+
+Measure representative startup, lookup, rebuild, and memory costs. Compare
+query capability, data duplication, update complexity, release consistency,
+and reuse by the proposed market apps. For any retained cache, define its
+owner, release identity, invalidation/rebuild, failure recovery, and
+coordination with sync, rollback, and retention. Initialize or rebuild the
+selected stores directly for this fresh start; no legacy data migration is
+required.
+
+Test initial import, unchanged and changed datasets, sync, rollback, generated
+record conversion, incompatible schemas, and derived-data consistency using
+controlled fixtures; test the affected fetch, export, and report behavior
+against the chosen storage design.
 
 ### 5. Decide whether market stores become separate apps
 
@@ -134,8 +436,8 @@ Then compare the costs and benefits of:
 - moving them to separate pfmsoft apps with independent settings and
   application directories.
 
-If a split is justified, define database ownership, initialization and
-upgrade/migration behavior, backups, settings discovery, and how reports
+If a split is justified, define database ownership, initialization,
+backups, settings discovery, and how reports
 locate the stores before moving files or changing defaults. The static
 database can be a shared read-only dependency, but its release/snapshot
 consistency must be explicit.
@@ -204,14 +506,16 @@ database table layouts.
 Have each market app's `Settings` explicitly select managed static data,
 provisionally with `managed_static_data: bool`. In integrated `eve-argus`
 deployments, enable it for both apps, pass the canonical static-data
-configuration from the parent, and propagate the setting to
-`EveSDSettings.managed_mode`. Do not let either child infer a private static
-database location. In this mode:
+configuration from the parent, and propagate the setting through the
+`eve-link`/`eve-sd` settings chain once supported. `EveSDSettings.managed_mode`
+is a proposed name, not a currently available setting. Do not let either child
+infer a private static database location. In this mode:
 
 - the market apps may read static data but must not initialize, download,
   synchronize, reset, roll back, or otherwise mutate it;
 - the `eve-sd` public API and CLI enforce managed mode for their mutating
-  operations, rather than relying only on market-app command hiding;
+  operations within the managed consumer interface, rather than relying only
+  on market-app command hiding;
 - the static-data provider opens a coherent read snapshot and coordinates
   with the parent's static-update lifecycle, including any release-dependent
   derived data required by market operations;
@@ -232,12 +536,13 @@ an application-level guard against accidental mutation, not a substitute for
 appropriate filesystem permissions. Sharing means sharing the canonical
 database/provider and update authority, not sharing open connections.
 
-The `eve-sd` provider should own static database access, release identity,
-snapshot consistency, and managed-mode enforcement. An `eve-argus` adapter
-may add Argus-specific derived data and lifecycle coordination. The current
-Argus snapshot combines `eve-sd` records with release-pinned derived
-market-group data and a lifecycle lock; preserve that consistency without
-requiring child apps to know Argus-private storage paths.
+The `eve-sd` provider should own static database access and release identity.
+Its proposed managed consumer interface must define read-only access and
+snapshot consistency. An `eve-argus` adapter may add Argus-specific derived
+data and lifecycle coordination. The current Argus snapshot combines `eve-sd`
+records with release-pinned derived market-group data and a lifecycle lock;
+preserve that consistency without requiring child apps to know Argus-private
+storage paths.
 
 ### Proposed `eve-sd` issue
 
@@ -246,6 +551,16 @@ the refactor. Update its scope, acceptance criteria, and dependency/version
 notes when implementation establishes the actual `eve-sd` API or reveals
 additional shared-static-data requirements. Mark an item complete only after
 the corresponding behavior is implemented and tested.
+
+**Current baseline:** The inspected `eve-sd` 0.6.2 source has
+settings-driven `open_sde_database()` and `init_sde_database()` factories,
+and a public path-based `SdeDatabase` with mutation methods. Its settings do
+not have a managed-mode field. Do not confuse an application-managed database
+location in current documentation with the proposed parent-managed read-only
+mode. Verify released/installed behavior before filing or implementation.
+It also generates release-identified models and converters, and can exercise
+them against stored records; audit any additional integration requirements
+before adding them to the proposed issue.
 
 **Proposed title:** Add managed mode for shared static databases
 
@@ -262,9 +577,14 @@ mutation through the mounted `eve-sd` CLI or its public Python APIs.
   read-only, release-pinned snapshots; it must not create a missing database
   or silently choose an app-local fallback.
 - In managed mode, reject static-data lifecycle mutations through the
-  `eve-sd` public Python API and CLI, including initialization, creation,
-  synchronization, reset/replacement, and rollback. Return a clear,
-  repository-standard error that identifies the managed-mode restriction.
+  managed consumer API and CLI, including initialization, creation,
+  synchronization, reset/replacement, rollback, and pruning retained
+  releases. Return a clear, repository-standard error identifying the
+  restriction. Audit direct `SdeDatabase` methods and explicit CLI database
+  path overrides: decide how managed settings reach these entry points or
+  expose a separate read-only facade and ensure the embedded consumer uses
+  it. Do not claim a settings-only guard controls direct construction without
+  changing those APIs.
 - Keep read operations available in managed mode, including access to the
   active release identity. Provide a documented snapshot/context API whose
   lifetime and consistency rules allow readers to coexist safely with the
@@ -272,7 +592,8 @@ mutation through the mounted `eve-sd` CLI or its public Python APIs.
 - Keep update authority explicit. The parent `eve-argus` integration uses a
   managing configuration/API for update operations; a managed consumer must
   not be able to disable its own guard implicitly. Document that application
-  mode is not an OS-level security boundary.
+  mode is not an OS-level security boundary; independently constructed
+  unmanaged clients and filesystem access remain outside its protection.
 - Add focused tests for permitted reads, rejected mutations through both API
   and CLI entry points, missing/invalid configured paths, and snapshot/update
   coordination. Document the setting and behavior.
@@ -289,6 +610,12 @@ coordinates updates.
       with the `eve-sd` maintainers.
 - [ ] Confirm all public mutation entry points and the read-only snapshot
       contract to include in the issue.
+- [ ] Confirm how `eve-link` propagates a managed `eve-sd` configuration to
+      embedded APIs and CLI commands without changing the parent's own update
+      authority.
+- [ ] Record any verified gaps in schema/model generation, incremental update,
+      or static-store querying needed by Argus; avoid requesting features
+      `eve-sd` already provides.
 - [ ] File/update the `eve-sd` issue before depending on an unreleased API;
       record its issue reference and required minimum package version here.
 - [ ] Update this issue draft as the implementation, tests, and integration
@@ -310,8 +637,15 @@ exposing operations that fetch substantial datasets.
 - Should progress be an application event/callback contract or only a CLI
   concern?
 - Which companion-package APIs are missing, and who owns each change?
-- Should the two market stores become separate apps, and what migration path
-  preserves existing local data?
+- How should Argus migrate its former `eve-link` integration to the new public
+  API and nested settings while preserving existing fetch behavior?
+- Which edge-case semantics should apply to empty or bare dotenv values in
+  the family settings target?
+- Which static datasets and generated models must Argus and the split apps
+  consume, and how are generated artifacts kept compatible with releases?
+- Is the `eve-sd` store sufficient, or do measured workloads justify an
+  Argus-owned derived cache or additional static-data store?
+- Should the two market stores become separate apps?
 - What should the market apps' public request/result APIs be, and which read
   and summary operations are in their first release?
 - What is the exact parent-managed static-data flag, how is its required
@@ -322,7 +656,7 @@ exposing operations that fetch substantial datasets.
   data API live?
 - Can multiple apps safely share the `eve-link` cache, or should each own its
   own cache?
-- How should the shared static database's release and path be selected?
+- How should the managing app select and update the shared static release?
 
 Record each decision with its rationale and revisit it only when new evidence
 changes the trade-off; avoid blocking the initial API extraction on decisions
@@ -336,14 +670,22 @@ that are not yet needed.
   behavior.
 - Resource open/close ownership is explicit and tested, including failure
   paths; reuse does not leak connections or rely on process-global state.
+- Settings use the family loading and initialization pattern, reuse the
+  applicable maintained snippets, and initialize the new configuration without
+  legacy compatibility layers.
 - API tests cover successful results and representative validation/failure
   cases; CLI tests cover option-to-operation translation and presentation.
+- Static imports and updates use the chosen `eve-sd` APIs; generated models,
+  release compatibility, and any retained derived-data cache have documented,
+  tested update and recovery workflows.
+- Invalid static records fail with guidance to update to the latest SDE
+  release, including after rollback to an incompatible older schema.
 - No command that needs a reusable companion capability depends on another
   package's CLI internals or on an undocumented `eve-argus` directory layout.
 - In parent-managed mode, both market apps read the configured shared static
   snapshot and cannot mutate it or silently create a private fallback;
   `eve-sd` enforces the same restriction through its public API and CLI.
-- Any data-store split has a documented migration/upgrade strategy and tested
+- Any data-store split has documented ownership and initialization and tested
   behavior before it becomes the default.
 - The resulting package boundaries support a future server adapter without
   requiring a second implementation of application logic.
