@@ -811,6 +811,21 @@ command warns and continues. Expired order snapshots are reported, not
 refreshed. `--quiet` hides progress, not warnings or errors. Use `--overwrite`
 to replace existing files.
 
+Python callers can collect the same structured data without writing files:
+
+```python
+from pfmsoft.eve_argus.application.scrapmetal import collect_scrapmetal_reports
+from pfmsoft.eve_argus.reports.scrapmetal import ScrapmetalOptions
+
+result = collect_scrapmetal_reports(settings, options=ScrapmetalOptions())
+```
+
+The result includes ordered hub deals, cross-hub price points, and a
+`history_available` flag. The collector owns its release-pinned snapshot and
+optional read-only history connection. It holds the static lifecycle lock
+during collection and optional synchronous preflight and progress events.
+Callback errors propagate.
+
 ## Station trades reports
 
 ```bash

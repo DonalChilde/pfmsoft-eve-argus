@@ -817,6 +817,77 @@ def invoke(env: Environment, destination: Path, *args: str) -> Result:
     )
 
 
+@pytest.mark.parametrize("with_history", [False, True])
+def test_scrapmetal_api_collects_deals_and_price_points(
+    environment: Environment, with_history: bool
+) -> None:
+    """Applications receive both structured reports and history availability."""
+    from pfmsoft.eve_argus.application.scrapmetal import (
+        ScrapmetalEvent,
+        ScrapmetalHistoryUnavailable,
+        ScrapmetalPrepared,
+        ScrapmetalStarted,
+        collect_scrapmetal_reports,
+    )
+
+    save_orders(environment)
+    if with_history:
+        save_history(environment)
+    events: list[ScrapmetalEvent] = []
+    result = collect_scrapmetal_reports(
+        environment.settings,
+        options=OPTIONS,
+        generated_at=GENERATED,
+        on_event=events.append,
+    )
+    assert result.history_available is with_history
+    assert [report.system_name for report in result.deals] == [
+        hub.system_name for hub in MARKET_HUBS
+    ]
+    assert result.price_points.static_release_id == "20260101T000000Z"
+    assert {report.static_release_id for report in result.deals} == {
+        result.price_points.static_release_id
+    }
+    assert (result.price_points.hubs[0].history_newest_date is not None) is with_history
+    assert isinstance(events[0], ScrapmetalPrepared)
+    assert sum(isinstance(event, ScrapmetalStarted) for event in events) == len(
+        MARKET_HUBS
+    )
+    assert (
+        any(isinstance(event, ScrapmetalHistoryUnavailable) for event in events)
+        is not with_history
+    )
+
+
+def test_scrapmetal_preflight_failure_skips_books_and_releases_lock(
+    environment: Environment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A preflight rejection precedes book reads and releases resources."""
+    from pfmsoft.eve_argus.application.scrapmetal import (
+        ScrapmetalEvent,
+        ScrapmetalPrepared,
+        collect_scrapmetal_reports,
+    )
+    from pfmsoft.eve_argus.dynamic import read
+
+    save_orders(environment)
+    read_orders = Mock(wraps=read.market_orders)
+    monkeypatch.setattr(read, "market_orders", read_orders)
+
+    def preflight(event: ScrapmetalEvent) -> None:
+        if isinstance(event, ScrapmetalPrepared):
+            raise ValueError("preflight rejected")
+
+    with pytest.raises(ValueError, match="preflight rejected"):
+        collect_scrapmetal_reports(
+            environment.settings, options=OPTIONS, on_event=preflight
+        )
+    read_orders.assert_not_called()
+    with closing(sqlite3.connect(environment.dynamic_path, timeout=0)) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        writer.rollback()
+
+
 def test_cli_registered_with_options() -> None:
     """The command is registered under reports and exposes calculation options."""
     runner = CliRunner()
