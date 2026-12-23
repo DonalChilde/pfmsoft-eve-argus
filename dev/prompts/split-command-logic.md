@@ -183,6 +183,9 @@ settings pattern.
   jobs now have caller-owned-resource fetch APIs returning update outcomes and
   newly stored record counts. CLI presentation and credential defaults remain
   outside the application layer.
+- Static lifecycle operations now have reusable typed APIs that preserve the
+  dynamic lock, staged reset, cache rebuild, and partial-publication errors.
+  CLI-specific source warnings and JSON/progress output remain in the CLI.
 - Market-order fetching now has an async application operation over
   caller-owned `EveArgusResources`, returning per-region results and optional
   typed progress events. It processes unique regions in order and stops after
@@ -246,7 +249,7 @@ responsibilities throughout):
 | Reports: history summary, PI operations, price summaries, hub trades, station trades, scrapmetal, industry | Read stored data and a release-pinned snapshot; typed collection APIs exist. CLI handles files, warnings, and formatting. | Reuse the collectors in future adapters. |
 | Reports: corporation blueprints and jobs | Two-stage APIs prepare release-pinned input and enrich with a caller-owned link. CLI handles output and owns its link. | Reuse the collectors in future adapters. |
 | Export: types and market groups | Commands read release-pinned static data, enrich and validate records, then write CSV. | Consider structured data APIs if needed by another consumer; retain CLI output and overwrite policy. |
-| Static | CLI coordinates release-changing `eve-sd` operations and derived-cache rebuilds under the dynamic write lock. | Extract mutation operations with the same locking and partial-publication error semantics before server use. |
+| Static | Application operations coordinate `eve-sd` releases and derived-cache rebuilds under the dynamic write lock. | Reuse the operations in future adapters and retain Argus as update authority. |
 | Util and market | Util mounts companion CLIs; market currently has no commands. | Audit embedded context and update authority; avoid inventing unused operations. |
 
 Use the inventory to identify concrete extraction targets. Do not move code

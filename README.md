@@ -84,6 +84,24 @@ same manual recovery. Embedded `eve-sd` database changes do not rebuild the
 Argus-derived cache; run `eve-argus static sync` before using reports that
 require it.
 
+Python callers can use the coordinated lifecycle operations without CLI output:
+
+```python
+from contextlib import nullcontext
+from pathlib import Path
+from pfmsoft.eve_argus.application.static import sync_static
+
+result = sync_static(
+    settings, source=lambda tenant: nullcontext(Path("/path/to/release"))
+)
+```
+
+`initialize_static`, `create_static`, `list_static_releases`, `rollback_static`,
+and `reset_static` are also available. Source factories receive the database
+tenant and return a context manager for a local path or an `SdeClient`;
+callers must ensure local releases match that tenant. The operations hold the
+same lifecycle lock and report partial publication failures as the CLI does.
+
 To update the generated models, use a populated eve-sd database:
 
 ```bash

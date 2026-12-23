@@ -89,6 +89,53 @@ def _release(root: Path, *, day: int, group_name: str, invalid: bool = False) ->
     return directory
 
 
+def test_static_application_lifecycle(
+    settings: EveArgusSettings, tmp_path: Path
+) -> None:
+    """Create, sync, roll back and reset without CLI output."""
+    from pfmsoft.eve_argus.application.static import (
+        create_static,
+        list_static_releases,
+        reset_static,
+        rollback_static,
+        sync_static,
+    )
+
+    first = _release(tmp_path, day=1, group_name="Old")
+    second = _release(tmp_path, day=2, group_name="New")
+    created = create_static(
+        settings, tenant="tranquility", source=lambda _: nullcontext(first)
+    )
+    assert created.release_id == first.name
+    result = sync_static(settings, source=lambda _: nullcontext(second))
+    assert result.release_id == second.name
+    assert [entry.release_id for entry in list_static_releases(settings)] == [
+        second.name,
+        first.name,
+    ]
+    rollback_static(settings, release=first.name)
+    with open_snapshot(settings) as snapshot:
+        assert snapshot.release_id == first.name
+        assert snapshot.market_groups()[1].path_names == ("Old",)
+    reset_static(settings, source=lambda _: nullcontext(second))
+    with open_snapshot(settings) as snapshot:
+        assert snapshot.release_id == second.name
+        assert snapshot.market_groups()[1].path_names == ("New",)
+
+
+def test_static_application_reports_published_release_on_rebuild_failure(
+    settings: EveArgusSettings, tmp_path: Path
+) -> None:
+    """Surface partial publication without implying the previous release survived."""
+    from pfmsoft.eve_argus.application.static import create_static, sync_static
+
+    first = _release(tmp_path, day=1, group_name="Old")
+    broken = _release(tmp_path, day=2, group_name="Bad", invalid=True)
+    create_static(settings, tenant="tranquility", source=lambda _: nullcontext(first))
+    with pytest.raises(ValueError, match=rf"now at release {broken.name}"):
+        sync_static(settings, source=lambda _: nullcontext(broken))
+
+
 def test_init_creates_empty_argus_database(settings: EveArgusSettings) -> None:
     """Initialize the fixed database path with the selected tenant."""
     result = _invoke(settings, "init", "--tenant", "test-tenant")
@@ -419,7 +466,7 @@ def test_reset_failure_preserves_existing_database(
         second = tmp_path / "missing"
 
     with patch(
-        "pfmsoft.eve_argus.cli.static.os.replace",
+        "pfmsoft.eve_argus.application.static.os.replace",
         side_effect=OSError("replacement failed") if failure == "replacement" else None,
     ) as replace:
         if failure != "replacement":
