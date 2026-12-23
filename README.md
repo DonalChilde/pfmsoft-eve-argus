@@ -905,6 +905,21 @@ minutes apart, are flagged rather than refreshed. Only primary-station orders
 are matched. `--quiet` hides progress, not warnings or errors. Use
 `--overwrite` to replace existing files.
 
+Python callers can collect the same structured reports without writing files:
+
+```python
+from pfmsoft.eve_argus.application.hub_trades import collect_hub_trade_reports
+from pfmsoft.eve_argus.reports.hub_trades import HubTradesOptions
+
+reports = collect_hub_trade_reports(settings, options=HubTradesOptions())
+```
+
+The collector requires stored orders for every hub and returns one report per
+source. It owns its release-pinned snapshot and releases the dynamic database's
+static lifecycle lock before matching trades. Optional synchronous events
+provide source preflight and progress; preparation and reading events run
+while the lock is held.
+
 ## Corporation blueprints report
 
 ```bash

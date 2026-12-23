@@ -12,12 +12,14 @@ from pfmsoft.eve_sd.errors import SdeError
 from rich.console import Console
 from whenever import Instant
 
+from pfmsoft.eve_argus.application.hub_snapshots import (
+    HubSnapshot,
+    select_hub_snapshots,
+)
 from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
 from pfmsoft.eve_argus.cli.reports._hub_snapshots import (
-    HubSnapshot,
     option_decimal,
     percent_option,
-    select_hub_snapshots,
 )
 from pfmsoft.eve_argus.dynamic import read as dynamic_read
 from pfmsoft.eve_argus.eve_sde_msgspec import converters

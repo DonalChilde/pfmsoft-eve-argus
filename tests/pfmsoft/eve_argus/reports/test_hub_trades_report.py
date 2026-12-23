@@ -773,6 +773,104 @@ def stem(hub: MarketHub) -> str:
     )
 
 
+def test_hub_trades_api_collects_reports_and_releases_lock_before_matching(
+    environment: Environment,
+) -> None:
+    """Applications receive one release-pinned report per source without a CLI."""
+    from pfmsoft.eve_argus.application.hub_trades import (
+        HubTradesEvent,
+        HubTradesMatching,
+        HubTradesPrepared,
+        HubTradesReading,
+        collect_hub_trade_reports,
+    )
+
+    save_orders(environment)
+    events: list[HubTradesEvent] = []
+
+    def report(event: HubTradesEvent) -> None:
+        if isinstance(event, HubTradesMatching):
+            with closing(
+                sqlite3.connect(environment.dynamic_path, timeout=0)
+            ) as writer:
+                writer.execute("BEGIN IMMEDIATE")
+                writer.rollback()
+        events.append(event)
+
+    reports = collect_hub_trade_reports(
+        environment.settings, options=NO_COSTS, generated_at=GENERATED, on_event=report
+    )
+
+    assert [item.source.hub.system_name for item in reports] == [
+        hub.system_name for hub in MARKET_HUBS
+    ]
+    assert {item.static_release_id for item in reports} == {"20260101T000000Z"}
+    assert {item.generated_at for item in reports} == {GENERATED.format_iso()}
+    assert route(reports[0], 34, "Amarr").totals is not None
+    assert isinstance(events[0], HubTradesPrepared)
+    assert len(events[0].snapshots) == len(MARKET_HUBS)
+    assert sum(isinstance(event, HubTradesReading) for event in events) == len(
+        MARKET_HUBS
+    )
+    assert sum(isinstance(event, HubTradesMatching) for event in events) == len(
+        MARKET_HUBS
+    )
+
+
+def test_hub_trades_api_requires_every_source(
+    environment: Environment,
+) -> None:
+    """Missing snapshots fail explicitly before emitting prepared data."""
+    from pfmsoft.eve_argus.application.hub_trades import collect_hub_trade_reports
+
+    save_orders(environment, hubs=MARKET_HUBS[:-1])
+    with pytest.raises(ValueError, match="Rens"):
+        collect_hub_trade_reports(environment.settings, options=NO_COSTS)
+
+
+def test_hub_trades_api_rejects_unknown_market_groups(environment: Environment) -> None:
+    """Direct callers receive a typed validation error before loading orders."""
+    from pfmsoft.eve_argus.application.hub_trades import (
+        InvalidHubTradeMarketGroupError,
+        collect_hub_trade_reports,
+    )
+
+    with pytest.raises(InvalidHubTradeMarketGroupError, match="999"):
+        collect_hub_trade_reports(
+            environment.settings,
+            options=HubTradesOptions(include_market_group_ids=(999,)),
+        )
+
+
+def test_hub_trades_preflight_failure_skips_books_and_releases_lock(
+    environment: Environment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rejected preflight cannot start order loading or retain the lock."""
+    from pfmsoft.eve_argus.application.hub_trades import (
+        HubTradesEvent,
+        HubTradesPrepared,
+        collect_hub_trade_reports,
+    )
+    from pfmsoft.eve_argus.dynamic import read
+
+    save_orders(environment)
+    read_orders = Mock(wraps=read.market_orders)
+    monkeypatch.setattr(read, "market_orders", read_orders)
+
+    def preflight(event: HubTradesEvent) -> None:
+        if isinstance(event, HubTradesPrepared):
+            raise ValueError("preflight rejected")
+
+    with pytest.raises(ValueError, match="preflight rejected"):
+        collect_hub_trade_reports(
+            environment.settings, options=NO_COSTS, on_event=preflight
+        )
+    read_orders.assert_not_called()
+    with closing(sqlite3.connect(environment.dynamic_path, timeout=0)) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        writer.rollback()
+
+
 def test_cli_registered_with_options() -> None:
     """The command is registered under reports and exposes its options."""
     runner = CliRunner()
@@ -876,19 +974,24 @@ def test_cli_missing_orders_writes_nothing(
 
 
 def test_cli_existing_outputs_require_overwrite(
-    environment: Environment, tmp_path: Path
+    environment: Environment, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Existing reports are protected unless --overwrite is given."""
+    from pfmsoft.eve_argus.dynamic import read
+
     save_orders(environment)
     destination = tmp_path / "reports"
     destination.mkdir()
     existing = destination / f"{stem(JITA)}.md"
     existing.write_text("old")
+    read_orders = Mock(wraps=read.market_orders)
+    monkeypatch.setattr(read, "market_orders", read_orders)
     result = invoke(environment, destination)
     assert result.exit_code == 1
     assert "already exists" in result.output
     assert existing.read_text() == "old"
     assert len(list(destination.iterdir())) == 1
+    read_orders.assert_not_called()
     result = invoke(environment, destination, "--overwrite")
     assert result.exit_code == 0, result.output
     assert existing.read_text().startswith("# Hub Trades from Jita")

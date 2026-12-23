@@ -2,7 +2,7 @@
 
 import logging
 import sqlite3
-from contextlib import ExitStack
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Annotated
 
@@ -11,31 +11,30 @@ from pfmsoft.eve_sd.errors import SdeError
 from rich.console import Console
 from whenever import Instant
 
+from pfmsoft.eve_argus.application.hub_snapshots import HubSnapshot
+from pfmsoft.eve_argus.application.hub_trades import (
+    HubTradesEvent,
+    HubTradesPrepared,
+    HubTradesReading,
+    InvalidHubTradeMarketGroupError,
+    collect_hub_trade_reports,
+)
 from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
 from pfmsoft.eve_argus.cli.reports._hub_snapshots import (
-    HubSnapshot,
     option_decimal,
     percent_option,
-    select_hub_snapshots,
 )
-from pfmsoft.eve_argus.dynamic import read as dynamic_read
-from pfmsoft.eve_argus.eve_sde_msgspec import converters
 from pfmsoft.eve_argus.helpers.file_safe_string import file_safe_string
 from pfmsoft.eve_argus.reports.hub_trades import (
-    HubStationBooks,
     HubTradesOptions,
     HubTradesReport,
-    build_station_books,
-    collect_hub_trades,
 )
 from pfmsoft.eve_argus.reports.hub_trades_render import (
     render_hub_trades_csv,
     render_hub_trades_json,
     render_hub_trades_markdown,
 )
-from pfmsoft.eve_argus.reports.station_trades import validate_market_group_ids
 from pfmsoft.eve_argus.settings import EveArgusSettings
-from pfmsoft.eve_argus.static.snapshot import open_snapshot
 
 logger = logging.getLogger(__name__)
 app = typer.Typer(no_args_is_help=True)
@@ -108,6 +107,8 @@ def hub_trades(
             messenger=Console(stderr=True, quiet=quiet),
             errors=errors,
         )
+    except InvalidHubTradeMarketGroupError as error:
+        raise typer.BadParameter(str(error)) from error
     except (OSError, sqlite3.Error, SdeError, ValueError) as error:
         logger.error("Hub trades report failed: %s", error)
         errors.print(f"Error: {error}", markup=False, soft_wrap=True)
@@ -117,7 +118,7 @@ def hub_trades(
 def _output_stems(
     *,
     destination: Path,
-    snapshots: list[HubSnapshot],
+    snapshots: Sequence[HubSnapshot],
     generated_at: Instant,
     overwrite: bool,
 ) -> dict[int, Path]:
@@ -154,7 +155,7 @@ def _output_stems(
     return stems
 
 
-def _warn(reports: list[HubTradesReport], errors: Console) -> None:
+def _warn(reports: Sequence[HubTradesReport], errors: Console) -> None:
     """Print each distinct data warning once, naming the affected source hubs.
 
     Data warnings remain visible with --quiet.
@@ -185,65 +186,40 @@ def _generate_reports(
         raise ValueError(f"Report destination is not a directory: {destination}")
     generated_at = Instant.now()
     outputs: dict[Path, str] = {}
-    reports: list[HubTradesReport] = []
-    with ExitStack() as stack:
-        static = stack.enter_context(open_snapshot(settings))
-        dynamic = static.dynamic_connection
-        market_groups = static.market_groups()
-        try:
-            validate_market_group_ids(
-                market_groups,
-                (*options.include_market_group_ids, *options.exclude_market_group_ids),
+    stems: dict[int, Path] = {}
+
+    def report_progress(event: HubTradesEvent) -> None:
+        nonlocal stems
+        if isinstance(event, HubTradesPrepared):
+            stems = _output_stems(
+                destination=destination,
+                snapshots=event.snapshots,
+                generated_at=event.generated_at,
+                overwrite=overwrite,
             )
-        except ValueError as error:
-            raise typer.BadParameter(str(error)) from error
-        snapshots = select_hub_snapshots(dynamic)
-        stems = _output_stems(
-            destination=destination,
-            snapshots=snapshots,
-            generated_at=generated_at,
-            overwrite=overwrite,
-        )
-        types = {
-            record.typeID: record
-            for _, record in static.records("types", converter=converters.types)
-        }
-        static_release_id = static.release_id
-        books: list[HubStationBooks] = []
-        for snapshot in snapshots:
+        elif isinstance(event, HubTradesReading):
+            snapshot = event.snapshot
             messenger.print(
                 f"Reading {snapshot.hub.station_name} orders received "
                 f"{snapshot.response.received_at}...",
                 markup=False,
                 soft_wrap=True,
             )
-            books.append(
-                build_station_books(
-                    hub=snapshot.hub,
-                    response=snapshot.response,
-                    orders=dynamic_read.market_orders(
-                        dynamic,
-                        response_metadata_id=snapshot.response.response_metadata_id,
-                    ),
-                )
+        else:
+            messenger.print(
+                f"Matching trades from {event.hub.station_name}...",
+                markup=False,
+                soft_wrap=True,
             )
-    for source in books:
-        messenger.print(
-            f"Matching trades from {source.hub.station_name}...",
-            markup=False,
-            soft_wrap=True,
-        )
-        report = collect_hub_trades(
-            source=source,
-            destinations=[item for item in books if item is not source],
-            types=types,
-            market_groups=market_groups,
-            options=options,
-            static_release_id=static_release_id,
-            generated_at=generated_at,
-        )
-        reports.append(report)
-        stem = stems[source.hub.station_id]
+
+    reports = collect_hub_trade_reports(
+        settings,
+        options=options,
+        generated_at=generated_at,
+        on_event=report_progress,
+    )
+    for report in reports:
+        stem = stems[report.source.hub.station_id]
         outputs[stem.with_name(stem.name + ".md")] = render_hub_trades_markdown(report)
         outputs[stem.with_name(stem.name + ".csv")] = render_hub_trades_csv(report)
         outputs[stem.with_name(stem.name + ".json")] = render_hub_trades_json(report)
