@@ -247,6 +247,164 @@ def test_price_summaries_rejects_stale_derived_data(
     assert not destination.exists()
 
 
+def test_price_summary_api_selects_unique_scopes_and_reads_each_region_once(
+    environment: Environment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Direct callers receive region-grouped reports from one pinned release."""
+    from decimal import Decimal
+
+    from pfmsoft.eve_argus.application.price_summaries import (
+        PriceSummariesPrepared,
+        PriceSummaryEvent,
+        PriceSummaryFinished,
+        PriceSummaryStarted,
+        collect_regional_price_summaries,
+    )
+
+    first, second = MARKET_HUBS[:2]
+    save(environment, hub=first, received_at="2026-10-17T22:07:35Z")
+    latest = save(environment, hub=first, received_at="2026-10-17T22:07:37Z")
+    save(environment, hub=second, received_at="2026-10-17T22:07:38Z")
+    read_orders = Mock(wraps=read.market_orders)
+    monkeypatch.setattr(read, "market_orders", read_orders)
+    events: list[PriceSummaryEvent] = []
+
+    def report(event: PriceSummaryEvent) -> None:
+        if isinstance(event, PriceSummariesPrepared):
+            assert read_orders.call_count == 0
+        events.append(event)
+
+    reports = collect_regional_price_summaries(
+        environment.settings,
+        region_ids=(first.region_id, second.region_id, first.region_id),
+        system_ids=(second.system_id, first.system_id, second.system_id),
+        filter_factor=Decimal("10"),
+        generated_at=Instant.parse_iso("2026-10-19T00:00:00Z"),
+        on_event=report,
+    )
+
+    assert [(item.region_id, item.system_id) for item in reports] == [
+        (first.region_id, None),
+        (first.region_id, first.system_id),
+        (second.region_id, None),
+        (second.region_id, second.system_id),
+    ]
+    assert read_orders.call_count == 2
+    assert reports[0].response_metadata_id == reports[1].response_metadata_id == latest
+    assert {item.static_release_id for item in reports} == {"20260101T000000Z"}
+    assert all(
+        item.is_stale and item.filter_factor == Decimal("10") for item in reports
+    )
+    assert 999 in {row.type_id for row in reports[0].records}
+    assert 999 not in {row.type_id for row in reports[1].records}
+    assert isinstance(events[0], PriceSummariesPrepared)
+    assert len(events[0].sources) == 4
+    assert [type(event) for event in events] == [
+        PriceSummariesPrepared,
+        *[
+            item
+            for _ in range(4)
+            for item in (PriceSummaryStarted, PriceSummaryFinished)
+        ],
+    ]
+
+
+@pytest.mark.parametrize(
+    ("regions", "systems", "error"),
+    [
+        ((), (), "at least one"),
+        ((999999999,), (), "region ID"),
+        ((), (999999999,), "system ID"),
+    ],
+)
+def test_price_summary_api_rejects_invalid_scope(
+    environment: Environment,
+    regions: tuple[int, ...],
+    systems: tuple[int, ...],
+    error: str,
+) -> None:
+    """Direct scope validation never depends on Typer exceptions."""
+    from pfmsoft.eve_argus.application.price_summaries import (
+        collect_regional_price_summaries,
+    )
+
+    with pytest.raises(ValueError, match=error):
+        collect_regional_price_summaries(
+            environment.settings, region_ids=regions, system_ids=systems
+        )
+
+
+def test_price_summary_api_requires_all_selected_regions(
+    environment: Environment,
+) -> None:
+    """A missing source snapshot prevents partial collection."""
+    from pfmsoft.eve_argus.application.price_summaries import (
+        collect_regional_price_summaries,
+    )
+
+    first, second = MARKET_HUBS[:2]
+    save(environment, hub=first)
+    with pytest.raises(
+        ValueError, match=f"fetch market-orders --region-id {second.region_id}"
+    ):
+        collect_regional_price_summaries(
+            environment.settings, region_ids=(first.region_id, second.region_id)
+        )
+
+
+def test_price_summary_api_hubs_are_deduplicated_and_factor_is_validated(
+    environment: Environment,
+) -> None:
+    """Direct hub selection and filter validation do not require CLI options."""
+    from decimal import Decimal
+
+    from pfmsoft.eve_argus.application.price_summaries import (
+        collect_regional_price_summaries,
+    )
+
+    with pytest.raises(ValueError, match="filter_factor"):
+        collect_regional_price_summaries(
+            environment.settings, hubs=True, filter_factor=Decimal("1")
+        )
+    save_all(environment)
+    reports = collect_regional_price_summaries(
+        environment.settings, system_ids=(MARKET_HUBS[0].system_id,), hubs=True
+    )
+    assert [report.system_id for report in reports] == [
+        hub.system_id for hub in MARKET_HUBS
+    ]
+
+
+def test_price_summary_preflight_callback_failure_releases_static_lock(
+    environment: Environment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A caller can reject prepared inputs before reading or calculating orders."""
+    from pfmsoft.eve_argus.application.price_summaries import (
+        PriceSummariesPrepared,
+        PriceSummaryEvent,
+        collect_regional_price_summaries,
+    )
+
+    save(environment)
+    read_orders = Mock(wraps=read.market_orders)
+    monkeypatch.setattr(read, "market_orders", read_orders)
+
+    def preflight(event: PriceSummaryEvent) -> None:
+        if isinstance(event, PriceSummariesPrepared):
+            raise ValueError("preflight rejected")
+
+    with pytest.raises(ValueError, match="preflight rejected"):
+        collect_regional_price_summaries(
+            environment.settings,
+            region_ids=(MARKET_HUBS[0].region_id,),
+            on_event=preflight,
+        )
+    read_orders.assert_not_called()
+    with closing(sqlite3.connect(environment.dynamic_path, timeout=0)) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        connection.rollback()
+
+
 def test_planetary_operations_uses_real_release_snapshot(
     tmp_path: Path,
     make_report_sde: Callable[
@@ -495,7 +653,7 @@ def test_price_summaries_region_and_system_are_distinct_scopes(
 
 
 def test_price_summaries_system_only_and_hubs_are_deduplicated(
-    environment: Environment, tmp_path: Path
+    environment: Environment, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Resolve system-only regions and deduplicate explicit scopes against --hubs."""
     save_all(environment)
@@ -511,12 +669,15 @@ def test_price_summaries_system_only_and_hubs_are_deduplicated(
     assert system_json.name.startswith("price-summary-Jita-")
 
     original_json = system_json.read_bytes()
+    read_orders = Mock(wraps=read.market_orders)
+    monkeypatch.setattr(read, "market_orders", read_orders)
     collision = invoke_price_summaries(
         environment, destination, "--system-id", str(MARKET_HUBS[0].system_id)
     )
     assert collision.exit_code == 1
     assert "--overwrite" in collision.output
     assert system_json.read_bytes() == original_json
+    read_orders.assert_not_called()
     overwritten = invoke_price_summaries(
         environment,
         destination,

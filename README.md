@@ -124,6 +124,27 @@ typed `starting` and `empty` events; stale-history status is part of each
 report row. Input databases must already be populated and the derived
 market-group cache must match the current static release.
 
+`collect_regional_price_summaries()` collects prices for region and system
+scopes from stored orders without writing report files:
+
+```python
+from pfmsoft.eve_argus.application.price_summaries import (
+    collect_regional_price_summaries,
+)
+
+reports = collect_regional_price_summaries(
+    settings, region_ids=(10000002,), system_ids=(30000142,)
+)
+```
+
+Duplicate scopes are removed; reports are grouped by region in first-seen
+order. Each includes its source timestamps, stale status, and static release ID.
+Every selected region must have stored orders. The collector opens and closes
+its own read-only order connection and release-pinned static snapshot, holding
+the dynamic database's static lifecycle write lock during collection and
+optional synchronous callbacks. A preparation event exposes all selected
+sources before order books are read, allowing callers to preflight outputs.
+
 For market orders, open `EveArgusResources` and call `fetch_market_orders()`
 within the same async context:
 
