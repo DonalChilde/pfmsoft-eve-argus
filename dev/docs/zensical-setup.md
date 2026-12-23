@@ -1,5 +1,7 @@
 # Zensical Setup
 
+Make sure to check [Zensical Docs](https://zensical.org/docs/get-started/) for changes.
+
 ## Steps to setup publishing docs
 
 ### 1. Init the project if needed
@@ -14,9 +16,9 @@ zensical new .
 [project]
 site_name = "SITE_NAME"
 site_description = "SITE_DESCRIPTION"
-site_authon = "SITE_AUTHOR"
-site_url = "SITE_URL" # site_url = "https://DonalChilde.github.io/pfmsoft-eve-link"
-repo_url = "REPO_URL" # repo_url = "https://github.com/DonalChilde/pfmsoft-eve-link"
+site_author = "SITE_AUTHOR"
+site_url = "SITE_URL" # site_url = "https://DonalChilde.github.io/_PROJECT_NAME__"
+repo_url = "REPO_URL" # repo_url = "https://github.com/DonalChilde/_PROJECT_NAME_"
 
 # Plugins
 [project.plugins.mkdocstrings.handlers.python]
@@ -35,7 +37,9 @@ show_signature_annotations = true
 
 publish to github pages
 
-`.github/workflows/docs.yaml`
+`.github/workflows/docs.yml`
+
+NOTE: Actions updated on 2026-12-17
 
 ```yaml
 name: Documentation
@@ -55,20 +59,20 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/configure-pages@v6
-      - uses: actions/checkout@v7
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up uv
-        uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "latest"
           enable-cache: true
       - name: Set up Python
         run: uv python install
       - run: uv run zensical build --clean
-      - uses: actions/upload-pages-artifact@v5
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: site
-      - uses: actions/deploy-pages@v5
+      - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
         id: deployment
 ```
 

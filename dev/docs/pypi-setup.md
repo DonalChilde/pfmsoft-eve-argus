@@ -1,45 +1,46 @@
-# Publish to pypi
+# Publish to PyPI
 
-## Steps to setup publishing package
+The
+[`pypi-publish.yaml`](../../.github/workflows/pypi-publish.yaml) workflow builds
+the source and wheel distributions and handles two publication paths:
 
-## Github Action to Pulishe on Release
+- A push to `main` publishes the built version to TestPyPI.
+- A published GitHub Release targeting `main` publishes the tagged version to
+  PyPI.
 
-```yaml
-name: Publish to PyPI
+## One-time repository setup
 
-on:
-  release:
-    types: [published]
+Create two GitHub environments for this repository:
 
-jobs:
-  build-and-publish:
-    name: Build and publish Python distribution
-    runs-on: ubuntu-latest
+- `testpypi`
+- `pypi`
 
-    environment:
-      name: pypi
-      url: https://pypi.org/project/PROJECT_NAME/ # Update this to the project name on pypi
+Add any required reviewers or deployment protection rules to the environments.
+The release job is intentionally separate from the main-push job so protection
+rules can differ.
 
-    permissions:
-      id-token: write # Required for PyPI Trusted Publishing
-      contents: read # Required to checkout the repository
+## One-time package-index setup
 
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v7
+Configure a trusted publisher for the package on both TestPyPI and PyPI. Use
+these values for each publisher:
 
-      - name: Set up uv
-        uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
-        with:
-          version: "latest"
+- Repository owner: `DonalChilde`
+- Repository name: _REPOSITORY_NAME_
+- Workflow: `pypi-publish.yaml`
+- Environment: `testpypi` on TestPyPI or `pypi` on PyPI
 
-      - name: Set up Python
-        run: uv python install
+No PyPI API token is needed. The publish jobs use GitHub's OIDC token.
 
-      - name: Build source and wheel distributions
-        run: uv build
+## Release behavior
 
-      - name: Publish package to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
+The version in `pyproject.toml` must be new on the destination index. Python
+package indexes do not allow an uploaded distribution to be replaced. Confirm
+that the version has not already been published before pushing `main` or
+publishing a GitHub Release.
 
-```
+For the release path, create and publish the GitHub Release from the version tag
+that points at the reviewed `main` commit. The release target must be `main`.
+
+See PyPA's
+[publishing guide](https://packaging.python.org/en/latest/guides/publishing-package-distribution-releases-using-github-actions-ci-cd-workflows/#publishing-package-distribution-releases-using-github-actions-ci-cd-workflows)
+for the current package-index setup instructions.
