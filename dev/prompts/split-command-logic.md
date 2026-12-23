@@ -519,6 +519,31 @@ coordination with sync, rollback, and retention. Initialize or rebuild the
 selected stores directly for this fresh start; no legacy data migration is
 required.
 
+Measurement on 2026-12-23, using the locally configured release
+`20261217T111834Z` (2,127 market groups, 54,147 types): a read-only static
+database open and release lookup took 0.57 ms. Building the derived cache in
+an in-memory dynamic database took 0.504 s without tracing; loading it took
+6.02 ms. Re-reading and deriving the same data without storing it took 0.419 s.
+A 1,000-iteration in-memory group lookup averaged 0.03 µs versus 16.14 µs for
+an individual raw eve-sd group lookup; these are different operations because
+the raw record lacks the full derived path and membership. The in-memory
+dynamic schema plus cache occupied 488 KiB. A traced rebuild peaked at
+377 MiB of Python allocations; a separate process holding both rebuilt and
+re-derived data reached 463 MiB peak RSS. These are warm local measurements,
+not latency guarantees; tracing adds overhead. The source database was opened
+read-only and no application database was modified.
+
+For this refactor, retain the small Argus-owned, release-tagged derived cache:
+it provides complete paths and memberships without loading and deriving all
+types per report, at the cost of coordinated rebuilds and recovery when
+publication partially succeeds. The parent owns invalidation under the static
+lifecycle lock; sync, rollback, and staged reset rebuild or validate it.
+An independent full static-data copy is not justified by these measurements.
+Future split apps need a shared read-only derived-data provider or their own
+explicitly managed cache; neither should access Argus's private tables directly.
+Revisit the cache decision with representative concurrent workloads before
+introducing a long-lived server cache.
+
 Test initial import, unchanged and changed datasets, sync, rollback, generated
 record conversion, incompatible schemas, and derived-data consistency using
 controlled fixtures; test the affected fetch, export, and report behavior
