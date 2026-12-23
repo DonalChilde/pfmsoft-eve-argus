@@ -858,6 +858,20 @@ writing. A missing history database warns and leaves every row unranked.
 Expired order snapshots are reported, not refreshed. `--quiet` hides progress,
 not warnings or errors. Use `--overwrite` to replace existing files.
 
+Python callers can collect structured reports without writing files:
+
+```python
+from pfmsoft.eve_argus.application.station_trades import collect_station_trade_reports
+from pfmsoft.eve_argus.reports.station_trades import StationTradesOptions
+
+result = collect_station_trade_reports(settings, options=StationTradesOptions())
+```
+
+The result contains ordered reports and a `history_available` flag. The
+collector owns its release-pinned snapshot and optional read-only history
+connection, and holds the static lifecycle lock during collection. Optional
+synchronous events support preflight and progress; callback errors propagate.
+
 ## Hub-to-hub trades reports
 
 ```bash

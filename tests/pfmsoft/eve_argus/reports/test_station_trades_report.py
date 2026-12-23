@@ -813,6 +813,97 @@ def stem(hub: MarketHub) -> str:
     )
 
 
+@pytest.mark.parametrize("with_history", [False, True])
+def test_station_trades_api_collects_reports_with_optional_history(
+    environment: Environment, with_history: bool
+) -> None:
+    """Applications receive source reports and explicit missing-history status."""
+    from pfmsoft.eve_argus.application.station_trades import (
+        StationTradesEvent,
+        StationTradesHistoryUnavailable,
+        StationTradesPrepared,
+        StationTradesStarted,
+        collect_station_trade_reports,
+    )
+
+    save_orders(environment)
+    if with_history:
+        save_history(environment)
+    events: list[StationTradesEvent] = []
+    result = collect_station_trade_reports(
+        environment.settings,
+        options=ZERO_FEES,
+        generated_at=GENERATED,
+        on_event=events.append,
+    )
+
+    assert result.history_available is with_history
+    assert [report.hub.system_name for report in result.reports] == [
+        hub.system_name for hub in MARKET_HUBS
+    ]
+    assert {report.static_release_id for report in result.reports} == {
+        "20260101T000000Z"
+    }
+    assert {report.generated_at for report in result.reports} == {
+        GENERATED.format_iso()
+    }
+    row = next(item for item in result.reports[0].records if item.type_id == 34)
+    assert row.history.average_daily_volume == (Decimal(200) if with_history else None)
+    assert isinstance(events[0], StationTradesPrepared)
+    assert sum(isinstance(event, StationTradesStarted) for event in events) == len(
+        MARKET_HUBS
+    )
+    assert (
+        any(isinstance(event, StationTradesHistoryUnavailable) for event in events)
+        is not with_history
+    )
+
+
+def test_station_trades_preflight_failure_skips_books_and_releases_lock(
+    environment: Environment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Preflight failures occur before reading orders, and release the lock."""
+    from pfmsoft.eve_argus.application.station_trades import (
+        StationTradesEvent,
+        StationTradesPrepared,
+        collect_station_trade_reports,
+    )
+    from pfmsoft.eve_argus.dynamic import read
+
+    save_orders(environment)
+    read_orders = Mock(wraps=read.market_orders)
+    monkeypatch.setattr(read, "market_orders", read_orders)
+
+    def preflight(event: StationTradesEvent) -> None:
+        if isinstance(event, StationTradesPrepared):
+            raise ValueError("preflight rejected")
+
+    with pytest.raises(ValueError, match="preflight rejected"):
+        collect_station_trade_reports(
+            environment.settings, options=ZERO_FEES, on_event=preflight
+        )
+    read_orders.assert_not_called()
+    with closing(sqlite3.connect(environment.dynamic_path, timeout=0)) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        writer.rollback()
+
+
+def test_station_trades_api_rejects_unknown_market_groups(
+    environment: Environment,
+) -> None:
+    """Invalid group filters are distinguishable from operational errors."""
+    from pfmsoft.eve_argus.application.station_trades import (
+        InvalidStationTradeMarketGroupError,
+        collect_station_trade_reports,
+    )
+
+    with pytest.raises(InvalidStationTradeMarketGroupError, match="999"):
+        collect_station_trade_reports(
+            environment.settings,
+            options=StationTradesOptions(include_market_group_ids=(999,)),
+        )
+
+
 def test_cli_registered_with_options() -> None:
     """The command is registered under reports and exposes its options."""
     runner = CliRunner()

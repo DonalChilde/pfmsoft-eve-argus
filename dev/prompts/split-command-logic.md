@@ -165,6 +165,9 @@ settings pattern.
 - Hub trades now has a reusable collector over shared hub-snapshot selection.
   It releases the static lifecycle lock before matching and returns structured
   reports; CLI preflight, progress, rendering, and warnings remain at the edge.
+- Station trades now has a reusable collector returning structured reports and
+  history availability. Synchronous events preserve output preflight, warnings,
+  and progress while collection owns the pinned snapshot and history connection.
 - Market-order fetching now has an async application operation over
   caller-owned `EveArgusResources`, returning per-region results and optional
   typed progress events. It processes unique regions in order and stops after
@@ -182,7 +185,7 @@ settings pattern.
   terminal progress, and failure reporting. Discovery `ValueError`, `OSError`,
   and `RuntimeError` failures are reported per region; other exceptions
   propagate instead of being treated as recoverable discovery failures.
-- After hub-trade extraction, 1,266 tests pass when excluding the
+- After station-trade extraction, 1,270 tests pass when excluding the
   unrelated missing performance-proof script; targeted lint, formatting, and
   Pylance diagnostics pass.
 - Market-app extraction, managed-mode support, and the future server adapter
@@ -225,8 +228,8 @@ responsibilities throughout):
 | --- | --- | --- |
 | Fetch: market history and orders | Network updates over caller-owned resources; static selection for history. Typed operations now exist. | Other adapters can consume the operations; no further extraction solely for symmetry. |
 | Fetch: universe prices, industry indices, corporation blueprints and jobs | ESI updates, optional scoped credentials and database reads are still orchestrated in commands. | Reusable result/count operations for server-triggered updates, preserving errors and resource ownership. |
-| Reports: history summary, PI operations, price summaries, hub trades | Read stored data and a release-pinned snapshot; typed collection APIs exist. CLI handles files, warnings, and formatting. | Reuse the collectors in future adapters. |
-| Reports: station trades, scrapmetal and industry | Commands select local snapshots and assemble report inputs; lower-level report collectors and renderers already exist. | Extract reusable input/collection workflows, preserving provenance, warning information, and preflight-before-write behavior. |
+| Reports: history summary, PI operations, price summaries, hub trades, station trades | Read stored data and a release-pinned snapshot; typed collection APIs exist. CLI handles files, warnings, and formatting. | Reuse the collectors in future adapters. |
+| Reports: scrapmetal and industry | Commands select local snapshots and assemble report inputs; lower-level report collectors and renderers already exist. | Extract reusable input/collection workflows, preserving provenance, warning information, and preflight-before-write behavior. |
 | Reports: corporation blueprints and jobs | Commands select local snapshots and static data, then use ESI for name resolution and render files. | Separate collection from terminal/file output while keeping ESI ownership explicit. |
 | Export: types and market groups | Commands read release-pinned static data, enrich and validate records, then write CSV. | Consider structured data APIs if needed by another consumer; retain CLI output and overwrite policy. |
 | Static | CLI coordinates release-changing `eve-sd` operations and derived-cache rebuilds under the dynamic write lock. | Extract mutation operations with the same locking and partial-publication error semantics before server use. |
