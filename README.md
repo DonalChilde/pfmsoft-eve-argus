@@ -165,6 +165,24 @@ per processed region, stops on a failed update or missing response, and emits
 optional typed progress events. Inspect each result's update status and
 `order_count`; no terminal output or file export is performed.
 
+The same caller-owned resources support the other snapshot updates:
+
+```python
+from pfmsoft.eve_argus.application.snapshot_updates import fetch_markets_prices
+
+async with EveArgusResources(settings) as resources:
+    result = await fetch_markets_prices(
+        resources, compatibility_date=settings.compatibility_date
+    )
+```
+
+`fetch_industry_systems`, `fetch_corporation_blueprints`, and
+`fetch_corporation_jobs` are also available from that module. Corporation
+updates require corporation ID, character ID, and credential name. Inspect
+`result.update.status` and the response state, including missing responses;
+`record_count` is available only for newly stored data. An optional
+synchronous callback receives the update before the count is read.
+
 For explicitly selected history types, the same resource context supports
 regional bulk updates:
 

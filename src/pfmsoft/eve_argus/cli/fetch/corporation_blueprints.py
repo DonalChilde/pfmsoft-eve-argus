@@ -6,15 +6,17 @@ from typing import Annotated
 import typer
 from rich.console import Console
 
+from pfmsoft.eve_argus.application.snapshot_updates import (
+    fetch_corporation_blueprints as fetch_blueprints,
+)
 from pfmsoft.eve_argus.cli.fetch._helpers import (
     report_update_result,
     resolve_corporation_arguments,
 )
 from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
-from pfmsoft.eve_argus.dynamic import read
+from pfmsoft.eve_argus.dynamic.models import CorporationBlueprintsResponse
 from pfmsoft.eve_argus.eve_argus import EveArgusResources
-from pfmsoft.eve_argus.fetch_esi import update_corporation_blueprints
-from pfmsoft.eve_argus.fetch_esi.update import UpdateStatus
+from pfmsoft.eve_argus.fetch_esi.update import UpdateResult
 from pfmsoft.eve_argus.settings import EveArgusSettings
 
 app = typer.Typer(no_args_is_help=True)
@@ -86,23 +88,22 @@ async def _fetch_corporation_blueprints(
 ) -> None:
     """Fetch corporation blueprints and report the result."""
     messenger.print(f"Checking blueprints for corporation {corporation_id}...")
+
+    def report(update: UpdateResult[CorporationBlueprintsResponse]) -> None:
+        report_update_result(
+            update, messenger=messenger, dataset_name="corporation blueprints"
+        )
+
     async with EveArgusResources(settings) as resources:
-        result = await update_corporation_blueprints(
-            resources.esi_link,
-            resources.argus_dynamic_db_connection,
+        result = await fetch_blueprints(
+            resources,
             corporation_id=corporation_id,
             character_id=character_id,
             credential_name=credential_name,
             compatibility_date=settings.compatibility_date,
+            on_update=report,
         )
-        response = report_update_result(
-            result, messenger=messenger, dataset_name="corporation blueprints"
-        )
-        if result.status is not UpdateStatus.SKIPPED:
-            blueprints = read.corporation_blueprints(
-                resources.argus_dynamic_db_connection,
-                response_metadata_id=response.response_metadata_id,
-            )
+        if result.record_count is not None:
             messenger.print(
-                f"\tRead {len(blueprints.records)} blueprints from the database."
+                f"\tRead {result.record_count} blueprints from the database."
             )

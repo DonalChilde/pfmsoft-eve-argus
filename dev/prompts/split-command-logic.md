@@ -179,6 +179,10 @@ settings pattern.
   caller-owned `EveLink`. The CLI retains output and resource ownership.
 - Corporation jobs now follows the same two-stage resource and preflight
   contract, with structured results and CLI-owned output.
+- Universe prices, industry indices, corporation blueprints, and corporation
+  jobs now have caller-owned-resource fetch APIs returning update outcomes and
+  newly stored record counts. CLI presentation and credential defaults remain
+  outside the application layer.
 - Market-order fetching now has an async application operation over
   caller-owned `EveArgusResources`, returning per-region results and optional
   typed progress events. It processes unique regions in order and stops after
@@ -238,7 +242,7 @@ responsibilities throughout):
 | Group | Application work and dependencies | Remaining extraction candidates |
 | --- | --- | --- |
 | Fetch: market history and orders | Network updates over caller-owned resources; static selection for history. Typed operations now exist. | Other adapters can consume the operations; no further extraction solely for symmetry. |
-| Fetch: universe prices, industry indices, corporation blueprints and jobs | ESI updates, optional scoped credentials and database reads are still orchestrated in commands. | Reusable result/count operations for server-triggered updates, preserving errors and resource ownership. |
+| Fetch: universe prices, industry indices, corporation blueprints and jobs | Caller-owned-resource APIs return ESI update outcomes and new record counts. CLI resolves credential defaults and reports outcomes. | Reuse the operations in future adapters. |
 | Reports: history summary, PI operations, price summaries, hub trades, station trades, scrapmetal, industry | Read stored data and a release-pinned snapshot; typed collection APIs exist. CLI handles files, warnings, and formatting. | Reuse the collectors in future adapters. |
 | Reports: corporation blueprints and jobs | Two-stage APIs prepare release-pinned input and enrich with a caller-owned link. CLI handles output and owns its link. | Reuse the collectors in future adapters. |
 | Export: types and market groups | Commands read release-pinned static data, enrich and validate records, then write CSV. | Consider structured data APIs if needed by another consumer; retain CLI output and overwrite policy. |

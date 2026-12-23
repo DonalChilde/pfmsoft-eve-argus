@@ -6,12 +6,14 @@ from typing import Annotated
 import typer
 from rich.console import Console
 
+from pfmsoft.eve_argus.application.snapshot_updates import (
+    fetch_industry_systems as fetch_indices,
+)
 from pfmsoft.eve_argus.cli.fetch._helpers import report_update_result
 from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
-from pfmsoft.eve_argus.dynamic import read
+from pfmsoft.eve_argus.dynamic.models import SystemCostIndicesResponse
 from pfmsoft.eve_argus.eve_argus import EveArgusResources
-from pfmsoft.eve_argus.fetch_esi import update_system_cost_indices
-from pfmsoft.eve_argus.fetch_esi.update import UpdateStatus
+from pfmsoft.eve_argus.fetch_esi.update import UpdateResult
 from pfmsoft.eve_argus.settings import EveArgusSettings
 
 app = typer.Typer(no_args_is_help=True)
@@ -40,20 +42,19 @@ async def _fetch_industry_systems(
 ) -> None:
     """Fetch industry system cost indices and report the result."""
     messenger.print("Checking industry system cost indices...")
+
+    def report(update: UpdateResult[SystemCostIndicesResponse]) -> None:
+        report_update_result(
+            update, messenger=messenger, dataset_name="industry system cost indices"
+        )
+
     async with EveArgusResources(settings) as resources:
-        result = await update_system_cost_indices(
-            resources.esi_link,
-            resources.argus_dynamic_db_connection,
+        result = await fetch_indices(
+            resources,
             compatibility_date=settings.compatibility_date,
+            on_update=report,
         )
-        response = report_update_result(
-            result, messenger=messenger, dataset_name="industry system cost indices"
-        )
-        if result.status is not UpdateStatus.SKIPPED:
-            indices = read.system_cost_indices(
-                resources.argus_dynamic_db_connection,
-                response_metadata_id=response.response_metadata_id,
-            )
+        if result.record_count is not None:
             messenger.print(
-                f"\tRead {len(indices.records)} system cost indices from the database."
+                f"\tRead {result.record_count} system cost indices from the database."
             )
