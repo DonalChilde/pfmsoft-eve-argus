@@ -1089,10 +1089,15 @@ days (default 7), irrespective of expiry. Regional history is not hub-local.
 Python callers can collect the structured report without writing files:
 
 ```python
-from pfmsoft.eve_argus.application.industry import IndustryOptions, collect_industry_report
+from pfmsoft.eve_argus.application.industry import (
+    IndustryOptions,
+    collect_industry_report,
+)
 
 report = collect_industry_report(
-    settings, corporation_id=98196252, system_id=30000142,
+    settings,
+    corporation_id=98196252,
+    system_id=30000142,
     options=IndustryOptions(selection="owned"),
 )
 ```

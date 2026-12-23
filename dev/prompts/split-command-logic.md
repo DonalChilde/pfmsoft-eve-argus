@@ -213,9 +213,10 @@ settings pattern.
   terminal progress, and failure reporting. Discovery `ValueError`, `OSError`,
   and `RuntimeError` failures are reported per region; other exceptions
   propagate instead of being treated as recoverable discovery failures.
-- Integrated validation: 1,299 tests pass when excluding the
-  unrelated missing performance-proof script; targeted lint, formatting, and
-  Pylance diagnostics pass.
+- Integrated validation: 1,301 tests pass when excluding the unrelated
+  missing performance-proof script. Repository-wide formatting passes;
+  repository-wide Ruff reports 28 pre-existing violations in unchanged files.
+  Targeted lint and Pylance diagnostics pass.
 - Market-app extraction, managed-mode support, and the future server adapter
   remain later work.
 
