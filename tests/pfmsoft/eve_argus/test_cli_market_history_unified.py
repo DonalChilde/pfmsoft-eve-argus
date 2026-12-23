@@ -18,9 +18,10 @@ from rich.console import Console
 from rich.progress import Progress, ProgressColumn
 from typer.testing import CliRunner, Result
 
+from pfmsoft.eve_argus.application import market_history_selection as selection
+from pfmsoft.eve_argus.application.market_history_selection import active_type_ids
 from pfmsoft.eve_argus.cli import app
 from pfmsoft.eve_argus.cli.fetch import market_history as command
-from pfmsoft.eve_argus.cli.fetch._market_history_selection import active_type_ids
 from pfmsoft.eve_argus.esi import fetch as esi_fetch
 from pfmsoft.eve_argus.eve_sde_msgspec import converters
 from pfmsoft.eve_argus.eve_sde_msgspec.models import Localized, TypesRecord
@@ -134,14 +135,14 @@ def environment(monkeypatch: pytest.MonkeyPatch) -> Environment:
     snapshot.records.side_effect = read_records
     snapshot.market_groups.return_value = groups
     monkeypatch.setattr(
-        command, "open_snapshot", Mock(return_value=nullcontext(snapshot))
+        selection, "open_snapshot", Mock(return_value=nullcontext(snapshot))
     )
     updater = AsyncMock(
         return_value=UpdateResult(status=UpdateStatus.SKIPPED, previous_state=None)
     )
     monkeypatch.setattr(bulk, "update_market_history", updater)
     discovery = AsyncMock(return_value={10, 11, 12, 13, 99})
-    monkeypatch.setattr(command, "active_type_ids", discovery)
+    monkeypatch.setattr(selection, "active_type_ids", discovery)
     settings = Mock(spec=EveArgusSettings)
     settings.compatibility_date = None
     return Environment(
@@ -308,7 +309,7 @@ def test_real_discovery_failures_continue(
     monkeypatch.setattr(
         esi_fetch, "market_types", AsyncMock(side_effect=[first, success])
     )
-    monkeypatch.setattr(command, "active_type_ids", active_type_ids)
+    monkeypatch.setattr(selection, "active_type_ids", active_type_ids)
     result = _invoke(
         environment,
         "--region-id",

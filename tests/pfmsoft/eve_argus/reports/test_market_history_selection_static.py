@@ -6,12 +6,14 @@ from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 from unittest.mock import AsyncMock, Mock
 
 import msgspec
 import pytest
 from typer.testing import CliRunner, Result
 
+from pfmsoft.eve_argus.application import market_history_selection as selection
 from pfmsoft.eve_argus.cli import app
 from pfmsoft.eve_argus.cli.fetch import market_history as command
 from pfmsoft.eve_argus.dynamic import util
@@ -173,7 +175,7 @@ def environment(
     fetch = AsyncMock(side_effect=fetch_region)
     monkeypatch.setattr(command, "_fetch_region_history", fetch)
     discovery = AsyncMock(return_value={10, 11, 12, 13, 14, 99})
-    monkeypatch.setattr(command, "active_type_ids", discovery)
+    monkeypatch.setattr(selection, "active_type_ids", discovery)
     return Environment(
         settings=settings,
         dynamic_path=dynamic_path,
@@ -191,6 +193,175 @@ def invoke(environment: Environment, *args: str) -> Result:
         ["fetch", "market-history", "--region-id", "100", *args],
         obj={SETTINGS_KEY: environment.settings},
     )
+
+
+@pytest.mark.parametrize(
+    ("mode", "ids", "expected"),
+    [
+        ("explicit", frozenset({11, 99}), {11, 99}),
+        ("validated", frozenset({10, 12}), {10, 12}),
+        ("market", frozenset[int](), {10, 12}),
+        ("industry", frozenset[int](), {10, 12}),
+        ("scrapmetal", frozenset[int](), {10, 12}),
+    ],
+)
+def test_python_selection_uses_one_release_without_cli(
+    environment: Environment, mode: str, ids: frozenset[int], expected: set[int]
+) -> None:
+    """Applications can select explicit, validated, and static-derived type IDs."""
+    import asyncio
+
+    from pfmsoft.eve_argus.application.market_history_selection import (
+        HistorySelectionRequest,
+        SelectionMode,
+        prepare_history_selection,
+        resolve_history_region,
+    )
+
+    selection = prepare_history_selection(
+        environment.settings,
+        request=HistorySelectionRequest(
+            region_ids=(100,), mode=SelectionMode(mode), type_ids=ids
+        ),
+    )
+    result = asyncio.run(resolve_history_region(selection, region_id=100))
+
+    assert selection.release_id == RELEASE
+    assert result.type_ids == expected
+    environment.discovery.assert_not_awaited()
+    environment.fetch.assert_not_awaited()
+
+
+def test_python_active_selection_releases_static_lock_before_discovery(
+    environment: Environment,
+) -> None:
+    """Active discovery filters against the prepared release without holding its lock."""
+    import asyncio
+
+    from pfmsoft.eve_argus.application.market_history_selection import (
+        HistorySelectionRequest,
+        SelectionMode,
+        prepare_history_selection,
+        resolve_history_region,
+    )
+
+    selection = prepare_history_selection(
+        environment.settings,
+        request=HistorySelectionRequest(
+            region_ids=(100,),
+            mode=SelectionMode.ACTIVE,
+            include=frozenset({2}),
+        ),
+    )
+
+    discovered = {10, 11, 12, 13, 99}
+
+    async def discover(*_args: object, **_kwargs: object) -> set[int]:
+        with closing(sqlite3.connect(environment.dynamic_path, timeout=0)) as writer:
+            writer.execute("BEGIN IMMEDIATE")
+            writer.rollback()
+        return discovered
+
+    environment.discovery.side_effect = discover
+    result = asyncio.run(
+        resolve_history_region(
+            selection, region_id=100, esi_link=Mock(), compatibility_date="2026-01-01"
+        )
+    )
+
+    assert result.type_ids == {10}
+    assert result.unknown_ids == (99,)
+    assert result.unpublished_count == 1
+    assert result.nonmarket_count == 2
+    assert discovered == {10, 11, 12, 13, 99}
+    environment.discovery.assert_awaited_once()
+    assert environment.discovery.await_args.kwargs["compatibility_date"] == "2026-01-01"
+
+
+def test_python_selection_rejects_bad_requests_before_static_access(
+    environment: Environment,
+) -> None:
+    """Invalid direct requests cannot silently select an unintended dataset."""
+    from pfmsoft.eve_argus.application.market_history_selection import (
+        HistorySelectionRequest,
+        SelectionMode,
+        prepare_history_selection,
+    )
+
+    for request in (
+        HistorySelectionRequest(region_ids=(), mode=SelectionMode.MARKET),
+        HistorySelectionRequest(region_ids=(100,), mode=cast(SelectionMode, "invalid")),
+        HistorySelectionRequest(region_ids=(100,), mode=SelectionMode.EXPLICIT),
+        HistorySelectionRequest(
+            region_ids=(100,), mode=SelectionMode.ACTIVE, type_ids=frozenset({10})
+        ),
+        HistorySelectionRequest(
+            region_ids=(100,),
+            mode=SelectionMode.EXPLICIT,
+            type_ids=frozenset({10}),
+            include=frozenset({2}),
+        ),
+    ):
+        with pytest.raises(ValueError):
+            prepare_history_selection(environment.settings, request=request)
+    environment.discovery.assert_not_awaited()
+    environment.fetch.assert_not_awaited()
+
+
+def test_python_selection_rejects_invalid_validated_types_and_stale_cache(
+    environment: Environment,
+) -> None:
+    """Direct callers receive selection and static consistency errors."""
+    from pfmsoft.eve_argus.application.market_history_selection import (
+        HistorySelectionRequest,
+        HistoryTypeSelectionError,
+        SelectionMode,
+        prepare_history_selection,
+    )
+
+    with pytest.raises(HistoryTypeSelectionError, match="unpublished type IDs"):
+        prepare_history_selection(
+            environment.settings,
+            request=HistorySelectionRequest(
+                region_ids=(100,),
+                mode=SelectionMode.VALIDATED,
+                type_ids=frozenset({14}),
+            ),
+        )
+    with closing(sqlite3.connect(environment.dynamic_path)) as connection, connection:
+        connection.execute("UPDATE sde_market_groups_state SET release_id = 'stale'")
+    with pytest.raises(ValueError, match="Derived market groups are for release stale"):
+        prepare_history_selection(
+            environment.settings,
+            request=HistorySelectionRequest(
+                region_ids=(100,), mode=SelectionMode.MARKET
+            ),
+        )
+
+
+def test_python_active_selection_requires_selected_region_and_client(
+    environment: Environment,
+) -> None:
+    """Invalid active requests fail before making a discovery request."""
+    import asyncio
+
+    from pfmsoft.eve_argus.application.market_history_selection import (
+        HistorySelectionError,
+        HistorySelectionRequest,
+        SelectionMode,
+        prepare_history_selection,
+        resolve_history_region,
+    )
+
+    static = prepare_history_selection(
+        environment.settings,
+        request=HistorySelectionRequest(region_ids=(100,), mode=SelectionMode.ACTIVE),
+    )
+    with pytest.raises(HistorySelectionError, match="not selected"):
+        asyncio.run(resolve_history_region(static, region_id=999, esi_link=Mock()))
+    with pytest.raises(HistorySelectionError, match="requires an ESI client"):
+        asyncio.run(resolve_history_region(static, region_id=100))
+    environment.discovery.assert_not_awaited()
 
 
 @pytest.mark.parametrize(

@@ -162,10 +162,44 @@ async with EveArgusResources(settings) as resources:
 Regions run in order with independent failure limits. Inspect `result.regions`
 and `result.totals` for updates, failures, cancellations, and unstarted work;
 optional typed events report regional starts, completed pairs, and finishes.
-The caller supplies type IDs: this operation does not discover active types or
-validate selections against static data. Those selection modes remain in the
-CLI. On cancellation, in-flight work is cleaned up before cancellation
-propagates.
+The fetch operation takes already selected IDs. On cancellation, in-flight work
+is cleaned up before cancellation propagates.
+
+To select IDs against static data or discover active types, prepare a selection
+and resolve it separately for each region:
+
+```python
+from pfmsoft.eve_argus.application.market_history_selection import (
+    HistorySelectionRequest,
+    SelectionMode,
+    prepare_history_selection,
+    resolve_history_region,
+)
+
+request = HistorySelectionRequest(
+    region_ids=(10000002,), mode=SelectionMode.ACTIVE, include=frozenset({4})
+)
+selection = prepare_history_selection(settings, request=request)
+async with EveArgusResources(settings) as resources:
+    selected = await resolve_history_region(
+        selection,
+        region_id=10000002,
+        esi_link=resources.esi_link,
+        compatibility_date=settings.compatibility_date,
+    )
+    result = await fetch_market_history(
+        resources, region_ids=(10000002,), type_ids=selected.type_ids,
+        compatibility_date=settings.compatibility_date,
+    )
+```
+
+`prepare_history_selection()` validates and copies records from one static
+release, then closes the snapshot before network requests. Its `release_id`
+identifies that selection's source; later static updates do not alter the
+copied selection. Modes also support explicit, validated, market, industry,
+and scrapmetal selections. Active and industry results identify unknown type
+IDs and counts excluded as unpublished or nonmarket; callers decide how to
+present warnings. Active selection requires an ESI client.
 
 ## Planetary Industry operations and unit costs
 

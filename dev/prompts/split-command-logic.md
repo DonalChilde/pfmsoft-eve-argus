@@ -165,11 +165,12 @@ settings pattern.
   for ordered regions and a shared set of type IDs. It exposes typed progress
   events, per-region results, and aggregated totals; failure budgets remain
   regional and cancellation waits for worker cleanup. The CLI now invokes this
-  operation, but static selection, active-type discovery, and the outer
-  region-specific selection orchestration are still CLI-owned and remain
-  extraction work. The maintained regression suite passes 1,236 tests with
-  the unrelated missing performance-proof script excluded.
-- After these two vertical slices, 1,229 tests pass when excluding the
+  operation. Release-pinned static selection and active-type discovery now
+  have reusable Python APIs for explicit, validated, active, market, industry,
+  and scrapmetal modes. The CLI still owns outer region-by-region orchestration,
+  resource lifetime, terminal progress, and failure reporting; moving the
+  reusable orchestration remains future work.
+- After history-selection extraction, 1,245 tests pass when excluding the
   unrelated missing performance-proof script; targeted lint, formatting, and
   Pylance diagnostics pass.
 - Market-app extraction, managed-mode support, and the future server adapter

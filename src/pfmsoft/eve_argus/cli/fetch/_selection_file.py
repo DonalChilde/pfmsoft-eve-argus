@@ -10,8 +10,6 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from pfmsoft.eve_argus.eve_sde_msgspec.models import TypesRecord
-
 
 @dataclass(slots=True, kw_only=True, frozen=True)
 class FetchSelection:
@@ -81,34 +79,3 @@ def validate_region_ids(
     unknown = set(region_ids) - set(known_region_ids)
     if unknown:
         raise ValueError(f"Unknown region IDs: {sorted(unknown)}")
-
-
-def validate_market_type_ids(
-    type_ids: Collection[int], *, types: Mapping[int, TypesRecord]
-) -> None:
-    """Check that every type is a published, market-listed static type.
-
-    Raises:
-        ValueError: If any type ID is unknown, unpublished, or not on the market.
-    """
-    unknown = sorted(type_id for type_id in type_ids if type_id not in types)
-    known = [types[type_id] for type_id in type_ids if type_id in types]
-    unpublished = sorted(
-        record.typeID for record in known if record.published is not True
-    )
-    nonmarket = sorted(
-        record.typeID
-        for record in known
-        if record.published is True and not isinstance(record.marketGroupID, int)
-    )
-    problems = [
-        f"{label} type IDs: {ids}"
-        for label, ids in (
-            ("unknown", unknown),
-            ("unpublished", unpublished),
-            ("nonmarket", nonmarket),
-        )
-        if ids
-    ]
-    if problems:
-        raise ValueError("Invalid selection file types: " + "; ".join(problems))

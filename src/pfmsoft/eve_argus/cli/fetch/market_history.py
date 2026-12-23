@@ -28,34 +28,26 @@ from pfmsoft.eve_argus.application.market_history import (
 from pfmsoft.eve_argus.application.market_history import (
     fetch_market_history as fetch_market_history_operation,
 )
+from pfmsoft.eve_argus.application.market_history_selection import (
+    HistorySelectionError,
+    HistorySelectionRequest,
+    HistoryTypeSelectionError,
+    SelectionMode,
+    prepare_history_selection,
+    resolve_history_region,
+)
 from pfmsoft.eve_argus.cli.fetch._helpers import (
     report_market_history_failure,
     report_update_result,
 )
-from pfmsoft.eve_argus.cli.fetch._market_history_selection import (
-    active_type_ids,
-    select_market_type_ids,
-)
-from pfmsoft.eve_argus.cli.fetch._selection_file import (
-    load_selection_file,
-    validate_market_type_ids,
-)
+from pfmsoft.eve_argus.cli.fetch._selection_file import load_selection_file
 from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
 from pfmsoft.eve_argus.eve_argus import EveArgusResources
-from pfmsoft.eve_argus.eve_sde_msgspec import converters
-from pfmsoft.eve_argus.eve_sde_msgspec.models import (
-    MapRegionsRecord,
-    TypeMaterialsRecord,
-    TypesRecord,
-)
+from pfmsoft.eve_argus.eve_sde_msgspec.models import TypesRecord
 from pfmsoft.eve_argus.fetch_esi import market_history_bulk as bulk
 from pfmsoft.eve_argus.fetch_esi.update import UpdateStatus
-from pfmsoft.eve_argus.helpers.market_groups import filter_type_ids_by_market_path
-from pfmsoft.eve_argus.helpers.type_materials import types_in_type_materials
 from pfmsoft.eve_argus.models.market_hubs import MARKET_HUBS
 from pfmsoft.eve_argus.settings import EveArgusSettings
-from pfmsoft.eve_argus.static.helpers import types_in_blueprint
-from pfmsoft.eve_argus.static.snapshot import open_snapshot
 
 logger = logging.getLogger(__name__)
 app = typer.Typer(no_args_is_help=True)
@@ -67,17 +59,6 @@ class ProgressStyle(StrEnum):
     AUTO = "auto"
     LIVE = "live"
     PLAIN = "plain"
-
-
-class SelectionMode(StrEnum):
-    """Mutually exclusive sources of candidate types."""
-
-    EXPLICIT = "explicit"
-    FILE = "file"
-    ACTIVE = "active"
-    MARKET = "market"
-    INDUSTRY = "industry"
-    SCRAPMETAL = "scrapmetal"
 
 
 @dataclass(slots=True, kw_only=True, frozen=True)
@@ -103,19 +84,6 @@ class HistoryFetchOptions:
             and len(self.region_ids) == 1
             and len(self.type_ids) == 1
         )
-
-
-@dataclass(slots=True, kw_only=True, frozen=True)
-class StaticSelection:
-    """Release-pinned static inputs copied before any network requests."""
-
-    regions: dict[int, MapRegionsRecord]
-    types: dict[int, TypesRecord]
-    selected_ids: set[int]
-    excluded_ids: set[int]
-    unpublished_ids: set[int]
-    market_ids: set[int]
-    industry_ids: set[int]
 
 
 @app.command(name="market-history")
@@ -246,7 +214,7 @@ def fetch_market_history(
         mode
         for mode, enabled in (
             (SelectionMode.EXPLICIT, bool(type_id)),
-            (SelectionMode.FILE, from_file is not None),
+            (SelectionMode.VALIDATED, from_file is not None),
             (SelectionMode.ACTIVE, active),
             (SelectionMode.MARKET, market_types),
             (SelectionMode.INDUSTRY, industry_types),
@@ -260,7 +228,7 @@ def fetch_market_history(
             "--industry-types, or --scrapmetal."
         )
     selection = selections[0]
-    if selection in (SelectionMode.EXPLICIT, SelectionMode.FILE) and (
+    if selection in (SelectionMode.EXPLICIT, SelectionMode.VALIDATED) and (
         include or exclude
     ):
         raise typer.BadParameter(
@@ -287,102 +255,14 @@ def fetch_market_history(
     settings = get_eve_argus_settings_from_context(ctx)
     try:
         asyncio.run(_fetch_market_history(settings=settings, options=options))
+    except HistoryTypeSelectionError as error:
+        raise typer.BadParameter(str(error), param_hint="--from") from error
+    except HistorySelectionError as error:
+        raise typer.BadParameter(str(error)) from error
     except (OSError, sqlite3.Error, SdeError, ValueError) as error:
         logger.error("Market-history fetch failed: %s", error)
         Console(stderr=True).print(f"Error: {error}", markup=False)
         raise typer.Exit(code=1) from error
-
-
-def _load_static_selection(
-    *, settings: EveArgusSettings, options: HistoryFetchOptions
-) -> StaticSelection:
-    """Load and validate all static inputs under one short-lived release lock."""
-    with open_snapshot(settings) as snapshot:
-        regions: dict[int, MapRegionsRecord] = {}
-        for key, record in snapshot.records(
-            "mapRegions", converter=converters.mapRegions
-        ):
-            if key != record.regionID:
-                raise ValueError(f"Static region key {key!r} disagrees with record ID.")
-            regions[record.regionID] = record
-        unknown_regions = set(options.region_ids) - regions.keys()
-        if unknown_regions and not options.single_pair:
-            raise typer.BadParameter(f"Unknown region IDs: {sorted(unknown_regions)}")
-        types: dict[int, TypesRecord] = {}
-        for key, record in snapshot.records("types", converter=converters.types):
-            if key != record.typeID:
-                raise ValueError(f"Static type key {key!r} disagrees with record ID.")
-            types[record.typeID] = record
-        if options.selection is SelectionMode.FILE:
-            try:
-                validate_market_type_ids(options.type_ids, types=types)
-            except ValueError as error:
-                raise typer.BadParameter(str(error), param_hint="--from") from error
-        selected_ids = options.type_ids
-        excluded_ids: set[int] = set()
-        if (
-            options.selection in (SelectionMode.MARKET, SelectionMode.SCRAPMETAL)
-            or options.include
-            or options.exclude
-        ):
-            groups = snapshot.market_groups()
-            try:
-                selected_ids = select_market_type_ids(
-                    market_groups=groups,
-                    types=types,
-                    include=options.include,
-                    exclude=options.exclude,
-                )
-            except ValueError as error:
-                raise typer.BadParameter(str(error)) from error
-            if options.exclude:
-                excluded_ids = filter_type_ids_by_market_path(
-                    groups, include=options.exclude
-                )
-        unpublished_ids = {
-            type_id for type_id, record in types.items() if record.published is not True
-        }
-        market_ids = {
-            type_id
-            for type_id, record in types.items()
-            if isinstance(record.marketGroupID, int)
-        }
-        industry_ids: set[int] = set()
-        if options.selection is SelectionMode.INDUSTRY:
-            blueprints = snapshot.records("blueprints", converter=converters.blueprints)
-            if not blueprints:
-                raise typer.BadParameter("Static blueprints dataset must be populated.")
-            for key, blueprint in blueprints:
-                if key != blueprint.blueprintTypeID:
-                    raise ValueError(
-                        f"Static blueprint key {key!r} disagrees with record ID."
-                    )
-                industry_ids.update(types_in_blueprint(blueprint))
-        if options.selection is SelectionMode.SCRAPMETAL:
-            material_records = snapshot.records(
-                "typeMaterials", converter=converters.typeMaterials
-            )
-            type_materials: dict[int, TypeMaterialsRecord] = {}
-            for key, record in material_records:
-                if key != record.typeID:
-                    raise ValueError(
-                        f"Static type-material key {key!r} disagrees with record ID."
-                    )
-                type_materials[record.typeID] = record
-            if not type_materials:
-                raise typer.BadParameter(
-                    "Static type materials dataset must be populated."
-                )
-            selected_ids &= types_in_type_materials(type_materials)
-        return StaticSelection(
-            regions=regions,
-            types=types,
-            selected_ids=selected_ids,
-            excluded_ids=excluded_ids,
-            unpublished_ids=unpublished_ids,
-            market_ids=market_ids,
-            industry_ids=industry_ids,
-        )
 
 
 async def _fetch_market_history(
@@ -393,27 +273,31 @@ async def _fetch_market_history(
     errors = Console(stderr=True)
     totals = bulk.MarketHistoryBulkResult(total=0)
     discovery_failed = 0
-    static = _load_static_selection(settings=settings, options=options)
+    static = prepare_history_selection(
+        settings,
+        request=HistorySelectionRequest(
+            region_ids=tuple(options.region_ids),
+            mode=options.selection,
+            type_ids=frozenset(options.type_ids),
+            include=frozenset(options.include),
+            exclude=frozenset(options.exclude),
+        ),
+    )
     regions = static.regions
     types = static.types
-    selected_ids = static.selected_ids
-    excluded_ids = static.excluded_ids
-    unpublished_ids = static.unpublished_ids
-    market_ids = static.market_ids
-    industry_ids = static.industry_ids
     async with EveArgusResources(settings) as resources:
         for region_id in options.region_ids:
             region = regions.get(region_id)
             label = f"{region.name.en if region is not None else 'Unknown region'} ({region_id})"
-            type_ids = selected_ids
             if options.selection is SelectionMode.ACTIVE:
                 messenger.print(
                     f"Discovering active market types: {label}", markup=False
                 )
                 try:
-                    type_ids = await active_type_ids(
-                        resources.esi_link,
+                    selection = await resolve_history_region(
+                        static,
                         region_id=region_id,
+                        esi_link=resources.esi_link,
                         compatibility_date=settings.compatibility_date,
                     )
                 except Exception as error:
@@ -427,17 +311,16 @@ async def _fetch_market_history(
                     )
                     discovery_failed += 1
                     continue
+            else:
+                selection = await resolve_history_region(static, region_id=region_id)
+            type_ids = selection.type_ids
             if options.selection in (SelectionMode.ACTIVE, SelectionMode.INDUSTRY):
                 source = (
                     "active"
                     if options.selection is SelectionMode.ACTIVE
                     else "industry"
                 )
-                if options.selection is SelectionMode.INDUSTRY:
-                    type_ids = industry_ids
-                unpublished_count = len(type_ids & unpublished_ids)
-                type_ids = type_ids - unpublished_ids
-                unknown_ids = type_ids - types.keys()
+                unknown_ids = selection.unknown_ids
                 if unknown_ids:
                     errors.print(
                         f"Warning: {label} has {len(unknown_ids)} {source} type IDs "
@@ -446,14 +329,9 @@ async def _fetch_market_history(
                         "Consider updating the static database.",
                         markup=False,
                     )
-                nonmarket_count = len(type_ids - market_ids)
-                type_ids &= market_ids
-                if options.include:
-                    type_ids &= selected_ids
-                type_ids = type_ids - excluded_ids
                 messenger.print(
-                    f"{label}: excluded {unpublished_count} unpublished {source} types; "
-                    f"excluded {nonmarket_count} nonmarket or unknown types.",
+                    f"{label}: excluded {selection.unpublished_count} unpublished {source} types; "
+                    f"excluded {selection.nonmarket_count} nonmarket or unknown types.",
                     markup=False,
                 )
             messenger.print(

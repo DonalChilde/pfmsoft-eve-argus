@@ -6,10 +6,12 @@ from pathlib import Path
 import msgspec
 import pytest
 
+from pfmsoft.eve_argus.application.market_history_selection import (
+    validate_market_type_ids,
+)
 from pfmsoft.eve_argus.cli.fetch._selection_file import (
     FetchSelection,
     load_selection_file,
-    validate_market_type_ids,
     validate_region_ids,
 )
 from pfmsoft.eve_argus.eve_sde_msgspec.models import Localized, TypesRecord

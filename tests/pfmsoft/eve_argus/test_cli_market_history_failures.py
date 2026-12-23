@@ -9,6 +9,7 @@ import pytest
 from rich.console import Console
 from typer.testing import CliRunner
 
+from pfmsoft.eve_argus.application import market_history_selection as operation
 from pfmsoft.eve_argus.cli import app
 from pfmsoft.eve_argus.cli.fetch import market_history as command
 from pfmsoft.eve_argus.cli.fetch._helpers import report_market_history_failure
@@ -109,10 +110,12 @@ def test_commands_report_type_names(
         1: DerivedMarketGroup(path_ids=(1,), path_names=("Group",), type_ids=(28368,))
     }
     monkeypatch.setattr(
-        command, "open_snapshot", Mock(return_value=nullcontext(snapshot))
+        operation, "open_snapshot", Mock(return_value=nullcontext(snapshot))
     )
     if selection == "--active":
-        monkeypatch.setattr(command, "active_type_ids", AsyncMock(return_value={28368}))
+        monkeypatch.setattr(
+            operation, "active_type_ids", AsyncMock(return_value={28368})
+        )
     updater = AsyncMock(
         return_value=UpdateResult(
             status=UpdateStatus.FAILED,
