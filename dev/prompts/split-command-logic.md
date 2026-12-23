@@ -501,8 +501,9 @@ new records do not by themselves require model regeneration, while an
 incompatible schema change must not silently activate unsupported typed reads.
 
 Evaluate whether Argus needs an additional custom static-data database or
-whether the `eve-sd` store is sufficient. The current
-`eve-static-db.sqlite` is already accessed through `SdeDatabase`; Argus also
+whether the `eve-sd` store is sufficient. The embedded `eve-sd` database
+(normally `eve_link/eve_sd/sde_db.sqlite`) is accessed through `SdeDatabase`;
+Argus also
 stores derived market-group paths and memberships, tagged with their source
 release, in the dynamic database. Do not treat either as proof that a second
 full copy of static data is needed. Compare:
@@ -535,12 +536,14 @@ re-derived data reached 463 MiB peak RSS. These are warm local measurements,
 not latency guarantees; tracing adds overhead. The source database was opened
 read-only and no application database was modified.
 
-For this refactor, retain the small Argus-owned, release-tagged derived cache:
-it provides complete paths and memberships without loading and deriving all
-types per report, at the cost of coordinated rebuilds and recovery when
-publication partially succeeds. The parent owns invalidation under the static
-lifecycle lock; sync, rollback, and staged reset rebuild or validate it.
-An independent full static-data copy is not justified by these measurements.
+The current implementation retains the small Argus-owned, release-tagged
+derived cache: it provides complete paths and memberships without loading and
+deriving all types per report, at the cost of coordinated rebuilds and
+recovery when publication partially succeeds. Argus owns invalidation under the
+static lifecycle lock; sync, rollback, and staged reset rebuild or validate it.
+The `diskcache-oxide` evaluation below may supersede this storage choice; it is
+not yet implemented. An independent full static-data copy is not justified by
+these measurements.
 If future split apps need this derived data, supply it through an explicit
 provider or their own cache; they should not access Argus's private tables
 directly.
@@ -551,6 +554,82 @@ Test initial import, unchanged and changed datasets, sync, rollback, generated
 record conversion, incompatible schemas, and derived-data consistency using
 controlled fixtures; test the affected fetch, export, and report behavior
 against the chosen storage design.
+
+#### Proposed `diskcache-oxide` use
+
+Argus now directly declares `diskcache-oxide>=0.5.8`. Its presence is not
+evidence that Argus uses it yet. Evaluate the following candidates before
+replacing any working implementation; cache only reproducible results, not
+authoritative data or coordination state.
+
+| Candidate | Evidence and priority | Required key and constraints |
+| --- | --- | --- |
+| Derived market groups | First prototype. `static/derived_market_groups.py` computes full paths and direct published-type memberships; many reports and exports load the same result. Replaces the two dynamic-database cache tables if the prototype meets the contracts below. | Source database/tenant, release and immutable source-content identity, plus derivation, model and serialization version. Use one complete value per source identity, or otherwise publish atomically. |
+| Validated static records or reusable static indexes | Investigate after measuring. Several collectors repeatedly convert the `types` dataset; industry and selection also read blueprints and other datasets. Caching a narrowly useful index may save conversion, but large values can increase memory, decoding time and disk usage. | Include source-content identity, dataset, publication filter, projection, converter/model schema and index version. Never bypass required validation or present stale data as current. |
+| Market-order summaries | Investigate only if profiling shows repeated calculations across operations. `dynamic/read.py` calculates summaries from a stored response; industry calculates them for multiple products and hubs. | Include stable source-database identity and immutable response identity/content, type, system or location, filter factor and algorithm version. Verify response replacement, deletion, database recreation and ID reuse cannot hit an old entry. |
+| Full reports, PI planning, history lookups | Do not persist by default. These depend on market/history snapshots, options, time or user input; PI planning and scrapmetal history already use short-lived in-memory memoization. | Consider only with measured repeated demand and a complete key for all source identities, options, time-sensitive inputs and algorithm version. Keep current per-operation memoization otherwise. |
+
+`eve-link` already owns its HTTP cache; do not share its directory or duplicate
+that cache. Stored ESI snapshots, static source records, credentials, lifecycle
+locks, update status and other authoritative state are not disposable cache
+entries.
+
+**First prototype: derived market groups**
+
+1. Define an Argus-owned cache directory on local storage and an explicitly
+   opened/closed process-scoped handle. Start with a plain `Cache`; measure
+   before considering `FanoutCache`. Set a short lock timeout, bounded size,
+   expiration and eviction policy for rebuildable entries. Maintenance
+   removes expired or size-evicted entries, not entries merely because an SDE
+   release is no longer active. Do not copy the HTTP cache's policy blindly.
+2. Obtain a coherent, pinned static snapshot, look up a key identifying its
+   source and derivation version, and on a miss validate source records, derive
+   the complete result and publish it as one cache value. Serialize explicit
+   built-in values or use registered types consistently in every process;
+   do not enable pickle. Verify round trips using a real cache, not only a
+   `NullCache`.
+3. Do not rely on release ID alone: reset or replacement may present different
+   data under the same ID. Prefer verified immutable source dataset content
+   identities if `eve-sd` exposes them; otherwise design and test a durable
+   database-generation identity or another reliable invalidation mechanism.
+   A best-effort cache delete or generation stored only in an evictable cache
+   is insufficient. Preserve the existing staged-reset validation contract,
+   or explicitly decide and document a changed validation policy before
+   replacing it.
+4. Preserve source/release consistency through sync, rollback, reset and
+   retention, including readers already in progress. The cache's own atomic
+   operations do not lock `eve-sd` or coordinate the dynamic database.
+   Mounted `util eve-sd db` mutations currently bypass Argus's lifecycle
+   lock: account for those paths or continue to document their limitation;
+   do not claim a cache key makes concurrent uncoordinated mutation safe.
+5. Decide when validation occurs. Today create builds and validates derived
+   data, sync/rollback rebuild it when the release changes, and reset
+   validates staged data before publication. Lazy cache fills could defer
+   errors until the first reader;
+   retain update-time guarantees unless an intentional behavior change is
+   agreed. Ensure incompatible source records still fail with release,
+   dataset and update guidance, including when a cached value exists.
+6. Define cache outage, corrupt-entry and write-failure behavior explicitly.
+   For rebuildable data, the library's `durable=True` can log operational
+   failures as misses; only fall back to a newly validated derivation, never
+   stale data. Surface diagnostics through logging and do not suppress
+   programming, unsafe-serialization or source-validation errors. Constructor
+   and administrative failures can still raise. If avoiding duplicate cold
+   builds is necessary, measure first and use a separate non-durable,
+   non-evicting coordination mechanism with bounded failure recovery; never
+   treat an evictable or `NullCache` as a lock.
+7. Benchmark warm reads, cold derivation, serialization, cache footprint,
+   memory and concurrent CLI/server-like workloads against the existing
+   6.02 ms cache load and 0.419 s on-demand measurement. Include cache-open
+   overhead for short-lived CLI processes. Adopt the replacement only if it
+   simplifies the lifecycle without unacceptable regressions.
+8. Add focused tests for hits and misses, version/source changes, expiration,
+   cache outages and corrupt data, concurrent cold requests, rollback,
+   same-release replacement, schema incompatibility and lifecycle races.
+   Use isolated cache directories and fake clocks where appropriate. Update
+   CLI/API documentation and remove the old tables and eager-cache code only
+   after the replacement preserves the agreed contracts. No compatibility
+   layer is required for this fresh-start refactor.
 
 ### 5. Decide whether market stores become separate apps
 
