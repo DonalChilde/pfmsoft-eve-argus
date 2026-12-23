@@ -10,6 +10,51 @@ those same capabilities.
 This work should establish stable internal boundaries first. It does not need
 to implement the web server or choose its HTTP framework.
 
+Make the codebase easier to re-enter after time away. Each major capability
+should be understandable through a small, intentionally documented entry
+surface rather than requiring a reader to reconstruct its implementation from
+scattered calls. “Public” in this plan means a project-internal contract:
+callers should have a clear, limited interface even when that interface is not
+published as a supported external Python API.
+
+This is a navigability goal, not a requirement to abstract every module.
+Prefer direct, local code when a boundary would only add indirection. Introduce
+a protocol or façade only where it makes ownership or substitution explicit.
+For each major section, document:
+
+- the operations callers may use;
+- their typed inputs, outputs, events and expected failures;
+- who owns and closes resources;
+- which implementation modules remain private details;
+- the invariants and freshness/provenance contracts callers may rely on.
+
+Protocols are appropriate for narrow collaboration boundaries such as static
+snapshots, progress/event sinks, resource providers and cache backends. They
+are not appropriate merely to separate one implementation class from one
+caller. A protocol should earn its complexity by making lifecycle ownership,
+testing, or alternate adapters clearer.
+
+Additional navigability practices for this refactor:
+
+- Keep a section's supported entry points together and easy to discover,
+  preferably in its application or package boundary module.
+- Keep CLI, storage, calculation and rendering dependencies flowing in one
+  understandable direction. Avoid callers reaching through a façade into
+  sibling implementation modules.
+- Favor a small number of named, typed operations over many
+  parameter-permutation helpers. Similar operations should share a request
+  model only when their semantics are actually the same.
+- Put behavior that must be kept in sync beside its contract: lifecycle
+  invariants with the owner, calculation rules with the calculation entry
+  point, and adapter policy with the adapter.
+- Use short, current module and operation docstrings as a map of responsibilities;
+  do not use documentation to apologize for code whose ownership is unclear.
+- Provide one representative usage path and focused failure examples for each
+  application boundary in tests or maintained documentation.
+- Preserve local readability: short functions, descriptive domain names,
+  explicit control flow, no hidden process-global state, and no clever
+  metaprogramming unless the benefit is substantial.
+
 ## Resume handoff (2026-12-23)
 
 The CLI-to-application API extraction and companion integration described in
@@ -174,6 +219,12 @@ settings pattern.
 6. **Keep boundaries proportionate.** Prefer Python APIs between packages we
    control. Use subprocess/CLI integration only where a package lacks a
    suitable API and cannot reasonably expose one.
+7. **Optimize for re-entry.** A reader should be able to find a capability's
+   supported entry points, contracts and resource owner without reading its
+   whole implementation. Keep that surface intentionally small and make
+   implementation modules private in practice. Add protocols only when the
+   contract prevents real coupling or enables a meaningful substitute; do not
+   trade scattered concrete code for scattered abstractions.
 
 ## Proposed phases
 
@@ -966,5 +1017,11 @@ that are not yet needed.
   package's CLI internals or on an undocumented `eve-argus` directory layout.
 - Market-history and market-order functionality remains within Argus, with
   documented ownership and resource lifetimes.
+- Each major capability has a discoverable, typed entry surface documenting its
+  inputs, outcomes, failures and resource ownership. Tests or maintained
+  documentation show one representative caller path.
+- Protocols are limited to genuine collaboration boundaries and are not used
+  merely to wrap one implementation. Internal module dependencies do not bypass
+  the declared entry surface.
 - The resulting package boundaries support a future server adapter without
   requiring a second implementation of application logic.
