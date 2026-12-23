@@ -257,15 +257,15 @@ the mounted companion CLI does not currently enforce that coordination.
 Current inventory (CLI options, output paths, and presentation remain adapter
 responsibilities throughout):
 
-| Group | Application work and dependencies | Remaining extraction candidates |
-| --- | --- | --- |
-| Fetch: market history and orders | Network updates over caller-owned resources; static selection for history. Typed operations now exist. | Other adapters can consume the operations; no further extraction solely for symmetry. |
-| Fetch: universe prices, industry indices, corporation blueprints and jobs | Caller-owned-resource APIs return ESI update outcomes and new record counts. CLI resolves credential defaults and reports outcomes. | Reuse the operations in future adapters. |
-| Reports: history summary, PI operations, price summaries, hub trades, station trades, scrapmetal, industry | Read stored data and a release-pinned snapshot; typed collection APIs exist. CLI handles files, warnings, and formatting. | Reuse the collectors in future adapters. |
-| Reports: corporation blueprints and jobs | Two-stage APIs prepare release-pinned input and enrich with a caller-owned link. CLI handles output and owns its link. | Reuse the collectors in future adapters. |
-| Export: types and market groups | Commands use `open_snapshot` for typed release-pinned records; remaining shaping and file writing are export presentation. | Add a structured enriched export only for a demonstrated consumer. |
-| Static | Application operations coordinate `eve-sd` releases and derived-cache rebuilds under the dynamic write lock. | Reuse the operations in future adapters and retain Argus as update authority. |
-| Util and market | Util mounts companion CLIs with nested settings; direct embedded eve-sd mutations bypass Argus coordination. Market currently has no commands. | Keep the direct-mutation limitation explicit; address lifecycle coordination separately from database sharing. |
+| Group                                                                                                      | Application work and dependencies                                                                                                              | Remaining extraction candidates                                                                                |
+| ---------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| Fetch: market history and orders                                                                           | Network updates over caller-owned resources; static selection for history. Typed operations now exist.                                         | Other adapters can consume the operations; no further extraction solely for symmetry.                          |
+| Fetch: universe prices, industry indices, corporation blueprints and jobs                                  | Caller-owned-resource APIs return ESI update outcomes and new record counts. CLI resolves credential defaults and reports outcomes.            | Reuse the operations in future adapters.                                                                       |
+| Reports: history summary, PI operations, price summaries, hub trades, station trades, scrapmetal, industry | Read stored data and a release-pinned snapshot; typed collection APIs exist. CLI handles files, warnings, and formatting.                      | Reuse the collectors in future adapters.                                                                       |
+| Reports: corporation blueprints and jobs                                                                   | Two-stage APIs prepare release-pinned input and enrich with a caller-owned link. CLI handles output and owns its link.                         | Reuse the collectors in future adapters.                                                                       |
+| Export: types and market groups                                                                            | Commands use `open_snapshot` for typed release-pinned records; remaining shaping and file writing are export presentation.                     | Add a structured enriched export only for a demonstrated consumer.                                             |
+| Static                                                                                                     | Application operations coordinate `eve-sd` releases and derived-cache rebuilds under the dynamic write lock.                                   | Reuse the operations in future adapters and retain Argus as update authority.                                  |
+| Util and market                                                                                            | Util mounts companion CLIs with nested settings; direct embedded eve-sd mutations bypass Argus coordination. Market currently has no commands. | Keep the direct-mutation limitation explicit; address lifecycle coordination separately from database sharing. |
 
 Use the inventory to identify concrete extraction targets. Do not move code
 only to make directory names look uniform. Prioritize fetch and report flows
@@ -561,17 +561,82 @@ evidence that Argus uses it yet. Evaluate the following candidates before
 replacing any working implementation; cache only reproducible results, not
 authoritative data or coordination state.
 
-| Candidate | Evidence and priority | Required key and constraints |
-| --- | --- | --- |
-| Derived market groups | First prototype. `static/derived_market_groups.py` computes full paths and direct published-type memberships; many reports and exports load the same result. Replaces the two dynamic-database cache tables if the prototype meets the contracts below. | Source database/tenant, release and immutable source-content identity, plus derivation, model and serialization version. Use one complete value per source identity, or otherwise publish atomically. |
-| Validated static records or reusable static indexes | Investigate after measuring. Several collectors repeatedly convert the `types` dataset; industry and selection also read blueprints and other datasets. Caching a narrowly useful index may save conversion, but large values can increase memory, decoding time and disk usage. | Include source-content identity, dataset, publication filter, projection, converter/model schema and index version. Never bypass required validation or present stale data as current. |
-| Market-order summaries | Investigate only if profiling shows repeated calculations across operations. `dynamic/read.py` calculates summaries from a stored response; industry calculates them for multiple products and hubs. | Include stable source-database identity and immutable response identity/content, type, system or location, filter factor and algorithm version. Verify response replacement, deletion, database recreation and ID reuse cannot hit an old entry. |
-| Full reports, PI planning, history lookups | Do not persist by default. These depend on market/history snapshots, options, time or user input; PI planning and scrapmetal history already use short-lived in-memory memoization. | Consider only with measured repeated demand and a complete key for all source identities, options, time-sensitive inputs and algorithm version. Keep current per-operation memoization otherwise. |
+| Candidate                                           | Evidence and priority                                                                                                                                                                                                                                                            | Required key and constraints                                                                                                                                                                                                                     |
+| --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Derived market groups                               | First prototype. `static/derived_market_groups.py` computes full paths and direct published-type memberships; many reports and exports load the same result. Replaces the two dynamic-database cache tables if the prototype meets the contracts below.                          | Source database/tenant, release and immutable source-content identity, plus derivation, model and serialization version. Use one complete value per source identity, or otherwise publish atomically.                                            |
+| Validated static records or reusable static indexes | Investigate after measuring. Several collectors repeatedly convert the `types` dataset; industry and selection also read blueprints and other datasets. Caching a narrowly useful index may save conversion, but large values can increase memory, decoding time and disk usage. | Include source-content identity, dataset, publication filter, projection, converter/model schema and index version. Never bypass required validation or present stale data as current.                                                           |
+| Market-order summaries                              | Priority cache candidate. `dynamic/read.py` calculates summaries from a stored response; industry calculates them for multiple products and hubs. Evaluate repeated use and shared calculation paths before implementation.                                                  | Include stable source-database identity and immutable response identity/content, type, system or location, filter factor and algorithm version. Verify response replacement, deletion, database recreation and ID reuse cannot hit an old entry. |
+| Market-history summaries                            | Priority cache candidate. `market_history/read.py` and multiple reports derive summaries from stored history. Preserve each caller's distinct date-window and provenance behavior; measure repeated demand and costs.                                                           | Include source-database identity, reliable region/type data revision, resolved date window and calculation version. History can incorporate records from multiple responses; one latest response ID alone is not sufficient.                       |
+| Full reports and PI planning                        | Do not persist by default. These depend on market/history snapshots, options, time or user input; PI planning already uses short-lived in-memory memoization.                                                                                                                      | Consider only with measured repeated demand and a complete key for all source identities, options, time-sensitive inputs and algorithm version. Keep current per-operation memoization otherwise.                                                |
 
 `eve-link` already owns its HTTP cache; do not share its directory or duplicate
 that cache. Stored ESI snapshots, static source records, credentials, lifecycle
 locks, update status and other authoritative state are not disposable cache
 entries.
+
+**Market-summary cache design**
+
+- Cache calculated summary values, not the authoritative market data, report
+  output, freshness decisions or caller-specific warnings. Use separate
+  namespaces and versioned, complete keys for history and orders; a cache
+  miss or unavailable cache recalculates from the authoritative store.
+- For history, resolve the requested start and period to actual dates before
+  lookup; an omitted start depends on stored response information, and
+  industry selects its latest completed date before a supplied cutoff.
+  Include region, type, exact date window and all result-affecting inputs.
+  A summary can draw records and metadata from multiple responses, so identify
+  the complete relevant source state, including backfills, replacements,
+  removals and changed receipt/expiry metadata. Establish a revision that is
+  updated transactionally with writes or another verified identity; a maximum
+  timestamp, latest response ID, or cache TTL alone does not establish this.
+- For orders, include database/source identity, response identity or content,
+  type, scope and filter factor, and verify that source identity changes for
+  replacements, deletion and database recreation. Preserve the distinction
+  between a missing buy or sell side and a missing cache entry.
+- Read the source revision and data consistently during concurrent updates.
+  Ensure stale cache entries cannot mask changed or missing source data,
+  invalid options, or existing errors. Preserve timestamps and provenance,
+  missing-day and zero-volume behavior, decimal precision and current
+  source-specific freshness policies; recompute time-dependent freshness for
+  each report.
+- Prototype common calculation boundaries without forcing existing callers
+  with different semantics into one interface. Test warm hits, cold misses,
+  source updates and backfills, changed options and windows, database
+  replacement, expiration, failures, concurrency and result parity. Benchmark
+  end-to-end report workloads and serialization costs before adoption.
+
+**Cache model and serialization choices**
+
+Consider `msgspec.Struct` for frequently cached, structured values: derived
+`DerivedMarketGroup` entries, `HistorySummaryRecord` and `OrderSummaryRecord`
+or a small envelope containing optional buy/sell summaries. Existing SDE
+records are already generated `msgspec.Struct` models. Retain dataclasses
+where they suit application/report behavior; do not convert the whole project
+just to use the cache. Decide per candidate whether changing an existing
+public model or introducing a cache-specific representation is simpler and
+avoids unnecessary conversion.
+
+The installed `diskcache-oxide` 0.5.8 does not automatically accept an
+unregistered `msgspec.Struct` as a cache value with `pickle=False`. A local
+probe confirmed that explicitly encoding a struct as `msgspec` MessagePack
+bytes and decoding it with its type round-trips a `Decimal` and tuple; the
+same approach also round-tripped a dataclass. Alternatively, the library
+supports custom registered encoders/decoders. Use a typed, versioned codec,
+register any custom types consistently in every process, and keep pickle
+disabled. Cache keys must still be supported primitive or tuple key types, not
+struct instances.
+
+Do not assume `msgspec` structs are automatically faster for this workload:
+benchmark end-to-end encode, cache set/get and typed decode for representative
+market summaries and full market-group maps against dataclasses and supported
+built-in representations, including memory and cold/warm paths. Check the
+behavior of nested models, optional sides, decimals, tuple fields, and large
+values. Compare usability and call sites too: frozen, keyword-only structs
+are possible, but dataclass-specific `asdict`, `fields` and `replace` callers
+need explicit changes, and construction is not a substitute for validating
+untrusted input. Preserve observable equality, defaults, errors, rendering and
+public API behavior; test real-cache round trips, incompatible versions and
+relevant callers before converting a model.
 
 **First prototype: derived market groups**
 
