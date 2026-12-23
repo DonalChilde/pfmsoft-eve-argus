@@ -3,7 +3,7 @@
 import asyncio
 import logging
 import sqlite3
-from collections.abc import Mapping
+from contextlib import ExitStack
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -17,16 +17,19 @@ from rich.progress import (
     MofNCompleteColumn,
     Progress,
     SpinnerColumn,
+    TaskID,
     TextColumn,
     TimeElapsedColumn,
 )
 
 from pfmsoft.eve_argus.application.market_history import (
-    MarketHistoryEvent,
+    MarketHistoryDiscoveryFailed,
+    MarketHistoryDiscoveryStarted,
     MarketHistoryPairCompleted,
-)
-from pfmsoft.eve_argus.application.market_history import (
-    fetch_market_history as fetch_market_history_operation,
+    MarketHistoryRegionStarted,
+    MarketHistorySelectionResolved,
+    SelectedMarketHistoryEvent,
+    fetch_selected_market_history,
 )
 from pfmsoft.eve_argus.application.market_history_selection import (
     HistorySelectionError,
@@ -34,7 +37,6 @@ from pfmsoft.eve_argus.application.market_history_selection import (
     HistoryTypeSelectionError,
     SelectionMode,
     prepare_history_selection,
-    resolve_history_region,
 )
 from pfmsoft.eve_argus.cli.fetch._helpers import (
     report_market_history_failure,
@@ -43,7 +45,6 @@ from pfmsoft.eve_argus.cli.fetch._helpers import (
 from pfmsoft.eve_argus.cli.fetch._selection_file import load_selection_file
 from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
 from pfmsoft.eve_argus.eve_argus import EveArgusResources
-from pfmsoft.eve_argus.eve_sde_msgspec.models import TypesRecord
 from pfmsoft.eve_argus.fetch_esi import market_history_bulk as bulk
 from pfmsoft.eve_argus.fetch_esi.update import UpdateStatus
 from pfmsoft.eve_argus.models.market_hubs import MARKET_HUBS
@@ -271,8 +272,6 @@ async def _fetch_market_history(
     """Validate selection, finish each regional run, then report overall totals."""
     messenger = Console(stderr=True, quiet=options.quiet)
     errors = Console(stderr=True)
-    totals = bulk.MarketHistoryBulkResult(total=0)
-    discovery_failed = 0
     static = prepare_history_selection(
         settings,
         request=HistorySelectionRequest(
@@ -283,73 +282,135 @@ async def _fetch_market_history(
             exclude=frozenset(options.exclude),
         ),
     )
-    regions = static.regions
-    types = static.types
-    async with EveArgusResources(settings) as resources:
-        for region_id in options.region_ids:
-            region = regions.get(region_id)
-            label = f"{region.name.en if region is not None else 'Unknown region'} ({region_id})"
-            if options.selection is SelectionMode.ACTIVE:
+    live = options.progress is ProgressStyle.LIVE or (
+        options.progress is ProgressStyle.AUTO and errors.is_terminal
+    )
+    progress: Progress | None = None
+    task_id: TaskID | None = None
+    counts = dict.fromkeys(UpdateStatus, 0)
+    completed = 0
+    type_count = 0
+    with ExitStack() as progress_stack:
+
+        def report(event: SelectedMarketHistoryEvent) -> None:
+            nonlocal progress, task_id, counts, completed, type_count
+            region = static.regions.get(event.region_id)
+            label = f"{region.name.en if region is not None else 'Unknown region'} ({event.region_id})"
+            if isinstance(event, MarketHistoryDiscoveryStarted):
                 messenger.print(
                     f"Discovering active market types: {label}", markup=False
                 )
-                try:
-                    selection = await resolve_history_region(
-                        static,
-                        region_id=region_id,
-                        esi_link=resources.esi_link,
-                        compatibility_date=settings.compatibility_date,
-                    )
-                except Exception as error:
-                    logger.exception(
-                        "Active market-type discovery failed for region %s", region_id
-                    )
-                    errors.print(
-                        f"Failed active-type discovery: {label}: "
-                        f"{type(error).__name__}: {error}",
-                        markup=False,
-                    )
-                    discovery_failed += 1
-                    continue
-            else:
-                selection = await resolve_history_region(static, region_id=region_id)
-            type_ids = selection.type_ids
-            if options.selection in (SelectionMode.ACTIVE, SelectionMode.INDUSTRY):
-                source = (
-                    "active"
-                    if options.selection is SelectionMode.ACTIVE
-                    else "industry"
+                return
+            if isinstance(event, MarketHistoryDiscoveryFailed):
+                error = event.error
+                logger.error(
+                    "Active market-type discovery failed for region %s",
+                    event.region_id,
+                    exc_info=(type(error), error, error.__traceback__),
                 )
-                unknown_ids = selection.unknown_ids
-                if unknown_ids:
-                    errors.print(
-                        f"Warning: {label} has {len(unknown_ids)} {source} type IDs "
-                        f"missing from the static types dataset: {sorted(unknown_ids)}. "
-                        "These IDs are excluded because market membership is unknown. "
-                        "Consider updating the static database.",
+                errors.print(
+                    f"Failed active-type discovery: {label}: "
+                    f"{type(error).__name__}: {error}",
+                    markup=False,
+                )
+                return
+            if isinstance(event, MarketHistorySelectionResolved):
+                selected = event.selection
+                type_count = len(selected.type_ids)
+                if options.selection in (SelectionMode.ACTIVE, SelectionMode.INDUSTRY):
+                    source = (
+                        "active"
+                        if options.selection is SelectionMode.ACTIVE
+                        else "industry"
+                    )
+                    if selected.unknown_ids:
+                        errors.print(
+                            f"Warning: {label} has {len(selected.unknown_ids)} {source} type IDs "
+                            f"missing from the static types dataset: {sorted(selected.unknown_ids)}. "
+                            "These IDs are excluded because market membership is unknown. "
+                            "Consider updating the static database.",
+                            markup=False,
+                        )
+                    messenger.print(
+                        f"{label}: excluded {selected.unpublished_count} unpublished {source} types; "
+                        f"excluded {selected.nonmarket_count} nonmarket or unknown types.",
                         markup=False,
                     )
                 messenger.print(
-                    f"{label}: excluded {selection.unpublished_count} unpublished {source} types; "
-                    f"excluded {selection.nonmarket_count} nonmarket or unknown types.",
+                    f"Region: {label}; selected {type_count} types; "
+                    f"workers {options.worker_count}; failure limit {options.failure_limit}.",
                     markup=False,
                 )
-            messenger.print(
-                f"Region: {label}; selected {len(type_ids)} types; "
-                f"workers {options.worker_count}; failure limit {options.failure_limit}.",
-                markup=False,
-            )
-            summary = await _fetch_region_history(
-                resources=resources,
-                options=options,
-                compatibility_date=settings.compatibility_date,
-                region_id=region_id,
-                region_label=label,
-                type_ids=type_ids,
-                types=types,
-                messenger=messenger,
-                errors=errors,
-            )
+                return
+            if isinstance(event, MarketHistoryRegionStarted):
+                if not event.type_count:
+                    messenger.print("No market types selected; nothing to update.")
+                    return
+                progress = progress_stack.enter_context(
+                    Progress(
+                        SpinnerColumn(),
+                        TextColumn("{task.description}", markup=False),
+                        BarColumn(),
+                        MofNCompleteColumn(),
+                        TimeElapsedColumn(),
+                        TextColumn(
+                            "updated={task.fields[updated]} skipped={task.fields[skipped]} "
+                            "failed={task.fields[failed]}"
+                        ),
+                        TextColumn("{task.fields[last_type]}", markup=False),
+                        console=errors,
+                        disable=options.quiet or not live,
+                        transient=True,
+                    )
+                )
+                task_id = progress.add_task(
+                    f"Market history: {label}",
+                    total=event.type_count,
+                    updated=0,
+                    skipped=0,
+                    failed=0,
+                    last_type="Waiting for updates",
+                )
+                counts = dict.fromkeys(UpdateStatus, 0)
+                completed = 0
+                return
+            if isinstance(event, MarketHistoryPairCompleted):
+                assert progress is not None and task_id is not None
+                result = event.update
+                completed += 1
+                counts[result.status] += 1
+                progress.update(
+                    task_id,
+                    advance=1,
+                    updated=counts[UpdateStatus.UPDATED],
+                    skipped=counts[UpdateStatus.SKIPPED],
+                    failed=counts[UpdateStatus.FAILED],
+                    last_type=f"type {event.type_id}",
+                )
+                if result.status is UpdateStatus.FAILED:
+                    report_market_history_failure(
+                        messenger=errors,
+                        region_label=label,
+                        type_id=event.type_id,
+                        type_record=static.types.get(event.type_id),
+                        failure_message=result.failure_message,
+                    )
+                elif options.single_pair:
+                    report_update_result(
+                        result,
+                        messenger=messenger,
+                        dataset_name=f"market history for region {event.region_id}, type {event.type_id}",
+                    )
+                if not live and completed % options.worker_count == 0:
+                    messenger.print(
+                        f"Completed {completed}/{type_count} pairs for {label}.",
+                        markup=False,
+                    )
+                return
+            progress_stack.close()
+            progress = None
+            task_id = None
+            summary = event.summary
             messenger.print(
                 f"Market history for {label}: {_summary_text(summary)}",
                 markup=False,
@@ -361,16 +422,22 @@ async def _fetch_market_history(
                     "cancelled; committed updates were retained.",
                     markup=False,
                 )
-            totals.total += summary.total
-            totals.updated += summary.updated
-            totals.skipped += summary.skipped
-            totals.failed += summary.failed
-            totals.cancelled += summary.cancelled
+
+        async with EveArgusResources(settings) as resources:
+            result = await fetch_selected_market_history(
+                resources,
+                selection=static,
+                worker_count=options.worker_count,
+                failure_limit=options.failure_limit,
+                stale_after_days=options.stale_after_days,
+                compatibility_date=settings.compatibility_date,
+                on_event=report,
+            )
     messenger.print(
-        f"Market history total: {_summary_text(totals)} "
-        f"discovery_failed={discovery_failed}."
+        f"Market history total: {_summary_text(result.totals)} "
+        f"discovery_failed={len(result.discovery_failures)}."
     )
-    if totals.failed or discovery_failed:
+    if result.totals.failed or result.discovery_failures:
         raise typer.Exit(code=1)
 
 
@@ -380,96 +447,3 @@ def _summary_text(summary: bulk.MarketHistoryBulkResult) -> str:
         f"updated={summary.updated}, skipped={summary.skipped}, failed={summary.failed}, "
         f"cancelled={summary.cancelled}, not_started={summary.not_started}."
     )
-
-
-async def _fetch_region_history(
-    *,
-    resources: EveArgusResources,
-    options: HistoryFetchOptions,
-    region_id: int,
-    region_label: str,
-    type_ids: set[int],
-    types: Mapping[int, TypesRecord],
-    messenger: Console,
-    errors: Console,
-    compatibility_date: str | None = None,
-) -> bulk.MarketHistoryBulkResult:
-    """Execute one region with independent limits, counters, and progress cleanup."""
-    if not type_ids:
-        messenger.print("No market types selected; nothing to update.")
-        return bulk.MarketHistoryBulkResult(total=0)
-    live = options.progress is ProgressStyle.LIVE or (
-        options.progress is ProgressStyle.AUTO and errors.is_terminal
-    )
-    with Progress(
-        SpinnerColumn(),
-        TextColumn("{task.description}", markup=False),
-        BarColumn(),
-        MofNCompleteColumn(),
-        TimeElapsedColumn(),
-        TextColumn(
-            "updated={task.fields[updated]} skipped={task.fields[skipped]} "
-            "failed={task.fields[failed]}"
-        ),
-        TextColumn("{task.fields[last_type]}", markup=False),
-        console=errors,
-        disable=options.quiet or not live,
-        transient=True,
-    ) as progress:
-        task_id = progress.add_task(
-            f"Market history: {region_label}",
-            total=len(type_ids),
-            updated=0,
-            skipped=0,
-            failed=0,
-            last_type="Waiting for updates",
-        )
-        counts = dict.fromkeys(UpdateStatus, 0)
-        completed = 0
-
-        def report(event: MarketHistoryEvent) -> None:
-            nonlocal completed
-            if not isinstance(event, MarketHistoryPairCompleted):
-                return
-            region_id, type_id, result = event.region_id, event.type_id, event.update
-            completed += 1
-            counts[result.status] += 1
-            progress.update(
-                task_id,
-                advance=1,
-                updated=counts[UpdateStatus.UPDATED],
-                skipped=counts[UpdateStatus.SKIPPED],
-                failed=counts[UpdateStatus.FAILED],
-                last_type=f"type {type_id}",
-            )
-            if result.status is UpdateStatus.FAILED:
-                report_market_history_failure(
-                    messenger=errors,
-                    region_label=region_label,
-                    type_id=type_id,
-                    type_record=types.get(type_id),
-                    failure_message=result.failure_message,
-                )
-            elif options.single_pair:
-                report_update_result(
-                    result,
-                    messenger=messenger,
-                    dataset_name=f"market history for region {region_id}, type {type_id}",
-                )
-            if not live and completed % options.worker_count == 0:
-                messenger.print(
-                    f"Completed {completed}/{len(type_ids)} pairs for {region_label}.",
-                    markup=False,
-                )
-
-        result = await fetch_market_history_operation(
-            resources,
-            region_ids=(region_id,),
-            type_ids=type_ids,
-            on_event=report,
-            worker_count=options.worker_count,
-            failure_limit=options.failure_limit,
-            stale_after_days=options.stale_after_days,
-            compatibility_date=compatibility_date,
-        )
-        return result.regions[0].summary

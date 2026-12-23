@@ -166,29 +166,26 @@ The fetch operation takes already selected IDs. On cancellation, in-flight work
 is cleaned up before cancellation propagates.
 
 To select IDs against static data or discover active types, prepare a selection
-and resolve it separately for each region:
+and fetch the selected types for each region:
 
 ```python
+from pfmsoft.eve_argus.application.market_history import fetch_selected_market_history
 from pfmsoft.eve_argus.application.market_history_selection import (
     HistorySelectionRequest,
     SelectionMode,
     prepare_history_selection,
-    resolve_history_region,
 )
 
 request = HistorySelectionRequest(
-    region_ids=(10000002,), mode=SelectionMode.ACTIVE, include=frozenset({4})
+    region_ids=(10000002, 10000043),
+    mode=SelectionMode.ACTIVE,
+    include=frozenset({4}),
 )
 selection = prepare_history_selection(settings, request=request)
 async with EveArgusResources(settings) as resources:
-    selected = await resolve_history_region(
-        selection,
-        region_id=10000002,
-        esi_link=resources.esi_link,
-        compatibility_date=settings.compatibility_date,
-    )
-    result = await fetch_market_history(
-        resources, region_ids=(10000002,), type_ids=selected.type_ids,
+    result = await fetch_selected_market_history(
+        resources,
+        selection=selection,
         compatibility_date=settings.compatibility_date,
     )
 ```
@@ -199,7 +196,15 @@ identifies that selection's source; later static updates do not alter the
 copied selection. Modes also support explicit, validated, market, industry,
 and scrapmetal selections. Active and industry results identify unknown type
 IDs and counts excluded as unpublished or nonmarket; callers decide how to
-present warnings. Active selection requires an ESI client.
+present warnings. `fetch_selected_market_history()` discovers and fetches each
+unique region in order, and returns regional results, aggregate totals, and
+discovery failures. Each regional result includes its selection and fetch
+summary. It continues after active-discovery `ValueError`, `OSError`, or
+`RuntimeError` failures; other exceptions propagate. Optional events include
+discovery, resolved selections, and fetch progress. Callers must inspect both
+`result.discovery_failures` and `result.totals.failed`. For separate selection
+and fetch steps, `resolve_history_region()` remains available; active selection
+requires an ESI client.
 
 ## Planetary Industry operations and unit costs
 

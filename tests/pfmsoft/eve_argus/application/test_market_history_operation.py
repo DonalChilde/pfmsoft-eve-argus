@@ -9,6 +9,155 @@ from pfmsoft.eve_argus.fetch_esi import market_history_bulk
 from pfmsoft.eve_argus.fetch_esi.update import UpdateResult, UpdateStatus
 
 
+@pytest.mark.parametrize(
+    "discovery_error",
+    [ValueError("unavailable"), OSError("unavailable"), RuntimeError("unavailable")],
+)
+def test_selected_fetch_resolves_each_region_and_reports_discovery_failures(
+    monkeypatch: pytest.MonkeyPatch, discovery_error: Exception
+) -> None:
+    """Discovery failures remain visible while later regions use their own IDs."""
+    from pfmsoft.eve_argus.application import market_history as operation
+    from pfmsoft.eve_argus.application.market_history_selection import (
+        HistoryRegionSelection,
+        HistorySelectionRequest,
+        HistoryStaticSelection,
+        SelectionMode,
+    )
+
+    static = HistoryStaticSelection(
+        release_id="release",
+        request=HistorySelectionRequest(
+            region_ids=(200, 200, 100, 300), mode=SelectionMode.ACTIVE
+        ),
+        regions={},
+        types={},
+        selected_ids=set(),
+        excluded_ids=set(),
+        unpublished_ids=set(),
+        market_ids=set(),
+        industry_ids=set(),
+    )
+    order: list[tuple[str, int]] = []
+
+    async def resolve(
+        _selection: HistoryStaticSelection, *, region_id: int, **_kwargs: object
+    ) -> HistoryRegionSelection:
+        order.append(("discover", region_id))
+        if region_id == 200:
+            raise discovery_error
+        return HistoryRegionSelection(type_ids={10} if region_id == 100 else set())
+
+    async def update(
+        *_args: object, region_id: int, **_kwargs: object
+    ) -> UpdateResult[object]:
+        order.append(("update", region_id))
+        return UpdateResult(status=UpdateStatus.SKIPPED, previous_state=None)
+
+    monkeypatch.setattr(operation, "resolve_history_region", resolve)
+    monkeypatch.setattr(market_history_bulk, "update_market_history", update)
+    events: list[operation.SelectedMarketHistoryEvent] = []
+    result = asyncio.run(
+        operation.fetch_selected_market_history(
+            Mock(), selection=static, worker_count=1, on_event=events.append
+        )
+    )
+
+    assert order == [
+        ("discover", 200),
+        ("discover", 100),
+        ("update", 100),
+        ("discover", 300),
+    ]
+    assert [failure.region_id for failure in result.discovery_failures] == [200]
+    assert str(result.discovery_failures[0].error) == "unavailable"
+    assert [region.region_id for region in result.regions] == [100, 300]
+    assert [region.selection.type_ids for region in result.regions] == [{10}, set()]
+    assert [region.summary.skipped for region in result.regions] == [1, 0]
+    assert result.totals.skipped == 1
+    assert [
+        type(event)
+        for event in events
+        if isinstance(
+            event,
+            (
+                operation.MarketHistoryDiscoveryStarted,
+                operation.MarketHistoryDiscoveryFailed,
+                operation.MarketHistorySelectionResolved,
+            ),
+        )
+    ] == [
+        operation.MarketHistoryDiscoveryStarted,
+        operation.MarketHistoryDiscoveryFailed,
+        operation.MarketHistoryDiscoveryStarted,
+        operation.MarketHistorySelectionResolved,
+        operation.MarketHistoryDiscoveryStarted,
+        operation.MarketHistorySelectionResolved,
+    ]
+
+
+@pytest.mark.parametrize(
+    ("workers", "limit", "stale"), [(0, 1, 0), (1, 0, 0), (1, 1, -1)]
+)
+def test_selected_fetch_validates_execution_before_discovery(
+    monkeypatch: pytest.MonkeyPatch, workers: int, limit: int, stale: int
+) -> None:
+    """Invalid options fail before active discovery or any updates."""
+    from pfmsoft.eve_argus.application import market_history as operation
+    from pfmsoft.eve_argus.application.market_history_selection import (
+        HistorySelectionRequest,
+        HistoryStaticSelection,
+        SelectionMode,
+    )
+
+    static = HistoryStaticSelection(
+        release_id="release",
+        request=HistorySelectionRequest(region_ids=(100,), mode=SelectionMode.ACTIVE),
+        regions={},
+        types={},
+        selected_ids=set(),
+        excluded_ids=set(),
+        unpublished_ids=set(),
+        market_ids=set(),
+        industry_ids=set(),
+    )
+    resolve = AsyncMock()
+    monkeypatch.setattr(operation, "resolve_history_region", resolve)
+    with pytest.raises(ValueError):
+        asyncio.run(
+            operation.fetch_selected_market_history(
+                Mock(),
+                selection=static,
+                worker_count=workers,
+                failure_limit=limit,
+                stale_after_days=stale,
+            )
+        )
+    resolve.assert_not_awaited()
+
+
+def test_selected_fetch_propagates_unexpected_discovery_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Unexpected exceptions are not converted into successful regional results."""
+    from pfmsoft.eve_argus.application import market_history as operation
+    from pfmsoft.eve_argus.application.market_history_selection import (
+        HistorySelectionRequest,
+        HistoryStaticSelection,
+        SelectionMode,
+    )
+
+    static = Mock(spec=HistoryStaticSelection)
+    static.request = HistorySelectionRequest(
+        region_ids=(100, 200), mode=SelectionMode.ACTIVE
+    )
+    resolve = AsyncMock(side_effect=TypeError("unexpected"))
+    monkeypatch.setattr(operation, "resolve_history_region", resolve)
+    with pytest.raises(TypeError, match="unexpected"):
+        asyncio.run(operation.fetch_selected_market_history(Mock(), selection=static))
+    resolve.assert_awaited_once()
+
+
 def test_fetch_processes_regions_in_order_with_independent_failure_limits(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

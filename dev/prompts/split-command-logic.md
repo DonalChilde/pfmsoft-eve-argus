@@ -167,10 +167,13 @@ settings pattern.
   regional and cancellation waits for worker cleanup. The CLI now invokes this
   operation. Release-pinned static selection and active-type discovery now
   have reusable Python APIs for explicit, validated, active, market, industry,
-  and scrapmetal modes. The CLI still owns outer region-by-region orchestration,
-  resource lifetime, terminal progress, and failure reporting; moving the
-  reusable orchestration remains future work.
-- After history-selection extraction, 1,245 tests pass when excluding the
+  and scrapmetal modes. `fetch_selected_market_history()` now orchestrates
+  regional selection, active discovery, and fetching, returning results and
+  discovery failures with typed progress events. The CLI owns resource lifetime,
+  terminal progress, and failure reporting. Discovery `ValueError`, `OSError`,
+  and `RuntimeError` failures are reported per region; other exceptions
+  propagate instead of being treated as recoverable discovery failures.
+- After orchestration extraction, 1,252 tests pass when excluding the
   unrelated missing performance-proof script; targeted lint, formatting, and
   Pylance diagnostics pass.
 - Market-app extraction, managed-mode support, and the future server adapter

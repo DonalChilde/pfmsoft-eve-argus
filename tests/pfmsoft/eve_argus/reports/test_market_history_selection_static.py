@@ -17,6 +17,7 @@ from pfmsoft.eve_argus.application import market_history_selection as selection
 from pfmsoft.eve_argus.cli import app
 from pfmsoft.eve_argus.cli.fetch import market_history as command
 from pfmsoft.eve_argus.dynamic import util
+from pfmsoft.eve_argus.fetch_esi import market_history_bulk as bulk
 from pfmsoft.eve_argus.fetch_esi.market_history_bulk import MarketHistoryBulkResult
 from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings, get_settings
 
@@ -165,7 +166,7 @@ def environment(
     monkeypatch.setattr(command, "EveArgusResources", Mock(return_value=manager))
 
     async def fetch_region(
-        *, type_ids: set[int], **_kwargs: object
+        *_args: object, type_ids: set[int], **_kwargs: object
     ) -> MarketHistoryBulkResult:
         with closing(sqlite3.connect(dynamic_path, timeout=0)) as writer:
             writer.execute("BEGIN IMMEDIATE")
@@ -173,7 +174,7 @@ def environment(
         return MarketHistoryBulkResult(total=len(type_ids), skipped=len(type_ids))
 
     fetch = AsyncMock(side_effect=fetch_region)
-    monkeypatch.setattr(command, "_fetch_region_history", fetch)
+    monkeypatch.setattr(bulk, "update_market_histories", fetch)
     discovery = AsyncMock(return_value={10, 11, 12, 13, 14, 99})
     monkeypatch.setattr(selection, "active_type_ids", discovery)
     return Environment(
