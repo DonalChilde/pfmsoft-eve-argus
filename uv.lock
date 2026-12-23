@@ -563,6 +563,7 @@ name = "pfmsoft-eve-argus"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "diskcache-oxide" },
     { name = "jinja2" },
     { name = "markdown-it-py" },
     { name = "mdformat" },
@@ -587,6 +588,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "diskcache-oxide", specifier = ">=0.5.8" },
     { name = "jinja2", specifier = ">=3.1.6" },
     { name = "markdown-it-py", specifier = ">=4.2.0" },
     { name = "mdformat", specifier = ">=1.0.0" },

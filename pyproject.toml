@@ -6,6 +6,7 @@ readme = "README.md"
 authors = [{ name = "Chad Lowe", email = "pfmsoft.dev@gmail.com" }]
 requires-python = ">=3.15"
 dependencies = [
+    "diskcache-oxide>=0.5.8",
     "jinja2>=3.1.6",
     "markdown-it-py>=4.2.0",
     "mdformat>=1.0.0",
