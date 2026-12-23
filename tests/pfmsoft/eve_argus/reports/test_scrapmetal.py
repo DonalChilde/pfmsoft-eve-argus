@@ -1017,6 +1017,7 @@ def test_cli_reports_incompatible_material_records(
     assert "typeMaterials" in result.stderr
     assert "20260101T000000Z" in result.stderr
     assert "Update to the latest SDE release" in result.stderr
+    assert "eve-argus static sync" in result.stderr
     assert not destination.exists()
 
 

@@ -68,7 +68,7 @@ class StaticSnapshot:
             raise ValueError(
                 f"Cannot validate {dataset} for release {self.release_id}: {error}. "
                 "Update to the latest SDE release using "
-                "'eve-argus util eve-sd db sync'."
+                "'eve-argus static sync'."
             ) from error
 
     def market_groups(self) -> dict[int, DerivedMarketGroup]:
