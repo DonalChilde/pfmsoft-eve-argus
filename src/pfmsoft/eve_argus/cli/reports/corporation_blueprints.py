@@ -10,17 +10,15 @@ import typer
 from jinja2 import TemplateError
 from pfmsoft.eve_sd.errors import SdeError
 from rich.console import Console
-from whenever import Instant
 
-from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
-from pfmsoft.eve_argus.dynamic import read as dynamic_read
-from pfmsoft.eve_argus.eve_argus import EveArgusResources
-from pfmsoft.eve_argus.eve_sde_msgspec import converters
-from pfmsoft.eve_argus.eve_sde_msgspec.models import TypesRecord
-from pfmsoft.eve_argus.helpers.file_safe_string import file_safe_string
-from pfmsoft.eve_argus.reports.corp_blueprints import (
-    collect_corporation_blueprints_report,
+from pfmsoft.eve_argus.application.corporation_blueprints import (
+    collect_prepared_corporation_blueprints,
+    prepare_corporation_blueprints,
 )
+from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
+from pfmsoft.eve_argus.dynamic.models import CorporationBlueprintsResponse
+from pfmsoft.eve_argus.eve_argus import EveArgusResources
+from pfmsoft.eve_argus.helpers.file_safe_string import file_safe_string
 from pfmsoft.eve_argus.reports.corp_blueprints_render import (
     render_corporation_blueprints_json,
     render_corporation_blueprints_markdown,
@@ -28,7 +26,6 @@ from pfmsoft.eve_argus.reports.corp_blueprints_render import (
     render_owned_blueprints_csv,
 )
 from pfmsoft.eve_argus.settings import EveArgusSettings
-from pfmsoft.eve_argus.static.snapshot import open_snapshot
 
 logger = logging.getLogger(__name__)
 app = typer.Typer(no_args_is_help=True)
@@ -103,20 +100,11 @@ async def _generate_reports(
     """Select a scoped snapshot, collect once, render all views, then write files."""
     if destination.exists() and not destination.is_dir():
         raise ValueError(f"Report destination is not a directory: {destination}")
-    with open_snapshot(settings) as static:
-        responses = dynamic_read.corporation_blueprints_responses(
-            static.dynamic_connection,
-            corporation_id=corporation_id,
-        )
-        if not responses:
-            raise ValueError(
-                f"No stored blueprints snapshot for corporation {corporation_id}. Run "
-                "'eve-argus fetch corporation-blueprints "
-                f"--corporation-id {corporation_id}' first."
-            )
-        latest = responses[0]
+    paths: list[Path] = []
+
+    def preflight(latest: CorporationBlueprintsResponse) -> None:
         stem = f"corporation-blueprints-{corporation_id}-{file_safe_string(latest.received_at)}"
-        paths = tuple(
+        paths.extend(
             destination / f"{stem}{suffix}"
             for suffix in (
                 ".json",
@@ -134,25 +122,13 @@ async def _generate_reports(
         messenger.print(
             f"Reading corporation {corporation_id} snapshot received {latest.received_at}..."
         )
-        blueprints = dynamic_read.corporation_blueprints(
-            static.dynamic_connection,
-            response_metadata_id=latest.response_metadata_id,
-        )
-        market_groups = static.market_groups()
-        types: dict[int, TypesRecord] = {}
-        for key, record in static.records("types", converter=converters.types):
-            if not isinstance(key, int):
-                raise ValueError(f"Invalid static type key {key!r}.")
-            types[key] = record
-        release_id = static.release_id
+
+    prepared = prepare_corporation_blueprints(
+        settings, corporation_id=corporation_id, on_selected=preflight
+    )
     async with EveArgusResources(settings) as resources:
-        report = await collect_corporation_blueprints_report(
-            blueprints=blueprints,
-            types=types,
-            market_groups=market_groups,
-            static_release_id=release_id,
-            esi_link=resources.esi_link,
-            generated_at=Instant.now(),
+        report = await collect_prepared_corporation_blueprints(
+            prepared, esi_link=resources.esi_link
         )
     if report.is_stale:
         errors.print(

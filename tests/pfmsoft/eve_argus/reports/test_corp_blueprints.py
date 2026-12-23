@@ -639,6 +639,98 @@ def test_root_cli_four_files_and_latest_snapshot(
         assert {path: path.read_text() for path in paths.values()} == contents
 
 
+def test_blueprint_application_prepares_and_collects(
+    inputs: Inputs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Prepare a pinned snapshot, then enrich it with a caller-owned link."""
+    from pfmsoft.eve_argus.application import corporation_blueprints as operation
+    from pfmsoft.eve_argus.dynamic.models import CorporationBlueprintsResponse
+    from pfmsoft.eve_argus.settings import EveArgusSettings
+
+    response = CorporationBlueprintsResponse(
+        corporation_id=inputs.blueprints.corporation_id,
+        response_metadata_id=inputs.blueprints.response_metadata_id,
+        received_at=inputs.blueprints.received_at,
+        expires_at=inputs.blueprints.expires_at,
+        argus_expires_at=inputs.blueprints.argus_expires_at,
+    )
+    snapshot = Mock()
+    snapshot.release_id = RELEASE
+    snapshot.records.return_value = list(inputs.types.items())
+    snapshot.market_groups.return_value = inputs.groups
+    manager = Mock()
+    manager.__enter__ = Mock(return_value=snapshot)
+    manager.__exit__ = Mock(return_value=False)
+    monkeypatch.setattr(operation, "open_snapshot", Mock(return_value=manager))
+    monkeypatch.setattr(
+        operation.dynamic_read,
+        "corporation_blueprints_responses",
+        Mock(return_value=[response]),
+    )
+    reader = Mock(return_value=inputs.blueprints)
+    monkeypatch.setattr(operation.dynamic_read, "corporation_blueprints", reader)
+    seen: list[CorporationBlueprintsResponse] = []
+    prepared = operation.prepare_corporation_blueprints(
+        Mock(spec=EveArgusSettings),
+        corporation_id=response.corporation_id,
+        on_selected=seen.append,
+    )
+    assert seen == [response]
+    assert (
+        reader.call_args.kwargs["response_metadata_id"] == response.response_metadata_id
+    )
+    manager.__exit__.assert_called_once()
+    report = asyncio.run(
+        operation.collect_prepared_corporation_blueprints(
+            prepared,
+            esi_link=Mock(spec=EveLink),
+            generated_at=Instant.parse_iso("2026-10-18T00:00:00Z"),
+        )
+    )
+    assert report.static_release_id == RELEASE
+    assert report.corporation_id == response.corporation_id
+
+
+def test_blueprint_application_preflight_precedes_read(
+    inputs: Inputs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rejected destination avoids reading the stored inventory."""
+    from pfmsoft.eve_argus.application import corporation_blueprints as operation
+    from pfmsoft.eve_argus.dynamic.models import CorporationBlueprintsResponse
+    from pfmsoft.eve_argus.settings import EveArgusSettings
+
+    response = CorporationBlueprintsResponse(
+        corporation_id=inputs.blueprints.corporation_id,
+        response_metadata_id=inputs.blueprints.response_metadata_id,
+        received_at=inputs.blueprints.received_at,
+        expires_at=inputs.blueprints.expires_at,
+        argus_expires_at=inputs.blueprints.argus_expires_at,
+    )
+    snapshot = Mock()
+    monkeypatch.setattr(
+        operation, "open_snapshot", Mock(return_value=nullcontext(snapshot))
+    )
+    monkeypatch.setattr(
+        operation.dynamic_read,
+        "corporation_blueprints_responses",
+        Mock(return_value=[response]),
+    )
+    reader = Mock()
+    monkeypatch.setattr(operation.dynamic_read, "corporation_blueprints", reader)
+
+    def reject(_response: CorporationBlueprintsResponse) -> None:
+        raise ValueError("preflight rejected")
+
+    with pytest.raises(ValueError, match="preflight rejected"):
+        operation.prepare_corporation_blueprints(
+            Mock(spec=EveArgusSettings),
+            corporation_id=response.corporation_id,
+            on_selected=reject,
+        )
+    reader.assert_not_called()
+    inputs.names.assert_not_awaited()
+
+
 def test_shared_markdown_escaping() -> None:
     """The shared helper preserves jobs behavior and escapes blueprint names safely."""
     from pfmsoft.eve_argus.helpers.markdown import markdown_cell
@@ -675,6 +767,7 @@ def test_cli_errors_are_visible_without_partial_success(
     """Quiet never hides errors and preflight considers every one of the four files."""
     from jinja2 import UndefinedError
 
+    from pfmsoft.eve_argus.application import corporation_blueprints as operation
     from pfmsoft.eve_argus.cli import app
     from pfmsoft.eve_argus.cli.reports import corporation_blueprints as command
     from pfmsoft.eve_argus.dynamic.models import CorporationBlueprintsResponse
@@ -699,10 +792,10 @@ def test_cli_errors_are_visible_without_partial_success(
     )
     reader = Mock(return_value=[response])
     monkeypatch.setattr(
-        command.dynamic_read, "corporation_blueprints_responses", reader
+        operation.dynamic_read, "corporation_blueprints_responses", reader
     )
     monkeypatch.setattr(
-        command.dynamic_read,
+        operation.dynamic_read,
         "corporation_blueprints",
         Mock(return_value=inputs.blueprints),
     )
@@ -711,13 +804,13 @@ def test_cli_errors_are_visible_without_partial_success(
     snapshot.records.return_value = list(inputs.types.items())
     snapshot.market_groups.return_value = inputs.groups
     monkeypatch.setattr(
-        command,
+        operation,
         "open_snapshot",
         Mock(return_value=nullcontext(snapshot)),
         raising=False,
     )
     collector = AsyncMock(return_value=report)
-    monkeypatch.setattr(command, "collect_corporation_blueprints_report", collector)
+    monkeypatch.setattr(command, "collect_prepared_corporation_blueprints", collector)
     destination = tmp_path / "reports"
     match failure:
         case "missing_corporation":

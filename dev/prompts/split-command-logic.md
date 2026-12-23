@@ -174,6 +174,9 @@ settings pattern.
 - Industry now has a reusable collector for stored inputs, selection, and
   production estimates. Snapshot ownership and timing remain explicit;
   presentation and stale-source warnings remain in the CLI.
+- Corporation blueprints now has a two-stage application API: preparation
+  preflights and releases the static snapshot before name enrichment using a
+  caller-owned `EveLink`. The CLI retains output and resource ownership.
 - Market-order fetching now has an async application operation over
   caller-owned `EveArgusResources`, returning per-region results and optional
   typed progress events. It processes unique regions in order and stops after
@@ -235,7 +238,8 @@ responsibilities throughout):
 | Fetch: market history and orders | Network updates over caller-owned resources; static selection for history. Typed operations now exist. | Other adapters can consume the operations; no further extraction solely for symmetry. |
 | Fetch: universe prices, industry indices, corporation blueprints and jobs | ESI updates, optional scoped credentials and database reads are still orchestrated in commands. | Reusable result/count operations for server-triggered updates, preserving errors and resource ownership. |
 | Reports: history summary, PI operations, price summaries, hub trades, station trades, scrapmetal, industry | Read stored data and a release-pinned snapshot; typed collection APIs exist. CLI handles files, warnings, and formatting. | Reuse the collectors in future adapters. |
-| Reports: corporation blueprints and jobs | Commands select local snapshots and static data, then use ESI for name resolution and render files. | Separate collection from terminal/file output while keeping ESI ownership explicit. |
+| Reports: corporation blueprints | A two-stage API prepares release-pinned input and enriches with a caller-owned link. CLI handles output and owns its link. | Reuse the collector in future adapters. |
+| Reports: corporation jobs | Command selects local snapshots and static data, then uses ESI for name resolution and renders files. | Separate collection from terminal/file output while keeping ESI ownership explicit. |
 | Export: types and market groups | Commands read release-pinned static data, enrich and validate records, then write CSV. | Consider structured data APIs if needed by another consumer; retain CLI output and overwrite policy. |
 | Static | CLI coordinates release-changing `eve-sd` operations and derived-cache rebuilds under the dynamic write lock. | Extract mutation operations with the same locking and partial-publication error semantics before server use. |
 | Util and market | Util mounts companion CLIs; market currently has no commands. | Audit embedded context and update authority; avoid inventing unused operations. |

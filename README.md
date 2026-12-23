@@ -999,6 +999,23 @@ existing filename helper; generation time does not affect filenames. Use
 not errors or stale-data warnings. All formats render before writes begin;
 filesystem errors may still leave partial output and return a nonzero exit status.
 
+Python callers can prepare the snapshot before acquiring a link, then collect
+the report with their own `EveLink`:
+
+```python
+from pfmsoft.eve_argus.application.corporation_blueprints import (
+    collect_prepared_corporation_blueprints,
+    prepare_corporation_blueprints,
+)
+
+prepared = prepare_corporation_blueprints(settings, corporation_id=98196252)
+report = await collect_prepared_corporation_blueprints(prepared, esi_link=link)
+```
+
+Preparation owns and releases its static snapshot; an optional `on_selected`
+callback allows preflight before inventory is read. Name lookup uses the
+caller-owned link after the static lifecycle lock is released.
+
 ## Industry production report
 
 ```bash
