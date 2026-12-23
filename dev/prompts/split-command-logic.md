@@ -161,6 +161,14 @@ settings pattern.
   typed progress events. It processes unique regions in order and stops after
   a failed update or missing response. The CLI owns selection-file validation,
   resource lifetime, terminal reporting, and exit status.
+- Explicit market-history fetching now has a caller-owned-resource operation
+  for ordered regions and a shared set of type IDs. It exposes typed progress
+  events, per-region results, and aggregated totals; failure budgets remain
+  regional and cancellation waits for worker cleanup. The CLI now invokes this
+  operation, but static selection, active-type discovery, and the outer
+  region-specific selection orchestration are still CLI-owned and remain
+  extraction work. The maintained regression suite passes 1,236 tests with
+  the unrelated missing performance-proof script excluded.
 - After these two vertical slices, 1,229 tests pass when excluding the
   unrelated missing performance-proof script; targeted lint, formatting, and
   Pylance diagnostics pass.

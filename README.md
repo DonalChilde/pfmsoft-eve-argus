@@ -144,6 +144,29 @@ per processed region, stops on a failed update or missing response, and emits
 optional typed progress events. Inspect each result's update status and
 `order_count`; no terminal output or file export is performed.
 
+For explicitly selected history types, the same resource context supports
+regional bulk updates:
+
+```python
+from pfmsoft.eve_argus.application.market_history import fetch_market_history
+
+async with EveArgusResources(settings) as resources:
+    result = await fetch_market_history(
+        resources,
+        region_ids=(10000002, 10000043),
+        type_ids={34, 35},
+        compatibility_date=settings.compatibility_date,
+    )
+```
+
+Regions run in order with independent failure limits. Inspect `result.regions`
+and `result.totals` for updates, failures, cancellations, and unstarted work;
+optional typed events report regional starts, completed pairs, and finishes.
+The caller supplies type IDs: this operation does not discover active types or
+validate selections against static data. Those selection modes remain in the
+CLI. On cancellation, in-flight work is cleaned up before cancellation
+propagates.
+
 ## Planetary Industry operations and unit costs
 
 To generate the Planetary Industry report, run:

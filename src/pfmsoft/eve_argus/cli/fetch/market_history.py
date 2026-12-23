@@ -21,6 +21,13 @@ from rich.progress import (
     TimeElapsedColumn,
 )
 
+from pfmsoft.eve_argus.application.market_history import (
+    MarketHistoryEvent,
+    MarketHistoryPairCompleted,
+)
+from pfmsoft.eve_argus.application.market_history import (
+    fetch_market_history as fetch_market_history_operation,
+)
 from pfmsoft.eve_argus.cli.fetch._helpers import (
     report_market_history_failure,
     report_update_result,
@@ -42,7 +49,6 @@ from pfmsoft.eve_argus.eve_sde_msgspec.models import (
     TypesRecord,
 )
 from pfmsoft.eve_argus.fetch_esi import market_history_bulk as bulk
-from pfmsoft.eve_argus.fetch_esi.market_history import MarketHistoryUpdateResult
 from pfmsoft.eve_argus.fetch_esi.update import UpdateStatus
 from pfmsoft.eve_argus.helpers.market_groups import filter_type_ids_by_market_path
 from pfmsoft.eve_argus.helpers.type_materials import types_in_type_materials
@@ -543,10 +549,11 @@ async def _fetch_region_history(
         counts = dict.fromkeys(UpdateStatus, 0)
         completed = 0
 
-        def report(
-            region_id: int, type_id: int, result: MarketHistoryUpdateResult
-        ) -> None:
+        def report(event: MarketHistoryEvent) -> None:
             nonlocal completed
+            if not isinstance(event, MarketHistoryPairCompleted):
+                return
+            region_id, type_id, result = event.region_id, event.type_id, event.update
             completed += 1
             counts[result.status] += 1
             progress.update(
@@ -577,14 +584,14 @@ async def _fetch_region_history(
                     markup=False,
                 )
 
-        return await bulk.update_market_histories(
-            resources.esi_link,
-            resources.market_history_db_connection,
-            region_ids={region_id},
+        result = await fetch_market_history_operation(
+            resources,
+            region_ids=(region_id,),
             type_ids=type_ids,
-            on_result=report,
+            on_event=report,
             worker_count=options.worker_count,
             failure_limit=options.failure_limit,
             stale_after_days=options.stale_after_days,
             compatibility_date=compatibility_date,
         )
+        return result.regions[0].summary
