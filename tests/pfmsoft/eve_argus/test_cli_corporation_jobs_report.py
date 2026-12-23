@@ -1,5 +1,6 @@
 """Tests for stored corporation-job report CLI orchestration."""
 
+import asyncio
 import json
 import sqlite3
 from collections.abc import Iterator
@@ -13,6 +14,7 @@ import pytest
 from jinja2 import UndefinedError
 from typer.testing import CliRunner, Result
 
+from pfmsoft.eve_argus.application import corporation_jobs as operation
 from pfmsoft.eve_argus.cli import app
 from pfmsoft.eve_argus.cli.reports import corporation_jobs as command
 from pfmsoft.eve_argus.dynamic import util, write
@@ -55,7 +57,7 @@ def environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[CommandEnvironment]
         snapshot.records.return_value = []
         snapshot.market_groups.return_value = {}
         monkeypatch.setattr(
-            command,
+            operation,
             "open_snapshot",
             Mock(return_value=nullcontext(snapshot)),
             raising=False,
@@ -79,7 +81,7 @@ def environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[CommandEnvironment]
             )
 
         collector = AsyncMock(side_effect=collect_report)
-        monkeypatch.setattr(command, "collect_corporation_jobs_report", collector)
+        monkeypatch.setattr(operation, "collect_corporation_jobs_report", collector)
         yield CommandEnvironment(
             connection=connection,
             settings=settings,
@@ -115,6 +117,49 @@ def invoke(environment: CommandEnvironment, *args: str) -> Result:
     )
 
 
+def test_jobs_application_prepares_and_collects(
+    environment: CommandEnvironment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Prepare a pinned snapshot and enrich with the caller's link."""
+    save_snapshot(environment)
+    monkeypatch.setattr(
+        operation, "open_snapshot", Mock(return_value=nullcontext(environment.snapshot))
+    )
+    collector = environment.collector
+    monkeypatch.setattr(operation, "collect_corporation_jobs_report", collector)
+    selected = Mock()
+    prepared = operation.prepare_corporation_jobs(
+        environment.settings, corporation_id=98000001, on_selected=selected
+    )
+    selected.assert_called_once()
+    assert prepared.jobs.response_metadata_id == 1
+    link = Mock()
+    report = asyncio.run(
+        operation.collect_prepared_corporation_jobs(prepared, esi_link=link)
+    )
+    assert report.static_release_id == "20260101T000000Z"
+    assert collector.call_args.kwargs["esi_link"] is link
+
+
+def test_jobs_application_preflight_precedes_read(
+    environment: CommandEnvironment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Refusing the selected source prevents loading jobs."""
+    save_snapshot(environment)
+    monkeypatch.setattr(
+        operation, "open_snapshot", Mock(return_value=nullcontext(environment.snapshot))
+    )
+    reader = Mock()
+    monkeypatch.setattr(operation.dynamic_read, "corporation_industry_jobs", reader)
+    reject = Mock(side_effect=ValueError("preflight rejected"))
+    with pytest.raises(ValueError, match="preflight rejected"):
+        operation.prepare_corporation_jobs(
+            environment.settings, corporation_id=98000001, on_selected=reject
+        )
+    reader.assert_not_called()
+    environment.collector.assert_not_awaited()
+
+
 def test_latest_snapshot_writes_three_timestamped_files(
     environment: CommandEnvironment,
     tmp_path: Path,
@@ -141,8 +186,8 @@ def test_latest_snapshot_writes_three_timestamped_files(
     environment.collector.assert_awaited_once()
     assert environment.collector.call_args.kwargs["jobs"].response_metadata_id == 1
     assert environment.snapshot.records.call_args_list == [
-        call("types", converter=command.converters.types),
-        call("industryActivities", converter=command.converters.industryActivities),
+        call("types", converter=operation.converters.types),
+        call("industryActivities", converter=operation.converters.industryActivities),
     ]
 
 

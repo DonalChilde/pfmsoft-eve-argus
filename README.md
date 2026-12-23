@@ -1264,6 +1264,21 @@ with their IDs preserved. Lookup errors are reported rather than hidden.
 Name-resolution diagnostics remain in JSON and application logs, but are not
 printed by the CLI or included as warnings in Markdown.
 
+Python callers can prepare a snapshot, then enrich it with a caller-owned link:
+
+```python
+from pfmsoft.eve_argus.application.corporation_jobs import (
+    collect_prepared_corporation_jobs,
+    prepare_corporation_jobs,
+)
+
+prepared = prepare_corporation_jobs(settings, corporation_id=98196252)
+report = await collect_prepared_corporation_jobs(prepared, esi_link=link)
+```
+
+The optional `on_selected` callback allows preflight before jobs are read.
+Preparation releases its static snapshot before name lookup begins.
+
 The destination directory is created when necessary. All three files use the stem
 `corporation-jobs-<corporation_id>-<file_safe_received_at>`, where `received_at` is
 the source snapshot's timestamp, not report generation time. For example:
