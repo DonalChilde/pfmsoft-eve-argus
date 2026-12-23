@@ -10,6 +10,51 @@ those same capabilities.
 This work should establish stable internal boundaries first. It does not need
 to implement the web server or choose its HTTP framework.
 
+## Resume handoff (2026-12-23)
+
+The CLI-to-application API extraction and companion integration described in
+the progress section are implemented. The `diskcache-oxide` dependency and
+project skill are committed, but Argus's proposed derived-data and market
+summary caches are **not implemented**. The future server is also not
+implemented. Older starting-point observations, phase descriptions and the
+superseded split-app/managed-mode proposals below are historical context, not
+instructions to repeat completed migrations.
+
+Next work:
+
+1. Read the `diskcache-oxide` section below and the project skill in
+   `.github/skills/diskcache-oxide/SKILL.md`. Prototype the derived
+   market-group cache first; preserve the documented lifecycle, validation and
+   out-of-band mutation limitations. Compare real cache and `msgspec`
+   round-trip performance against the existing measurements before choosing a
+   replacement.
+2. Prototype market-history and market-order summary caching with correct
+   source identities, date windows, provenance and invalidation. Evaluate
+   `msgspec` models for the candidate values, rather than converting unrelated
+   dataclasses.
+3. Implement and test only the approaches that meet the documented contracts;
+   update maintained documentation and commit bounded steps. The future server
+   remains a later adapter, not part of these cache prototypes.
+
+Last integrated validation on this machine: 1,301 passed with
+`uv run --no-sync pytest -q --ignore=tests/test_market_order_summary_performance_proof.py`.
+The excluded test imports a missing experimental proof script. Repository-wide
+formatting passed; Ruff reported 28 pre-existing violations in unchanged files.
+Re-run relevant checks on the new machine rather than assuming this baseline
+still applies. Python `>=3.15` is required. Ask before installing or syncing
+dependencies; use the project `.venv` and `uv run --no-sync` once set up.
+Use `dev/tmp` for scratch data.
+
+Generated SDE models are tracked in `src/pfmsoft/eve_argus/eve_sde_msgspec`;
+the previously populated local static database and local application settings
+are not part of the repository handoff. On another machine, initialize and
+populate its own database through `eve-argus static` commands before workflows
+that need static data. Never copy credentials or assume local application data
+is present. Direct `util eve-sd db` mutations bypass Argus lifecycle
+coordination; prefer `eve-argus static sync`, and report actionable recovery
+errors for detected inconsistencies. Concurrent out-of-band changes are not
+guaranteed safe.
+
 ## Settled decisions
 
 - Existing application data has already been deleted. This is a fresh-start,
@@ -34,7 +79,7 @@ to implement the web server or choose its HTTP framework.
   error suggesting updating to the latest SDE release; do not silently switch
   models, fall back to untyped records, or automatically change the database.
 
-## Current starting point
+## Original starting point (historical)
 
 - The package already separates much of its domain work into modules such as
   `fetch_esi`, `market_history`, `dynamic`, `calculations`, and `reports`.
@@ -55,7 +100,10 @@ Treat these as initial observations, not a requirement to reorganize every
 module. Confirm actual dependencies and ownership while inventorying each
 command.
 
-### Family-app refactor update
+### Original family-app refactor observations (historical)
+
+These observations describe the pre-migration state. Current implementation
+and progress are summarized above and in the implementation progress section.
 
 The `eve-link`, `eve-sd`, and `eve-auth` refactors provide newer examples for
 this work. `eve-argus` now directly depends on `pfmsoft-eve-link>=0.5.0`;
@@ -148,7 +196,7 @@ settings pattern.
 - Focused bootstrap/settings/static tests and report/export regression tests
   pass. Invalid generated-record validation recommends the latest SDE;
   mismatched derived caches recommend `eve-argus static sync`.
-- Integrated validation: 1,219 tests pass with
+- Earlier integrated validation: 1,219 tests passed with
   `uv run --no-sync pytest --ignore=tests/test_market_order_summary_performance_proof.py`.
   The excluded experimental acceptance tests reference a missing proof script
   and remain an unrelated baseline failure. Changed Python files pass Ruff;
@@ -865,7 +913,11 @@ resources. Keep HTTP request/response models and server concerns outside the
 domain layer. Define concurrency and long-running task behavior before
 exposing operations that fetch substantial datasets.
 
-## Decisions to resolve
+## Decisions to resolve or revisit
+
+The migration and ownership decisions recorded above are settled. The
+following original questions remain context for future work; do not redo
+completed migrations or treat resolved decisions as blockers.
 
 - Which initial operations are required by both the CLI and the server?
 - Which data loads are expensive enough to merit reuse, and what invalidates
