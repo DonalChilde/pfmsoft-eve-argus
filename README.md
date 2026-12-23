@@ -1033,6 +1033,22 @@ region/type's latest completed stored date; missing days are shown and volume is
 divided by ten. History is stale when its receipt is older than `--history-stale`
 days (default 7), irrespective of expiry. Regional history is not hub-local.
 
+Python callers can collect the structured report without writing files:
+
+```python
+from pfmsoft.eve_argus.application.industry import IndustryOptions, collect_industry_report
+
+report = collect_industry_report(
+    settings, corporation_id=98196252, system_id=30000142,
+    options=IndustryOptions(selection="owned"),
+)
+```
+
+Option rates and the build cutoff are fractions, not percentages. The report
+includes its inputs, source metadata, warnings, and plans. Input collection owns
+and closes the release-pinned snapshot before calculation; optional synchronous
+events report reading and calculation progress.
+
 The fixed strategies buy all direct inputs or manufacture supported subassemblies.
 The third strategy, `buy-build-inputs`, mixes purchased and manufactured inputs.
 Make-all and mixed strategies are omitted when there are no expandable inputs.

@@ -14,8 +14,8 @@ import msgspec
 import pytest
 from typer.testing import CliRunner
 
+from pfmsoft.eve_argus.application._industry_inputs import read_inputs
 from pfmsoft.eve_argus.cli import app
-from pfmsoft.eve_argus.cli.reports._industry_inputs import read_inputs
 from pfmsoft.eve_argus.dynamic import read as dynamic_read
 from pfmsoft.eve_argus.dynamic.models import MarketsPricesResponse
 from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings, get_settings
@@ -228,6 +228,67 @@ def paths(
                 (f"2026-01-{day:02}",),
             )
     return paths
+
+
+def test_industry_application_collects_selected_report(paths: DatabasePaths) -> None:
+    """Collect a release-pinned report with selection and calculation options."""
+    from pfmsoft.eve_argus.application.industry import (
+        IndustryCalculating,
+        IndustryEvent,
+        IndustryOptions,
+        IndustryReading,
+        collect_industry_report,
+    )
+
+    events: list[IndustryEvent] = []
+    report = collect_industry_report(
+        paths.settings(),
+        corporation_id=7,
+        system_id=999,
+        options=IndustryOptions(
+            product_ids=(100,), sales_tax_rate=Decimal("0.05"), build_pi=False
+        ),
+        generated_at=NOW,
+        on_event=events.append,
+    )
+    assert report.data.static_release_id == "20260101T000000Z"
+    assert report.data.system_name == "Low security"
+    assert {plan.type_id for plan in report.plans} == {100}
+    assert report.sales_tax_rate == Decimal("0.05")
+    assert report.generated_at == NOW
+    assert [type(event) for event in events] == [IndustryReading, IndustryCalculating]
+    with sqlite3.connect(paths.dynamic, timeout=0) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        writer.rollback()
+
+
+def test_industry_application_releases_snapshot_before_calculation(
+    paths: DatabasePaths,
+) -> None:
+    """Calculation callbacks run after the static lifecycle lock is released."""
+    from pfmsoft.eve_argus.application.industry import (
+        IndustryCalculating,
+        IndustryEvent,
+        IndustryOptions,
+        collect_industry_report,
+    )
+
+    def check_lock(event: IndustryEvent) -> None:
+        if isinstance(event, IndustryCalculating):
+            with sqlite3.connect(paths.dynamic, timeout=0) as writer:
+                writer.execute("BEGIN IMMEDIATE")
+                writer.rollback()
+            raise RuntimeError("cancelled")
+
+    with pytest.raises(RuntimeError, match="cancelled"):
+        collect_industry_report(
+            paths.settings(),
+            corporation_id=7,
+            system_id=999,
+            options=IndustryOptions(product_ids=(100,)),
+            generated_at=NOW,
+            on_event=check_lock,
+        )
 
 
 def test_snapshot_scopes_and_selected_system(paths: DatabasePaths) -> None:

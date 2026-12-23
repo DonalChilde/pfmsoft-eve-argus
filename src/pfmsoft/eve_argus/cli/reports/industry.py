@@ -12,11 +12,14 @@ from jinja2 import TemplateError
 from pfmsoft.eve_sd.errors import SdeError
 from rich.console import Console
 
+from pfmsoft.eve_argus.application.industry import (
+    IndustryEvent,
+    IndustryOptions,
+    IndustryReading,
+    collect_industry_report,
+)
 from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
-from pfmsoft.eve_argus.cli.reports._industry_inputs import read_inputs
 from pfmsoft.eve_argus.helpers.file_safe_string import file_safe_string
-from pfmsoft.eve_argus.helpers.timing import log_timing_block
-from pfmsoft.eve_argus.reports.industry import build_report
 from pfmsoft.eve_argus.reports.industry_render import write_reports
 
 logger = logging.getLogger(__name__)
@@ -160,30 +163,28 @@ def industry(
     generated_at = datetime.now(UTC)
     timestamp = file_safe_string(generated_at.isoformat())
     destination = to / f"industry-{resolved_id}-{system_id}-{timestamp}"
+
+    def report_progress(event: IndustryEvent) -> None:
+        if isinstance(event, IndustryReading):
+            messenger.print(
+                "Reading stored industry and market snapshots...", markup=False
+            )
+        else:
+            messenger.print("Calculating production estimates...", markup=False)
+
     try:
-        messenger.print("Reading stored industry and market snapshots...", markup=False)
-        with log_timing_block(
-            logger=logger, label="industry.read_inputs", level=logging.INFO
-        ):
-            data, selected = read_inputs(
-                settings,
-                corporation_id=resolved_id,
-                system_id=system_id,
-                generated_at=generated_at,
+        report = collect_industry_report(
+            settings,
+            corporation_id=resolved_id,
+            system_id=system_id,
+            generated_at=generated_at,
+            on_event=report_progress,
+            options=IndustryOptions(
                 product_ids=tuple(type_id or ()),
                 selection="owned" if owned else "not-owned" if not_owned else "sample",
                 me=me,
                 te=te,
                 history_stale_days=history_stale,
-                build_pi=build_pi,
-            )
-        messenger.print("Calculating production estimates...", markup=False)
-        with log_timing_block(
-            logger=logger, label="industry.build_report", level=logging.INFO
-        ):
-            report = build_report(
-                data,
-                product_ids=selected,
                 sales_tax_rate=rates[0] / 100,
                 broker_fee_rate=rates[1] / 100,
                 transportation_factor=transport_factor,
@@ -191,8 +192,9 @@ def industry(
                 build_pi=build_pi,
                 pi_p1_p2_tax=pi_rates[0] / 100,
                 pi_p2_p4_tax=pi_rates[1] / 100,
-                generated_at=generated_at,
-            )
+            ),
+        )
+        data = report.data
         for warning in data.warnings:
             errors.print(f"Warning: {warning}", markup=False)
         for source in data.sources:

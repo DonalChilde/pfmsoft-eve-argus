@@ -14,9 +14,9 @@ import pytest
 from markdown_it import MarkdownIt
 from typer.testing import CliRunner
 
+from pfmsoft.eve_argus.application import industry as industry_application
+from pfmsoft.eve_argus.application._industry_inputs import select_bpo_products
 from pfmsoft.eve_argus.cli import app
-from pfmsoft.eve_argus.cli.reports import industry as command
-from pfmsoft.eve_argus.cli.reports._industry_inputs import select_bpo_products
 from pfmsoft.eve_argus.pi.catalog import load_catalog
 from pfmsoft.eve_argus.pi.models import Tier
 from pfmsoft.eve_argus.reports import industry_render
@@ -464,7 +464,7 @@ def test_pi_cli_enables_supply_and_passes_factory_rates(
     """The CLI must pass opt-in collection and both independent rate settings."""
     pi_inputs.static_release_id = "20260101T000000Z"
     read = Mock(return_value=(pi_inputs, (2,)))
-    monkeypatch.setattr(command, "read_inputs", read)
+    monkeypatch.setattr(industry_application, "read_inputs", read)
     settings = Mock(spec=EveArgusSettings)
     settings.corporation_id = 7
     settings.argus_dynamic_database = tmp_path / "dynamic"
@@ -546,7 +546,7 @@ def test_cli_generates_linked_outputs_and_keeps_warnings(
     """Use selected settings and options to render one timestamped artifact set."""
     mixed_inputs.warnings.append("Synthetic warning")
     read = Mock(return_value=(mixed_inputs, (2,)))
-    monkeypatch.setattr(command, "read_inputs", read)
+    monkeypatch.setattr(industry_application, "read_inputs", read)
     formatter = Mock(wraps=industry_render.format_markdown)
     monkeypatch.setattr(industry_render, "format_markdown", formatter)
     caplog.set_level(logging.INFO)

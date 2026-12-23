@@ -8,7 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from pfmsoft.eve_argus.cli.reports._industry_inputs import read_inputs
+from pfmsoft.eve_argus.application._industry_inputs import read_inputs
 from pfmsoft.eve_argus.dynamic.util import load_table_definitions
 from pfmsoft.eve_argus.settings import EveArgusSettings, get_settings
 

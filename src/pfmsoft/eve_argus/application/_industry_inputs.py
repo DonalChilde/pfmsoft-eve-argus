@@ -1,4 +1,4 @@
-"""Read-only Argus snapshot adapters for industry reports."""
+"""Read-only Argus snapshot inputs for industry reports."""
 
 import sqlite3
 from contextlib import ExitStack
