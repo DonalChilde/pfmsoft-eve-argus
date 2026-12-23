@@ -18,6 +18,11 @@ to implement the web server or choose its HTTP framework.
 - Embed `eve-link` under the Argus application directory using the family
   app pattern. The canonical static database location is defined by that
   embedded `eve-link` app's `eve_sd_settings`, not independently by Argus.
+  This is a dedicated database for the embedded app, so sharing it with
+  independently installed applications is not a requirement.
+- The dedicated database removes the original need to introduce an `eve-sd`
+  managed mode solely to control sharing. A future market-app split must
+  establish its own integration needs rather than assuming this mode exists.
 - Package generated `msgspec` models and converters with Argus. Schema changes
   requiring new models also require updating affected Argus code and tests
   and publishing an Argus point release.
@@ -78,12 +83,9 @@ use the new public APIs, preserving request, authentication, rate-limit, and
 error behavior, and verify it with targeted tests. Avoid planning around the
 former API or assuming the current source already runs against it.
 
-The earlier proposed `EveSDSettings.managed_mode` remains a proposal, not a
-completed feature: the inspected `eve-sd` settings do not define that field.
-Its settings-driven database factory currently returns a public `SdeDatabase`
-with direct path-based construction and mutation methods. The proposed issue
-below must account for both paths rather than assuming a settings flag alone
-enforces all mutations.
+The earlier proposed `EveSDSettings.managed_mode` is not a current requirement
+or an available feature. The historical issue draft below records the former
+shared-database proposal; do not assume a settings flag enforces mutations.
 
 EVE Online's revised static-data distribution provides schemas and incremental
 updates. Adapt Argus's import and update workflow to the new `eve-sd`
@@ -194,8 +196,8 @@ settings pattern.
 - The standalone CLI supplies the same nested settings snapshots to mounted
   companion CLIs. `util eve-sd db` still exposes direct mutations, including
   sync, rollback, and retention; those bypass Argus lifecycle coordination.
-  Keep this bootstrap surface documented and address restrictions through the
-  proposed managed-mode work rather than claiming it is currently enforced.
+  A dedicated database does not eliminate this internal consistency concern;
+  keep the limitation documented without assuming managed mode is its remedy.
 - Market-order fetching now has an async application operation over
   caller-owned `EveArgusResources`, returning per-region results and optional
   typed progress events. It processes unique regions in order and stops after
@@ -217,8 +219,7 @@ settings pattern.
   missing performance-proof script. Repository-wide formatting passes;
   repository-wide Ruff reports 28 pre-existing violations in unchanged files.
   Targeted lint and Pylance diagnostics pass.
-- Market-app extraction, managed-mode support, and the future server adapter
-  remain later work.
+- Market-app extraction and the future server adapter remain later work.
 
 ### Early prerequisite: working embedded static-data CLI and generated models
 
@@ -245,8 +246,8 @@ to complete every fetch/report refactor first.
 Validate command wiring with mocked external services and controlled fixtures.
 Use the working embedded CLI for the actual dataset/model preparation when
 undertaking implementation, with explicit destination and overwrite policy.
-Keep static update authority with the parent; this bootstrap must not grant
-managed market-app consumers permission to update the shared database.
+Use Argus's coordinated lifecycle for updates that affect its derived cache;
+the mounted companion CLI does not currently enforce that coordination.
 
 ### 1. Inventory command responsibilities
 
@@ -261,7 +262,7 @@ responsibilities throughout):
 | Reports: corporation blueprints and jobs | Two-stage APIs prepare release-pinned input and enrich with a caller-owned link. CLI handles output and owns its link. | Reuse the collectors in future adapters. |
 | Export: types and market groups | Commands use `open_snapshot` for typed release-pinned records; remaining shaping and file writing are export presentation. | Add a structured enriched export only for a demonstrated consumer. |
 | Static | Application operations coordinate `eve-sd` releases and derived-cache rebuilds under the dynamic write lock. | Reuse the operations in future adapters and retain Argus as update authority. |
-| Util and market | Util mounts companion CLIs with nested settings; direct embedded eve-sd mutations bypass Argus coordination. Market currently has no commands. | Keep direct-mutation limitation explicit; resolve managed-consumer enforcement upstream. |
+| Util and market | Util mounts companion CLIs with nested settings; direct embedded eve-sd mutations bypass Argus coordination. Market currently has no commands. | Keep the direct-mutation limitation explicit; address lifecycle coordination separately from database sharing. |
 
 Use the inventory to identify concrete extraction targets. Do not move code
 only to make directory names look uniform. Prioritize fetch and report flows
@@ -540,8 +541,9 @@ types per report, at the cost of coordinated rebuilds and recovery when
 publication partially succeeds. The parent owns invalidation under the static
 lifecycle lock; sync, rollback, and staged reset rebuild or validate it.
 An independent full static-data copy is not justified by these measurements.
-Future split apps need a shared read-only derived-data provider or their own
-explicitly managed cache; neither should access Argus's private tables directly.
+If future split apps need this derived data, supply it through an explicit
+provider or their own cache; they should not access Argus's private tables
+directly.
 Revisit the cache decision with representative concurrent workloads before
 introducing a long-lived server cache.
 
@@ -562,9 +564,10 @@ Then compare the costs and benefits of:
 
 If a split is justified, define database ownership, initialization,
 backups, settings discovery, and how reports
-locate the stores before moving files or changing defaults. The static
-database can be a shared read-only dependency, but its release/snapshot
-consistency must be explicit.
+locate the stores before moving files or changing defaults. Determine whether
+integrated market apps need a static-data provider or their own embedded
+database; do not assume cross-application database sharing. Any static data
+they consume must have explicit release and snapshot consistency.
 
 Decide ESI cache ownership separately from database ownership. Inspect
 `eve-link` cache persistence, locking/concurrency behavior, invalidation, and
@@ -601,14 +604,14 @@ types during implementation, but preserve these boundaries:
   scope; do not share live SQLite connections between the two apps. Progress
   can be exposed through a typed optional callback/event contract, not a
   `Console` dependency.
-- Static data is supplied through a small read-only provider/snapshot
-  interface. A snapshot identifies its `release_id` and provides the static
-  lookups needed for region/type selection and summaries. The interface must
-  give a coherent view of static records and release-dependent derived data;
-  consumers should not reach into `eve-argus`'s dynamic database to obtain
-  derived market groups.
+- If static data is supplied through a provider, use a small read-only
+  provider/snapshot interface. A snapshot identifies its `release_id` and
+  provides the static lookups needed for region/type selection and summaries.
+  The interface must give a coherent view of static records and
+  release-dependent derived data; consumers should not reach into
+  `eve-argus`'s dynamic database to obtain derived market groups.
 
-Illustrative usage (names are provisional):
+Illustrative provider-based usage (names and integration are provisional):
 
 ```python
 async with MarketHistoryApplication.open(
@@ -625,56 +628,31 @@ and result conventions with order-specific request/result models. Both may be
 used by the CLI or by a future server without either caller needing to know
 database table layouts.
 
-#### Parent-managed static database mode
+#### Static database ownership
 
-Have each market app's `Settings` explicitly select managed static data,
-provisionally with `managed_static_data: bool`. In integrated `eve-argus`
-deployments, enable it for both apps, pass the canonical static-data
-configuration from the parent, and propagate the setting through the
-`eve-link`/`eve-sd` settings chain once supported. `EveSDSettings.managed_mode`
-is a proposed name, not a currently available setting. Do not let either child
-infer a private static database location. In this mode:
+The embedded `eve-link` owns a dedicated `eve-sd` database for Argus. A
+parent-managed flag in future market apps and an upstream `eve-sd` managed mode
+are not required merely to avoid sharing with independently installed apps.
+If market apps are split out, determine their actual integration and static
+data needs before selecting a provider or database arrangement.
 
-- the market apps may read static data but must not initialize, download,
-  synchronize, reset, roll back, or otherwise mutate it;
-- the `eve-sd` public API and CLI enforce managed mode for their mutating
-  operations within the managed consumer interface, rather than relying only
-  on market-app command hiding;
-- the static-data provider opens a coherent read snapshot and coordinates
-  with the parent's static-update lifecycle, including any release-dependent
-  derived data required by market operations;
-- a missing or invalid parent-provided static-data location is an explicit
-  configuration error, not a reason to create a child-local database or fall
-  back silently;
-- static lifecycle commands are absent or fail clearly as unsupported in the
-  child apps. `eve-argus` remains the sole update owner for that shared
-  instance.
-
-When the flag is disabled for standalone use, a market app may use a
-documented app-local static database with normal `eve-sd` lifecycle
-operations. The parent must use a separate managing configuration/API for
-static updates; consumer settings in managed mode must not silently grant
-themselves update authority. Make the mode and path visible in
-settings/diagnostics so users can tell which app owns updates. Managed mode is
-an application-level guard against accidental mutation, not a substitute for
-appropriate filesystem permissions. Sharing means sharing the canonical
-database/provider and update authority, not sharing open connections.
-
-The `eve-sd` provider should own static database access and release identity.
-Its proposed managed consumer interface must define read-only access and
-snapshot consistency. An `eve-argus` adapter may add Argus-specific derived
-data and lifecycle coordination. The current Argus snapshot combines `eve-sd`
-records with release-pinned derived market-group data and a lifecycle lock;
-preserve that consistency without requiring child apps to know Argus-private
-storage paths.
+The current Argus snapshot combines `eve-sd` records with release-pinned
+derived market-group data under a lifecycle lock. Direct mutations through the
+mounted `util eve-sd db` commands bypass that coordination. Keep using the
+Argus static lifecycle operations for coordinated updates; the dedicated
+database does not itself enforce this.
 
 ### Proposed `eve-sd` issue
 
-**Status:** Proposal only; not filed. Keep this issue draft synchronized with
-the refactor. Update its scope, acceptance criteria, and dependency/version
-notes when implementation establishes the actual `eve-sd` API or reveals
-additional shared-static-data requirements. Mark an item complete only after
-the corresponding behavior is implemented and tested.
+**Status:** Superseded historical proposal; not filed. The dedicated embedded
+database removes the original sharing premise, so managed mode and the
+checklist below are not current requirements. Keep this section as a record;
+revisit it only if a concrete future integration establishes a need. Direct
+embedded CLI mutations bypassing Argus coordination remain a separate issue,
+not evidence that this proposed upstream solution is necessary.
+
+The following is the prior draft, retained for context rather than as an
+active specification:
 
 **Current baseline:** The inspected `eve-sd` 0.6.2 source has
 settings-driven `open_sde_database()` and `init_sde_database()` factories,
@@ -731,7 +709,7 @@ market-app APIs themselves. `eve-argus` remains responsible for adapting
 Argus-derived data to the static snapshot and for deciding how its owner
 coordinates updates.
 
-**Refactor tracking checklist:**
+**Historical checklist (not active work):**
 
 - [ ] Confirm the `EveSDSettings.managed_mode` name and configuration shape
       with the `eve-sd` maintainers.
@@ -775,15 +753,14 @@ exposing operations that fetch substantial datasets.
 - Should the two market stores become separate apps?
 - What should the market apps' public request/result APIs be, and which read
   and summary operations are in their first release?
-- What is the exact parent-managed static-data flag, how is its required
-  provider/path supplied, and which static operations does it disable?
-- What managed-mode settings and snapshot contract must `eve-sd` provide, and
-  what package version will expose that contract?
+- If market apps are split out, how should their static-data needs be supplied
+  without assuming they share the embedded database?
 - Where should the coherent static snapshot and release-dependent derived
   data API live?
 - Can multiple apps safely share the `eve-link` cache, or should each own its
   own cache?
-- How should the managing app select and update the shared static release?
+- How should direct embedded `eve-sd` mutations be coordinated with Argus's
+  release-dependent cache?
 
 Record each decision with its rationale and revisit it only when new evidence
 changes the trade-off; avoid blocking the initial API extraction on decisions
@@ -809,9 +786,6 @@ that are not yet needed.
   release, including after rollback to an incompatible older schema.
 - No command that needs a reusable companion capability depends on another
   package's CLI internals or on an undocumented `eve-argus` directory layout.
-- In parent-managed mode, both market apps read the configured shared static
-  snapshot and cannot mutate it or silently create a private fallback;
-  `eve-sd` enforces the same restriction through its public API and CLI.
 - Any data-store split has documented ownership and initialization and tested
   behavior before it becomes the default.
 - The resulting package boundaries support a future server adapter without
