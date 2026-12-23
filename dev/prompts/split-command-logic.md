@@ -186,6 +186,15 @@ settings pattern.
 - Static lifecycle operations now have reusable typed APIs that preserve the
   dynamic lock, staged reset, cache rebuild, and partial-publication errors.
   CLI-specific source warnings and JSON/progress output remain in the CLI.
+- Export collection was reviewed: reusable release-pinned typed records and
+  derived groups already exist via `open_snapshot`; the remaining row shaping
+  is export presentation. No additional public export API is needed until a
+  consumer requires that specific enriched shape.
+- The standalone CLI supplies the same nested settings snapshots to mounted
+  companion CLIs. `util eve-sd db` still exposes direct mutations, including
+  sync, rollback, and retention; those bypass Argus lifecycle coordination.
+  Keep this bootstrap surface documented and address restrictions through the
+  proposed managed-mode work rather than claiming it is currently enforced.
 - Market-order fetching now has an async application operation over
   caller-owned `EveArgusResources`, returning per-region results and optional
   typed progress events. It processes unique regions in order and stops after
@@ -248,9 +257,9 @@ responsibilities throughout):
 | Fetch: universe prices, industry indices, corporation blueprints and jobs | Caller-owned-resource APIs return ESI update outcomes and new record counts. CLI resolves credential defaults and reports outcomes. | Reuse the operations in future adapters. |
 | Reports: history summary, PI operations, price summaries, hub trades, station trades, scrapmetal, industry | Read stored data and a release-pinned snapshot; typed collection APIs exist. CLI handles files, warnings, and formatting. | Reuse the collectors in future adapters. |
 | Reports: corporation blueprints and jobs | Two-stage APIs prepare release-pinned input and enrich with a caller-owned link. CLI handles output and owns its link. | Reuse the collectors in future adapters. |
-| Export: types and market groups | Commands read release-pinned static data, enrich and validate records, then write CSV. | Consider structured data APIs if needed by another consumer; retain CLI output and overwrite policy. |
+| Export: types and market groups | Commands use `open_snapshot` for typed release-pinned records; remaining shaping and file writing are export presentation. | Add a structured enriched export only for a demonstrated consumer. |
 | Static | Application operations coordinate `eve-sd` releases and derived-cache rebuilds under the dynamic write lock. | Reuse the operations in future adapters and retain Argus as update authority. |
-| Util and market | Util mounts companion CLIs; market currently has no commands. | Audit embedded context and update authority; avoid inventing unused operations. |
+| Util and market | Util mounts companion CLIs with nested settings; direct embedded eve-sd mutations bypass Argus coordination. Market currently has no commands. | Keep direct-mutation limitation explicit; resolve managed-consumer enforcement upstream. |
 
 Use the inventory to identify concrete extraction targets. Do not move code
 only to make directory names look uniform. Prioritize fetch and report flows
@@ -657,6 +666,9 @@ by its market-history and market-orders apps. Those apps still need read access
 to static records, but must not independently initialize or change the shared
 database. Hiding update commands in the market apps alone would not prevent
 mutation through the mounted `eve-sd` CLI or its public Python APIs.
+The current Argus `util eve-sd db` mount exposes sync, rollback, and retention
+directly; these do not acquire Argus's lifecycle lock or rebuild its derived
+cache. Managed consumers must not gain these paths through mounted commands.
 
 **Proposed scope:**
 
