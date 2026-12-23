@@ -5,7 +5,7 @@ import json
 import sqlite3
 from contextlib import closing, nullcontext
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 from pfmsoft.eve_sd import SdeDatabase
@@ -134,6 +134,48 @@ def test_static_application_reports_published_release_on_rebuild_failure(
     create_static(settings, tenant="tranquility", source=lambda _: nullcontext(first))
     with pytest.raises(ValueError, match=rf"now at release {broken.name}"):
         sync_static(settings, source=lambda _: nullcontext(broken))
+
+
+@pytest.mark.parametrize("download", [False, True])
+def test_static_cli_source_and_progress(
+    settings: EveArgusSettings, tmp_path: Path, download: bool
+) -> None:
+    """Keep local warnings, owned clients, progress, and JSON on their streams."""
+    from pfmsoft.eve_sd.models import DownloadProgress
+
+    from pfmsoft.eve_argus.application.static import StaticReleaseInfo
+
+    source = tmp_path / "source"
+    source.mkdir()
+    client = Mock()
+    client.__enter__ = Mock(return_value=client)
+    client.__exit__ = Mock(return_value=False)
+
+    def create(*_args: object, **kwargs: object) -> StaticReleaseInfo:
+        factory = kwargs["source"]
+        progress = kwargs["progress"]
+        assert callable(factory) and callable(progress)
+        with factory("tranquility") as selected:
+            assert selected == (client if download else source)
+        progress(
+            DownloadProgress(dataset="types", asset_type="schema", completed=1, total=2)
+        )
+        return StaticReleaseInfo(
+            database="db", tenant="tranquility", release_id="release"
+        )
+
+    with (
+        patch("pfmsoft.eve_argus.cli.static.SdeClient", return_value=client),
+        patch("pfmsoft.eve_argus.cli.static.create_static", side_effect=create),
+    ):
+        args = ("--download",) if download else ("--from", str(source))
+        result = _invoke(settings, "create", *args, "--indent", "-1")
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["release_id"] == "release"
+    assert "[1/2] types (schema)" in result.stderr
+    assert ("tenant cannot be verified" in result.stderr) is not download
+    if download:
+        client.__exit__.assert_called_once()
 
 
 def test_init_creates_empty_argus_database(settings: EveArgusSettings) -> None:

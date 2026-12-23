@@ -1,17 +1,15 @@
 """Commands for working with the Argus static data database."""
 
+from collections.abc import Generator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Annotated
 
+import msgspec
 import typer
-from pfmsoft.eve_sd.cli.output import (
-    DEFAULT_INDENT,
-    IndentOption,
-    report_errors,
-    show_download_progress,
-    write_json,
-)
-from pfmsoft.eve_sd.cli.storage import SourceOption, release_source
+from pfmsoft.eve_sd import SdeClient
+from pfmsoft.eve_sd.errors import SdeError
+from pfmsoft.eve_sd.models import DownloadProgress
 
 from pfmsoft.eve_argus.application.static import (
     create_static,
@@ -27,6 +25,64 @@ app = typer.Typer(
     no_args_is_help=True,
     help="Commands for working with static data sets.",
 )
+
+IndentOption = Annotated[
+    int,
+    typer.Option(
+        "--indent",
+        help="JSON indentation; 0 for one line, negative for compact output.",
+    ),
+]
+SourceOption = Annotated[
+    Path | None,
+    typer.Option(
+        "--from", file_okay=False, help="Previously downloaded release directory."
+    ),
+]
+DEFAULT_INDENT = 2
+
+
+@contextmanager
+def report_errors() -> Generator[None]:
+    """Report expected static lifecycle failures as CLI errors."""
+    try:
+        yield
+    except (SdeError, OSError, ValueError) as error:
+        typer.echo(f"Error: {error}", err=True)
+        raise typer.Exit(code=1) from error
+
+
+def show_download_progress(progress: DownloadProgress) -> None:
+    """Show the number of completed download assets on stderr."""
+    typer.echo(
+        f"[{progress.completed}/{progress.total}] {progress.dataset} ({progress.asset_type})",
+        err=True,
+    )
+
+
+def write_json(value: object, *, indent: int) -> None:
+    """Render a result as JSON on stdout."""
+    encoded = msgspec.json.encode(value)
+    if indent >= 0:
+        encoded = msgspec.json.format(encoded, indent=indent)
+    typer.echo(encoded.decode("utf-8"))
+
+
+@contextmanager
+def release_source(
+    tenant: str, *, directory: Path | None
+) -> Generator[Path | SdeClient]:
+    """Provide a local release or an owned download client."""
+    if directory is not None:
+        typer.echo(
+            "Warning: The download's tenant cannot be verified. "
+            f"Ensure it matches the target tenant {tenant!r}.",
+            err=True,
+        )
+        yield directory
+    else:
+        with SdeClient(tenant=tenant) as client:
+            yield client
 
 
 def _require_source(*, download: bool, source: Path | None) -> None:

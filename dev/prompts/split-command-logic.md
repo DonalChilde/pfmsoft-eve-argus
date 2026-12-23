@@ -185,7 +185,8 @@ settings pattern.
   outside the application layer.
 - Static lifecycle operations now have reusable typed APIs that preserve the
   dynamic lock, staged reset, cache rebuild, and partial-publication errors.
-  CLI-specific source warnings and JSON/progress output remain in the CLI.
+  CLI-specific source warnings and JSON/progress output remain in Argus's CLI,
+  without importing `eve-sd` CLI helpers.
 - Export collection was reviewed: reusable release-pinned typed records and
   derived groups already exist via `open_snapshot`; the remaining row shaping
   is export presentation. No additional public export API is needed until a
@@ -212,7 +213,7 @@ settings pattern.
   terminal progress, and failure reporting. Discovery `ValueError`, `OSError`,
   and `RuntimeError` failures are reported per region; other exceptions
   propagate instead of being treated as recoverable discovery failures.
-- After station-trade extraction, 1,270 tests pass when excluding the
+- Integrated validation: 1,299 tests pass when excluding the
   unrelated missing performance-proof script; targeted lint, formatting, and
   Pylance diagnostics pass.
 - Market-app extraction, managed-mode support, and the future server adapter
