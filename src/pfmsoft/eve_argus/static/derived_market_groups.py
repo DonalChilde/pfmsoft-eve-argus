@@ -1,9 +1,13 @@
 """Derive market-group paths and published type membership from SDE records."""
 
-import json
+from __future__ import annotations
+
+import hashlib
+import logging
 import sqlite3
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import msgspec
 from pfmsoft.eve_sd import SdeDatabase
@@ -13,6 +17,12 @@ from pfmsoft.eve_argus.eve_sde_msgspec.models import (
     MarketGroupsRecord,
     TypesRecord,
 )
+from pfmsoft.eve_argus.static.market_group_cache import MarketGroupCacheSource
+
+if TYPE_CHECKING:
+    from pfmsoft.eve_argus.static.market_group_cache import MarketGroupCache
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -117,110 +127,91 @@ def derive_market_groups(
     return result
 
 
+def derive_market_group_source(
+    *,
+    tenant: str,
+    release_id: str,
+    groups: Mapping[int, DerivedMarketGroup],
+) -> MarketGroupCacheSource:
+    """Create a stable identity for one complete derived value."""
+    if not tenant:
+        raise ValueError("tenant must not be empty")
+    if not release_id:
+        raise ValueError("release_id must not be empty")
+    canonical = [
+        (group_id, group.path_ids, group.path_names, group.type_ids)
+        for group_id, group in sorted(groups.items())
+    ]
+    return MarketGroupCacheSource(
+        tenant=tenant,
+        release_id=release_id,
+        content_hash=hashlib.sha256(msgspec.msgpack.encode(canonical)).hexdigest(),
+    )
+
+
+def _read_market_group_state(
+    connection: sqlite3.Connection,
+) -> tuple[str, str, str] | None:
+    row = connection.execute(
+        """
+        SELECT tenant, release_id, content_hash
+        FROM sde_market_groups_state
+        WHERE singleton = 1
+        """
+    ).fetchone()
+    if row is None:
+        return None
+    return str(row[0]), str(row[1]), str(row[2])
+
+
+def _store_market_group_state(
+    connection: sqlite3.Connection, *, source: MarketGroupCacheSource
+) -> None:
+    connection.execute(
+        """
+        INSERT INTO sde_market_groups_state
+            (singleton, tenant, release_id, content_hash)
+        VALUES (1, ?, ?, ?)
+        ON CONFLICT(singleton) DO UPDATE SET
+            tenant = excluded.tenant,
+            release_id = excluded.release_id,
+            content_hash = excluded.content_hash
+        """,
+        (source.tenant, source.release_id, source.content_hash),
+    )
+
+
 def store_market_groups(
     connection: sqlite3.Connection,
     *,
-    release_id: str,
+    source: MarketGroupCacheSource,
     groups: Mapping[int, DerivedMarketGroup],
+    cache: MarketGroupCache,
 ) -> None:
-    """Atomically replace cached market-group data and its source release.
-
-    The connection must have the dynamic schema. An existing transaction is
-    left under the caller's control.
-    """
-    if not release_id:
-        raise ValueError("release_id must not be empty")
-    connection.execute("SAVEPOINT sde_market_groups_rebuild")
+    """Publish one complete cache value and its authoritative source identity."""
+    if source != derive_market_group_source(
+        tenant=source.tenant, release_id=source.release_id, groups=groups
+    ):
+        raise ValueError("Derived market groups do not match their source identity.")
+    connection.execute("SAVEPOINT sde_market_groups_publish")
     completed = False
     try:
-        connection.execute("DELETE FROM sde_market_groups")
-        connection.executemany(
-            """
-            INSERT INTO sde_market_groups
-                (market_group_id, path_ids, path_names, type_ids)
-            VALUES (?, ?, ?, ?)
-            """,
-            (
-                (
-                    group_id,
-                    json.dumps(group.path_ids),
-                    json.dumps(group.path_names),
-                    json.dumps(group.type_ids),
-                )
-                for group_id, group in groups.items()
-            ),
-        )
-        connection.execute(
-            """
-            INSERT INTO sde_market_groups_state (singleton, release_id)
-            VALUES (1, ?)
-            ON CONFLICT(singleton) DO UPDATE SET release_id = excluded.release_id
-            """,
-            (release_id,),
-        )
+        if not cache.store(source, groups):
+            logger.warning(
+                "Derived market-group cache write did not land; reads will "
+                "recalculate from the validated source."
+            )
+        _store_market_group_state(connection, source=source)
         completed = True
     finally:
         if not completed:
-            connection.execute("ROLLBACK TO sde_market_groups_rebuild")
-        connection.execute("RELEASE sde_market_groups_rebuild")
+            connection.execute("ROLLBACK TO sde_market_groups_publish")
+        connection.execute("RELEASE sde_market_groups_publish")
 
 
-def load_market_groups(
-    connection: sqlite3.Connection, *, release_id: str
+def _derive_for_release(
+    database: SdeDatabase, *, release_id: str
 ) -> dict[int, DerivedMarketGroup]:
-    """Load cached market-group data only when its release matches.
-
-    Raises:
-        ValueError: If the cache is absent or belongs to a different release.
-    """
-    rows = connection.execute(
-        """
-        SELECT state.release_id, groups.market_group_id, groups.path_ids,
-               groups.path_names, groups.type_ids
-        FROM sde_market_groups_state AS state
-        LEFT JOIN sde_market_groups AS groups ON 1
-        WHERE state.singleton = 1
-        ORDER BY groups.market_group_id
-        """
-    ).fetchall()
-    if not rows:
-        raise ValueError(f"No derived market groups for release {release_id}")
-    cached_release = rows[0][0]
-    if cached_release != release_id:
-        raise ValueError(
-            f"Derived market groups are for release {cached_release}, not {release_id}"
-        )
-    return {
-        group_id: DerivedMarketGroup(
-            path_ids=tuple(json.loads(path_ids)),
-            path_names=tuple(json.loads(path_names)),
-            type_ids=tuple(json.loads(type_ids)),
-        )
-        for _, group_id, path_ids, path_names, type_ids in rows
-        if group_id is not None
-    }
-
-
-def rebuild_market_groups(
-    database: SdeDatabase,
-    connection: sqlite3.Connection,
-    *,
-    validate_unchanged: bool = False,
-) -> None:
-    """Rebuild the cache for the current SDE release if it has changed.
-
-    The caller must serialize release changes and cache rebuilds. The dynamic
-    connection must have the dynamic schema. When validating a staged reset,
-    compare an unchanged release's derived data without rewriting its cache.
-    """
-    release_id = database.get_release().release_id
-    state = connection.execute(
-        "SELECT release_id FROM sde_market_groups_state WHERE singleton = 1"
-    ).fetchone()
-    unchanged = state is not None and state[0] == release_id
-    if unchanged and not validate_unchanged:
-        return
-
     try:
         group_records = database.get_records(
             "marketGroups", release=release_id, converter=converters.marketGroups
@@ -237,9 +228,89 @@ def rebuild_market_groups(
         raise ValueError(
             f"Cannot validate types for release {release_id}: {error}"
         ) from error
-    groups = derive_market_groups(
+    return derive_market_groups(
         groups=(record for _, record in group_records),
         types=(record for _, record in type_records),
+    )
+
+
+def load_market_groups(
+    database: SdeDatabase,
+    connection: sqlite3.Connection,
+    *,
+    cache: MarketGroupCache,
+) -> dict[int, DerivedMarketGroup]:
+    """Load the validated map, deriving only after an unavailable cache miss."""
+    release_id = database.get_release().release_id
+    state = _read_market_group_state(connection)
+    if state is None:
+        raise ValueError(f"No derived market groups for release {release_id}")
+    tenant, cached_release, content_hash = state
+    if cached_release != release_id:
+        raise ValueError(
+            f"Derived market groups are for release {cached_release}, not {release_id}"
+        )
+    if tenant != database.tenant:
+        raise ValueError(
+            f"Derived market groups are for tenant {tenant}, not {database.tenant}"
+        )
+    source = MarketGroupCacheSource(
+        tenant=tenant,
+        release_id=release_id,
+        content_hash=content_hash,
+    )
+    cached = cache.load(source)
+    if cached is not None:
+        return cached
+
+    groups = _derive_for_release(database, release_id=release_id)
+    current_release = database.get_release().release_id
+    if current_release != release_id:
+        raise RuntimeError(
+            f"Static release changed from {release_id} to {current_release} "
+            "while deriving market groups"
+        )
+    actual = derive_market_group_source(
+        tenant=database.tenant, release_id=release_id, groups=groups
+    )
+    if actual != source:
+        raise ValueError(
+            f"Staged or current marketGroups data for release {release_id} does not "
+            "match the authoritative derived-data identity. "
+            "Rebuild with 'eve-argus static sync'."
+        )
+    if not cache.store(source, groups):
+        logger.warning(
+            "Derived market-group cache refill did not land; returning the "
+            "validated source-derived value."
+        )
+    return groups
+
+
+def rebuild_market_groups(
+    database: SdeDatabase,
+    connection: sqlite3.Connection,
+    *,
+    cache: MarketGroupCache,
+    validate_unchanged: bool = False,
+) -> None:
+    """Rebuild the cache for the current SDE release if it has changed.
+
+    The caller must serialize release changes and cache rebuilds. The dynamic
+    connection must have the dynamic schema. When validating a staged reset,
+    compare an unchanged release's derived data without rewriting its cache.
+    """
+    release_id = database.get_release().release_id
+    state = _read_market_group_state(connection)
+    unchanged = (
+        state is not None and state[0] == database.tenant and state[1] == release_id
+    )
+    if unchanged and not validate_unchanged:
+        return
+
+    groups = _derive_for_release(database, release_id=release_id)
+    source = derive_market_group_source(
+        tenant=database.tenant, release_id=release_id, groups=groups
     )
     current_release = database.get_release().release_id
     if current_release != release_id:
@@ -248,10 +319,11 @@ def rebuild_market_groups(
             "while deriving market groups"
         )
     if unchanged:
-        if load_market_groups(connection, release_id=release_id) != groups:
+        assert state is not None
+        if state[2] != source.content_hash:
             raise ValueError(
                 f"Staged marketGroups data for release {release_id} does not match "
                 "the existing derived cache. Use a complete, consistent release."
             )
     else:
-        store_market_groups(connection, release_id=release_id, groups=groups)
+        store_market_groups(connection, source=source, groups=groups, cache=cache)

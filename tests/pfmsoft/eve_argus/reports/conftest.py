@@ -10,6 +10,7 @@ import pytest
 from pfmsoft.eve_sd import SdeDatabase
 
 from pfmsoft.eve_argus.static.derived_market_groups import rebuild_market_groups
+from pfmsoft.eve_argus.static.market_group_cache import open_market_group_cache
 
 RELEASE = "20260101T000000Z"
 Dataset = tuple[str, list[dict[str, object]]]
@@ -55,8 +56,9 @@ def make_report_sde(tmp_path: Path) -> Callable[[Path, dict[str, Dataset]], Path
         with (
             SdeDatabase.create(path, tenant="tranquility", source=source) as database,
             closing(sqlite3.connect(dynamic_path)) as connection,
+            open_market_group_cache(dynamic_path.parent / "cache") as cache,
         ):
-            rebuild_market_groups(database, connection)
+            rebuild_market_groups(database, connection, cache=cache)
         return path
 
     return create

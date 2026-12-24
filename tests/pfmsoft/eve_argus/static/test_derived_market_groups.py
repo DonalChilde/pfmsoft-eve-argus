@@ -14,12 +14,60 @@ from pfmsoft.eve_argus.eve_sde_msgspec.models import (
 )
 from pfmsoft.eve_argus.static.derived_market_groups import (
     DerivedMarketGroup,
+    derive_market_group_source,
     derive_market_groups,
     load_market_groups,
     rebuild_market_groups,
     resolve_market_path,
     store_market_groups,
 )
+from pfmsoft.eve_argus.static.market_group_cache import MarketGroupCacheSource
+
+
+class _MemoryMarketGroupCache:
+    def __init__(self) -> None:
+        self.values: dict[
+            tuple[str, str, str, int, int, int], dict[int, DerivedMarketGroup]
+        ] = {}
+
+    @property
+    def directory(self) -> None:
+        return None
+
+    def load(
+        self, source: MarketGroupCacheSource
+    ) -> dict[int, DerivedMarketGroup] | None:
+        return self.values.get(source.key)
+
+    def store(
+        self,
+        source: MarketGroupCacheSource,
+        groups: dict[int, DerivedMarketGroup],
+    ) -> bool:
+        self.values[source.key] = groups.copy()
+        return True
+
+    def close(self) -> None:
+        return
+
+
+class _UnavailableMarketGroupCache(_MemoryMarketGroupCache):
+    def store(
+        self,
+        source: MarketGroupCacheSource,
+        groups: dict[int, DerivedMarketGroup],
+    ) -> bool:
+        return False
+
+
+def _source(
+    groups: dict[int, DerivedMarketGroup],
+    *,
+    release_id: str = "release-a",
+) -> MarketGroupCacheSource:
+    return derive_market_group_source(
+        tenant="tranquility", release_id=release_id, groups=groups
+    )
 
 
 def _group(
@@ -135,11 +183,17 @@ def test_cache_requires_matching_release() -> None:
     with sqlite3.connect(":memory:") as connection:
         connection.executescript(load_table_definitions())
         derived = derive_market_groups(groups=[_group(1, "Root")], types=[])
-        store_market_groups(connection, release_id="release-a", groups=derived)
+        cache = _MemoryMarketGroupCache()
+        store_market_groups(
+            connection, source=_source(derived), groups=derived, cache=cache
+        )
+        database = Mock(spec=SdeDatabase, tenant="tranquility")
+        database.get_release.return_value.release_id = "release-a"
 
-        assert load_market_groups(connection, release_id="release-a") == derived
+        assert load_market_groups(database, connection, cache=cache) == derived
+        database.get_release.return_value.release_id = "release-b"
         with pytest.raises(ValueError, match="release-a.*release-b"):
-            load_market_groups(connection, release_id="release-b")
+            load_market_groups(database, connection, cache=cache)
 
 
 def test_cache_distinguishes_empty_from_missing() -> None:
@@ -148,10 +202,13 @@ def test_cache_distinguishes_empty_from_missing() -> None:
 
     with sqlite3.connect(":memory:") as connection:
         connection.executescript(load_table_definitions())
+        cache = _MemoryMarketGroupCache()
+        database = Mock(spec=SdeDatabase, tenant="tranquility")
+        database.get_release.return_value.release_id = "release-a"
         with pytest.raises(ValueError, match="No derived market groups"):
-            load_market_groups(connection, release_id="release-a")
-        store_market_groups(connection, release_id="release-a", groups={})
-        assert load_market_groups(connection, release_id="release-a") == {}
+            load_market_groups(database, connection, cache=cache)
+        store_market_groups(connection, source=_source({}), groups={}, cache=cache)
+        assert load_market_groups(database, connection, cache=cache) == {}
 
 
 def test_failed_cache_rebuild_preserves_existing_data() -> None:
@@ -161,18 +218,26 @@ def test_failed_cache_rebuild_preserves_existing_data() -> None:
     with sqlite3.connect(":memory:") as connection:
         connection.executescript(load_table_definitions())
         old = derive_market_groups(groups=[_group(1, "Root")], types=[])
-        store_market_groups(connection, release_id="release-a", groups=old)
+        cache = _MemoryMarketGroupCache()
+        store_market_groups(connection, source=_source(old), groups=old, cache=cache)
         connection.executescript("""
-            CREATE TRIGGER reject_group BEFORE INSERT ON sde_market_groups
-            WHEN NEW.market_group_id = 2
+            CREATE TRIGGER reject_state BEFORE UPDATE ON sde_market_groups_state
             BEGIN SELECT RAISE(ABORT, 'rebuild failed'); END;
         """)
         new = derive_market_groups(groups=[_group(2, "New")], types=[])
 
         with pytest.raises(sqlite3.IntegrityError, match="rebuild failed"):
-            store_market_groups(connection, release_id="release-b", groups=new)
+            store_market_groups(
+                connection,
+                source=_source(new, release_id="release-b"),
+                groups=new,
+                cache=cache,
+            )
 
-        assert load_market_groups(connection, release_id="release-a") == old
+        assert connection.execute(
+            "SELECT release_id FROM sde_market_groups_state"
+        ).fetchone() == ("release-a",)
+        assert cache.load(_source(old)) == old
 
 
 def test_cache_does_not_commit_an_existing_transaction() -> None:
@@ -182,14 +247,23 @@ def test_cache_does_not_commit_an_existing_transaction() -> None:
     with sqlite3.connect(":memory:") as connection:
         connection.executescript(load_table_definitions())
         connection.execute("INSERT INTO response_metadata(received_at) VALUES ('now')")
-        store_market_groups(connection, release_id="release-a", groups={})
+        store_market_groups(
+            connection,
+            source=_source({}),
+            groups={},
+            cache=_MemoryMarketGroupCache(),
+        )
         assert connection.in_transaction
         connection.rollback()
         assert connection.execute(
             "SELECT COUNT(*) FROM response_metadata"
         ).fetchone() == (0,)
-        with pytest.raises(ValueError, match="No derived market groups"):
-            load_market_groups(connection, release_id="release-a")
+        assert (
+            connection.execute(
+                "SELECT release_id FROM sde_market_groups_state"
+            ).fetchone()
+            is None
+        )
 
 
 def test_cache_is_atomic_with_autocommit_connections() -> None:
@@ -199,23 +273,30 @@ def test_cache_is_atomic_with_autocommit_connections() -> None:
     with sqlite3.connect(":memory:", autocommit=True) as connection:
         connection.executescript(load_table_definitions())
         old = derive_market_groups(groups=[_group(1, "Root")], types=[])
-        store_market_groups(connection, release_id="release-a", groups=old)
+        cache = _MemoryMarketGroupCache()
+        store_market_groups(connection, source=_source(old), groups=old, cache=cache)
         connection.executescript("""
-            CREATE TRIGGER reject_group BEFORE INSERT ON sde_market_groups
-            WHEN NEW.market_group_id = 2
+            CREATE TRIGGER reject_state BEFORE UPDATE ON sde_market_groups_state
             BEGIN SELECT RAISE(ABORT, 'rebuild failed'); END;
         """)
         new = derive_market_groups(groups=[_group(2, "New")], types=[])
         with pytest.raises(sqlite3.IntegrityError, match="rebuild failed"):
-            store_market_groups(connection, release_id="release-b", groups=new)
-        assert load_market_groups(connection, release_id="release-a") == old
+            store_market_groups(
+                connection,
+                source=_source(new, release_id="release-b"),
+                groups=new,
+                cache=cache,
+            )
+        assert connection.execute(
+            "SELECT release_id FROM sde_market_groups_state"
+        ).fetchone() == ("release-a",)
 
 
 def test_rebuild_uses_one_release_and_skips_unchanged_release() -> None:
     """Rebuild from the current release and reuse the cache when unchanged."""
     import sqlite3
 
-    database = Mock(spec=SdeDatabase)
+    database = Mock(spec=SdeDatabase, tenant="tranquility")
     database.get_release.return_value.release_id = "release-a"
     database.get_records.side_effect = [
         [(1, _group(1, "Root"))],
@@ -223,9 +304,10 @@ def test_rebuild_uses_one_release_and_skips_unchanged_release() -> None:
     ]
     with sqlite3.connect(":memory:") as connection:
         connection.executescript(load_table_definitions())
-        rebuild_market_groups(database, connection)
+        cache = _MemoryMarketGroupCache()
+        rebuild_market_groups(database, connection, cache=cache)
 
-        assert load_market_groups(connection, release_id="release-a")[1].type_ids == (
+        assert load_market_groups(database, connection, cache=cache)[1].type_ids == (
             34,
         )
         assert database.get_records.call_count == 2
@@ -233,7 +315,7 @@ def test_rebuild_uses_one_release_and_skips_unchanged_release() -> None:
             call.kwargs["release"] == "release-a"
             for call in database.get_records.call_args_list
         )
-        rebuild_market_groups(database, connection)
+        rebuild_market_groups(database, connection, cache=cache)
         assert database.get_records.call_count == 2
 
 
@@ -241,7 +323,7 @@ def test_rebuild_replaces_cache_for_changed_release() -> None:
     """Replace the old release and its relationships together."""
     import sqlite3
 
-    database = Mock(spec=SdeDatabase)
+    database = Mock(spec=SdeDatabase, tenant="tranquility")
     database.get_release.return_value.release_id = "release-b"
     database.get_records.side_effect = [
         [(2, _group(2, "New"))],
@@ -252,15 +334,17 @@ def test_rebuild_replaces_cache_for_changed_release() -> None:
         connection.execute("INSERT INTO response_metadata(received_at) VALUES ('now')")
         connection.commit()
         old = derive_market_groups(groups=[_group(1, "Old")], types=[])
-        store_market_groups(connection, release_id="release-a", groups=old)
+        cache = _MemoryMarketGroupCache()
+        store_market_groups(connection, source=_source(old), groups=old, cache=cache)
 
-        rebuild_market_groups(database, connection)
+        rebuild_market_groups(database, connection, cache=cache)
 
-        assert load_market_groups(connection, release_id="release-b")[2].type_ids == (
+        assert load_market_groups(database, connection, cache=cache)[2].type_ids == (
             34,
         )
         with pytest.raises(ValueError, match="release-b.*release-a"):
-            load_market_groups(connection, release_id="release-a")
+            database.get_release.return_value.release_id = "release-a"
+            load_market_groups(database, connection, cache=cache)
         assert connection.execute(
             "SELECT COUNT(*) FROM response_metadata"
         ).fetchone() == (1,)
@@ -270,7 +354,7 @@ def test_rebuild_rejects_a_concurrent_release_change() -> None:
     """Do not publish derived data when the static release changes mid-build."""
     import sqlite3
 
-    database = Mock(spec=SdeDatabase)
+    database = Mock(spec=SdeDatabase, tenant="tranquility")
     database.get_release.side_effect = [
         Mock(release_id="release-b"),
         Mock(release_id="release-c"),
@@ -282,25 +366,52 @@ def test_rebuild_rejects_a_concurrent_release_change() -> None:
     with sqlite3.connect(":memory:") as connection:
         connection.executescript(load_table_definitions())
         old = derive_market_groups(groups=[_group(1, "Old")], types=[])
-        store_market_groups(connection, release_id="release-a", groups=old)
+        cache = _MemoryMarketGroupCache()
+        store_market_groups(connection, source=_source(old), groups=old, cache=cache)
 
         with pytest.raises(RuntimeError, match="release-b to release-c"):
-            rebuild_market_groups(database, connection)
-        assert load_market_groups(connection, release_id="release-a") == old
+            rebuild_market_groups(database, connection, cache=cache)
+        assert cache.load(_source(old)) == old
 
 
 def test_rebuild_reports_dataset_validation_error() -> None:
     """Identify the dataset and release when generated conversion fails."""
     import sqlite3
 
-    database = Mock(spec=SdeDatabase)
+    database = Mock(spec=SdeDatabase, tenant="tranquility")
     database.get_release.return_value.release_id = "release-b"
     database.get_records.side_effect = msgspec.ValidationError("bad record")
     with sqlite3.connect(":memory:") as connection:
         connection.executescript(load_table_definitions())
         old = derive_market_groups(groups=[_group(1, "Old")], types=[])
-        store_market_groups(connection, release_id="release-a", groups=old)
+        cache = _MemoryMarketGroupCache()
+        store_market_groups(connection, source=_source(old), groups=old, cache=cache)
 
         with pytest.raises(ValueError, match="marketGroups.*release-b.*bad record"):
-            rebuild_market_groups(database, connection)
-        assert load_market_groups(connection, release_id="release-a") == old
+            rebuild_market_groups(database, connection, cache=cache)
+        assert cache.load(_source(old)) == old
+
+
+def test_cache_write_failure_preserves_authoritative_state_and_recomputes() -> None:
+    """A cache outage remains a miss rather than a lifecycle failure."""
+    import sqlite3
+
+    database = Mock(spec=SdeDatabase, tenant="tranquility")
+    database.get_release.return_value.release_id = "release-a"
+    records = [
+        [(1, _group(1, "Root"))],
+        [(34, _type(34, group=1))],
+    ]
+    database.get_records.side_effect = records + records
+    cache = _UnavailableMarketGroupCache()
+    with sqlite3.connect(":memory:") as connection:
+        connection.executescript(load_table_definitions())
+
+        rebuild_market_groups(database, connection, cache=cache)
+        assert connection.execute(
+            "SELECT release_id FROM sde_market_groups_state"
+        ).fetchone() == ("release-a",)
+
+        assert load_market_groups(database, connection, cache=cache)[1].type_ids == (
+            34,
+        )

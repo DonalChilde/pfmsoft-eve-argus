@@ -1,5 +1,26 @@
 # Refactoring CLI logic for reusable application APIs
 
+## Status: completed
+
+The original command-logic extraction is complete. Typer commands remain the
+terminal adapters for option parsing, progress, presentation, output files and
+exit status, while reusable application operations own fetch, report
+collection, selection and static lifecycle behavior. No active implementation
+work should continue from this plan.
+
+The remaining questions moved to
+[`application-architecture.md`](application-architecture.md), including:
+
+- a curated project-internal entry surface for application capabilities;
+- clearer code-section and resource ownership boundaries;
+- criteria for Protocols, facades and private implementation modules;
+- market-summary cache design and source revisions;
+- a broader review of discoverability and maintainability for a reader
+  returning to the project after time away.
+
+Historical cache exploration and the detailed migration record remain below as
+evidence for the completed refactor. They are not a second active backlog.
+
 ## Goal
 
 Prepare `eve-argus` to support a future local web server by making application
@@ -59,30 +80,20 @@ Additional navigability practices for this refactor:
 
 The CLI-to-application API extraction and companion integration described in
 the progress section are implemented. The `diskcache-oxide` dependency and
-project skill are committed, but Argus's proposed derived-data and market
-summary caches are **not implemented**. The future server is also not
-implemented. Older starting-point observations, phase descriptions and the
-superseded split-app/managed-mode proposals below are historical context, not
-instructions to repeat completed migrations.
+project skill are committed. The derived market-group cache prototype is
+implemented and adopted: one Argus-owned cache root contains named caches,
+while a small authoritative SQL state row identifies the active tenant,
+release and derived-content hash. Market summary caches and the future server
+are not implemented. Older starting-point observations, phase descriptions
+and the superseded split-app/managed-mode proposals below are historical
+context, not instructions to repeat completed migrations.
 
-Next work:
+Continue remaining work in
+[`application-architecture.md`](application-architecture.md). Do not select
+additional work directly from this completed plan.
 
-1. Read the `diskcache-oxide` section below and the project skill in
-   `.github/skills/diskcache-oxide/SKILL.md`. Prototype the derived
-   market-group cache first; preserve the documented lifecycle, validation and
-   out-of-band mutation limitations. Compare real cache and `msgspec`
-   round-trip performance against the existing measurements before choosing a
-   replacement.
-2. Prototype market-history and market-order summary caching with correct
-   source identities, date windows, provenance and invalidation. Evaluate
-   `msgspec` models for the candidate values, rather than converting unrelated
-   dataclasses.
-3. Implement and test only the approaches that meet the documented contracts;
-   update maintained documentation and commit bounded steps. The future server
-   remains a later adapter, not part of these cache prototypes.
-
-Last integrated validation on this machine: 1,301 passed with
-`uv run --no-sync pytest -q --ignore=tests/test_market_order_summary_performance_proof.py`.
+Last integrated validation on this machine: 1,306 passed with
+`uv run --frozen pytest -q --ignore=tests/test_market_order_summary_performance_proof.py`.
 The excluded test imports a missing experimental proof script. Repository-wide
 formatting passed; Ruff reported 28 pre-existing violations in unchanged files.
 Re-run relevant checks on the new machine rather than assuming this baseline
@@ -316,10 +327,20 @@ settings pattern.
   terminal progress, and failure reporting. Discovery `ValueError`, `OSError`,
   and `RuntimeError` failures are reported per region; other exceptions
   propagate instead of being treated as recoverable discovery failures.
-- Integrated validation: 1,301 tests pass when excluding the unrelated
+- Derived market groups now use one Argus-owned `Caches` root with a named
+  `derived-market-groups` child cache. The dynamic database retains only the
+  authoritative tenant/release/content identity, while complete values use a
+  versioned, pickle-free encoding. Lifecycle operations eagerly validate and
+  publish; readers recalculate only after a newly validated cache miss.
+  Same-release reset validation, stale-release detection, corrupt entries and
+  cache-write outages are covered. A synthetic 2,127-group benchmark measured
+  6.78 ms cache open, 2.44 ms initial set and a 6.05 ms median warm load,
+  comparable to the previous 6.02 ms warm load while avoiding the 0.419 s
+  on-demand rebuild path after a process restart.
+- Integrated validation: 1,306 tests pass when excluding the unrelated
   missing performance-proof script. Repository-wide formatting passes;
   repository-wide Ruff reports 28 pre-existing violations in unchanged files.
-  Targeted lint and Pylance diagnostics pass.
+  Targeted lint, type checks and diagnostics pass for the cache changes.
 - Market history and orders remain in Argus; the future server adapter remains
   later work.
 
@@ -662,7 +683,7 @@ authoritative data or coordination state.
 
 | Candidate                                           | Evidence and priority                                                                                                                                                                                                                                                            | Required key and constraints                                                                                                                                                                                                                     |
 | --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Derived market groups                               | First prototype. `static/derived_market_groups.py` computes full paths and direct published-type memberships; many reports and exports load the same result. Replaces the two dynamic-database cache tables if the prototype meets the contracts below.                          | Source database/tenant, release and immutable source-content identity, plus derivation, model and serialization version. Use one complete value per source identity, or otherwise publish atomically.                                            |
+| Derived market groups                               | Implemented first prototype. `static/derived_market_groups.py` computes full paths and direct published-type memberships; many reports and exports load the same result. The bulky SQL map is replaced by the disposable named cache while authoritative identity remains in SQL. | Source database/tenant, release and immutable derived-content identity, plus derivation, model and serialization version. Use one complete value per source identity, or otherwise publish atomically.                                            |
 | Validated static records or reusable static indexes | Investigate after measuring. Several collectors repeatedly convert the `types` dataset; industry and selection also read blueprints and other datasets. Caching a narrowly useful index may save conversion, but large values can increase memory, decoding time and disk usage. | Include source-content identity, dataset, publication filter, projection, converter/model schema and index version. Never bypass required validation or present stale data as current.                                                           |
 | Market-order summaries                              | Priority cache candidate. `dynamic/read.py` calculates summaries from a stored response; industry calculates them for multiple products and hubs. Evaluate repeated use and shared calculation paths before implementation.                                                  | Include stable source-database identity and immutable response identity/content, type, system or location, filter factor and algorithm version. Verify response replacement, deletion, database recreation and ID reuse cannot hit an old entry. |
 | Market-history summaries                            | Priority cache candidate. `market_history/read.py` and multiple reports derive summaries from stored history. Preserve each caller's distinct date-window and provenance behavior; measure repeated demand and costs.                                                           | Include source-database identity, reliable region/type data revision, resolved date window and calculation version. History can incorporate records from multiple responses; one latest response ID alone is not sufficient.                       |
@@ -739,20 +760,29 @@ relevant callers before converting a model.
 
 **First prototype: derived market groups**
 
-1. Define an Argus-owned cache directory on local storage and an explicitly
-   opened/closed process-scoped handle. Start with a plain `Cache`; measure
-   before considering `FanoutCache`. Set a short lock timeout, bounded size,
-   expiration and eviction policy for rebuildable entries. Maintenance
-   removes expired or size-evicted entries, not entries merely because an SDE
-   release is no longer active. Do not copy the HTTP cache's policy blindly.
+1. Define one Argus-owned cache root on local storage and register each
+   concern as a named `Caches` entry (for example, `derived-market-groups`).
+   Keep each named cache in a child directory with its own policy while sharing
+   one configured application root. Do not share that root or a cache directory
+   with `eve-link`. Open and close an explicitly scoped registry handle. Start
+   with a plain `Cache`; measure before considering `FanoutCache`. Set a short
+   lock timeout, bounded size, expiration and eviction policy for rebuildable
+   entries. Maintenance removes expired or size-evicted entries, not entries
+   merely because an SDE release is no longer active. Do not copy the HTTP
+   cache's policy blindly.
 2. Obtain a coherent, pinned static snapshot, look up a key identifying its
    source and derivation version, and on a miss validate source records, derive
    the complete result and publish it as one cache value. Serialize explicit
    built-in values or use registered types consistently in every process;
    do not enable pickle. Verify round trips using a real cache, not only a
    `NullCache`.
-3. Do not rely on release ID alone: reset or replacement may present different
-   data under the same ID. Prefer verified immutable source dataset content
+3. Keep a small authoritative source-identity row in the Argus dynamic
+   database, separate from the bulky disposable cache value. The row records
+   the tenant, active release and immutable derived-content identity; cache
+   entries include those values plus derivation, model and serialization
+   versions. Do not rely on release ID alone: reset or replacement may present
+   different data under the same ID. Prefer verified immutable source dataset
+   content
    identities if `eve-sd` exposes them; otherwise design and test a durable
    database-generation identity or another reliable invalidation mechanism.
    A best-effort cache delete or generation stored only in an evictable cache

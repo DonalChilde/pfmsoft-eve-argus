@@ -19,6 +19,10 @@ from pfmsoft.eve_sd.models import (
 
 from pfmsoft.eve_argus.settings import EveArgusSettings
 from pfmsoft.eve_argus.static.derived_market_groups import rebuild_market_groups
+from pfmsoft.eve_argus.static.market_group_cache import (
+    MarketGroupCache,
+    open_market_group_cache,
+)
 from pfmsoft.eve_argus.static.snapshot import locked_dynamic_database
 
 type SourceFactory = Callable[[str], AbstractContextManager[Path | SdeClient]]
@@ -43,6 +47,7 @@ class StaticReleaseInfo(StaticDatabaseInfo):
 @dataclass(slots=True)
 class _Change:
     connection: sqlite3.Connection
+    cache: MarketGroupCache
     published_release: str | None = None
 
 
@@ -54,8 +59,13 @@ def _database_path(settings: EveArgusSettings) -> Path:
 def _change(settings: EveArgusSettings, *, operation: str) -> Generator[_Change]:
     state: _Change | None = None
     try:
-        with locked_dynamic_database(settings, initialize=True) as connection:
-            state = _Change(connection=connection)
+        with (
+            locked_dynamic_database(settings, initialize=True) as connection,
+            open_market_group_cache(
+                settings.argus_dynamic_database.parent / "cache"
+            ) as cache,
+        ):
+            state = _Change(connection=connection, cache=cache)
             yield state
     except (OSError, sqlite3.Error, SdeError, ValueError, RuntimeError) as error:
         if state is not None and state.published_release is not None:
@@ -118,7 +128,7 @@ def create_static(
             ) as database:
                 release_id = database.get_release().release_id
                 change.published_release = release_id
-                rebuild_market_groups(database, change.connection)
+                rebuild_market_groups(database, change.connection, cache=change.cache)
                 return StaticReleaseInfo(
                     database=str(database.path),
                     tenant=database.tenant,
@@ -138,7 +148,7 @@ def sync_static(
             with source(database.tenant) as selected:
                 result = database.sync(selected, progress=progress)
             change.published_release = result.release_id
-            rebuild_market_groups(database, change.connection)
+            rebuild_market_groups(database, change.connection, cache=change.cache)
             return result
 
 
@@ -148,7 +158,7 @@ def rollback_static(settings: EveArgusSettings, *, release: str) -> RollbackResu
         with SdeDatabase.open(_database_path(settings)) as database:
             result = database.rollback(release=release)
             change.published_release = result.current_release_id
-            rebuild_market_groups(database, change.connection)
+            rebuild_market_groups(database, change.connection, cache=change.cache)
             return result
 
 
@@ -181,7 +191,10 @@ def reset_static(
                 ) as database:
                     release_id = database.get_release().release_id
                     rebuild_market_groups(
-                        database, change.connection, validate_unchanged=True
+                        database,
+                        change.connection,
+                        cache=change.cache,
+                        validate_unchanged=True,
                     )
             _check_sidecars(staged)
             _check_sidecars(path)

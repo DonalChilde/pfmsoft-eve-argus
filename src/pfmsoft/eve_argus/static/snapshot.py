@@ -14,6 +14,10 @@ from pfmsoft.eve_argus.static.derived_market_groups import (
     DerivedMarketGroup,
     load_market_groups,
 )
+from pfmsoft.eve_argus.static.market_group_cache import (
+    MarketGroupCache,
+    open_market_group_cache,
+)
 
 
 @contextmanager
@@ -48,6 +52,7 @@ class StaticSnapshot:
     release_id: str
     dynamic_connection: sqlite3.Connection
     _database: SdeDatabase
+    _market_group_cache: MarketGroupCache
 
     def records[T](
         self,
@@ -75,7 +80,9 @@ class StaticSnapshot:
         """Return derived groups only if they match this snapshot's release."""
         try:
             return load_market_groups(
-                self.dynamic_connection, release_id=self.release_id
+                self._database,
+                self.dynamic_connection,
+                cache=self._market_group_cache,
             )
         except ValueError as error:
             raise ValueError(
@@ -88,9 +95,15 @@ def open_snapshot(settings: EveArgusSettings) -> Generator[StaticSnapshot]:
     """Open the current release under the shared Argus lifecycle lock."""
     path = settings.eve_link_settings.eve_sd_settings.sde_database_file
     with locked_dynamic_database(settings) as connection:
-        with SdeDatabase.open(path) as database:
+        with (
+            SdeDatabase.open(path) as database,
+            open_market_group_cache(
+                settings.argus_dynamic_database.parent / "cache"
+            ) as market_group_cache,
+        ):
             yield StaticSnapshot(
                 release_id=database.get_release().release_id,
                 dynamic_connection=connection,
                 _database=database,
+                _market_group_cache=market_group_cache,
             )

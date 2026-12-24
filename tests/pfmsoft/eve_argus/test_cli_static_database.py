@@ -19,7 +19,7 @@ from pfmsoft.eve_argus.settings import (
     get_settings,
     initialize_settings,
 )
-from pfmsoft.eve_argus.static.derived_market_groups import load_market_groups
+from pfmsoft.eve_argus.static.derived_market_groups import DerivedMarketGroup
 from pfmsoft.eve_argus.static.snapshot import open_snapshot
 
 
@@ -31,6 +31,14 @@ def settings(tmp_path: Path) -> EveArgusSettings:
 
 def _invoke(settings: EveArgusSettings, *args: str) -> Result:
     return CliRunner().invoke(app, ["static", *args], obj={SETTINGS_KEY: settings})
+
+
+def _market_groups(
+    settings: EveArgusSettings, release_id: str
+) -> dict[int, DerivedMarketGroup]:
+    with open_snapshot(settings) as snapshot:
+        assert snapshot.release_id == release_id
+        return snapshot.market_groups()
 
 
 def _release(root: Path, *, day: int, group_name: str, invalid: bool = False) -> Path:
@@ -294,10 +302,8 @@ def test_create_sync_and_rollback_rebuild_derived_data(
     second = _release(tmp_path, day=2, group_name="New")
     created = _invoke(settings, "create", "--from", str(first))
     assert created.exit_code == 0, created.output
+    assert _market_groups(settings, first.name)[1].path_names == ("Old",)
     with closing(sqlite3.connect(settings.argus_dynamic_database)) as connection:
-        assert load_market_groups(connection, release_id=first.name)[1].path_names == (
-            "Old",
-        )
         with connection:
             connection.execute(
                 "INSERT INTO response_metadata(received_at) VALUES (?)", ("existing",)
@@ -305,20 +311,15 @@ def test_create_sync_and_rollback_rebuild_derived_data(
 
     synced = _invoke(settings, "sync", "--from", str(second))
     assert synced.exit_code == 0, synced.output
+    assert _market_groups(settings, second.name)[1].path_names == ("New",)
     with closing(sqlite3.connect(settings.argus_dynamic_database)) as connection:
-        assert load_market_groups(connection, release_id=second.name)[1].path_names == (
-            "New",
-        )
         assert connection.execute(
             "SELECT received_at FROM response_metadata"
         ).fetchall() == [("existing",)]
 
     rolled_back = _invoke(settings, "rollback", "--release", first.name)
     assert rolled_back.exit_code == 0, rolled_back.output
-    with closing(sqlite3.connect(settings.argus_dynamic_database)) as connection:
-        assert load_market_groups(connection, release_id=first.name)[1].path_names == (
-            "Old",
-        )
+    assert _market_groups(settings, first.name)[1].path_names == ("Old",)
 
 
 def test_failed_rebuild_reports_current_release_and_allows_rollback(
@@ -341,10 +342,11 @@ def test_failed_rebuild_reports_current_release_and_allows_rollback(
     ) as db:
         assert db.get_release().release_id == broken.name
     with closing(sqlite3.connect(settings.argus_dynamic_database)) as connection:
-        assert load_market_groups(connection, release_id=first.name)[1].path_names == (
-            "Old",
-        )
+        assert connection.execute(
+            "SELECT release_id FROM sde_market_groups_state"
+        ).fetchone() == (first.name,)
     assert _invoke(settings, "rollback", "--release", first.name).exit_code == 0
+    assert _market_groups(settings, first.name)[1].path_names == ("Old",)
 
 
 @pytest.mark.parametrize("download", [False, True])
@@ -370,10 +372,7 @@ def test_reset_replaces_database_from_chosen_source(
         settings.eve_link_settings.eve_sd_settings.sde_database_file
     ) as db:
         assert db.get_release().release_id == second.name
-    with closing(sqlite3.connect(settings.argus_dynamic_database)) as connection:
-        assert load_market_groups(connection, release_id=second.name)[1].path_names == (
-            "New",
-        )
+    assert _market_groups(settings, second.name)[1].path_names == ("New",)
 
 
 def test_failed_reset_preserves_static_and_derived_data(
@@ -393,10 +392,7 @@ def test_failed_reset_preserves_static_and_derived_data(
         settings.eve_link_settings.eve_sd_settings.sde_database_file
     ) as db:
         assert db.get_release().release_id == first.name
-    with closing(sqlite3.connect(settings.argus_dynamic_database)) as connection:
-        assert load_market_groups(connection, release_id=first.name)[1].path_names == (
-            "Old",
-        )
+    assert _market_groups(settings, first.name)[1].path_names == ("Old",)
 
 
 @pytest.mark.parametrize("command", ["create", "reset"])
@@ -423,10 +419,7 @@ def test_sync_initializes_derived_data_after_init(
     result = _invoke(settings, "sync", "--from", str(source))
 
     assert result.exit_code == 0, result.output
-    with closing(sqlite3.connect(settings.argus_dynamic_database)) as connection:
-        assert load_market_groups(connection, release_id=source.name)[1].path_names == (
-            "Old",
-        )
+    assert _market_groups(settings, source.name)[1].path_names == ("Old",)
 
 
 def test_reset_same_release_does_not_rebuild(
@@ -524,10 +517,7 @@ def test_reset_failure_preserves_existing_database(
         if failure == "replacement"
         else "missing"
     ) in result.stderr
-    with closing(sqlite3.connect(settings.argus_dynamic_database)) as connection:
-        assert load_market_groups(connection, release_id=first.name)[1].path_names == (
-            "Old",
-        )
+    assert _market_groups(settings, first.name)[1].path_names == ("Old",)
     if failure != "sidecar":
         with SdeDatabase.open(path) as database:
             assert database.get_release().release_id == first.name
@@ -566,10 +556,7 @@ def test_failed_sync_keeps_existing_release(
         settings.eve_link_settings.eve_sd_settings.sde_database_file
     ) as db:
         assert db.get_release().release_id == first.name
-    with closing(sqlite3.connect(settings.argus_dynamic_database)) as connection:
-        assert load_market_groups(connection, release_id=first.name)[1].path_names == (
-            "Old",
-        )
+    assert _market_groups(settings, first.name)[1].path_names == ("Old",)
 
 
 def test_snapshot_reads_validated_records_and_matching_cache(
