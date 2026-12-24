@@ -14,6 +14,10 @@ separate physical database. Package boundaries express domain and API
 ownership; database boundaries must also meet transaction, migration, query and
 operational requirements.
 
+#### User Notes for inclusion
+
+- Where reasonable, subdivide package code into separate related modules.
+
 ### Static data
 
 Owns Argus's supported view of EVE static data and hides `eve-sd` internals
