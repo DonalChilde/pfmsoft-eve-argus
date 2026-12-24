@@ -2,6 +2,63 @@
 
 ## Status: active
 
+## User edits, integrate this with plan
+
+To support the goal of dividing the code up into manageable chunks, Lets describe the areas of responsiblity. These areas should have their own package, with a "public" access surface. The areas should, to the degree that is reasonable, contain all the code related to their responsiblities. Note names are all working names. Some of the best logical names may already exist int he old code base. In that case when refactors are done we can change the refactor names to be the prefered names.
+
+- Static Data - Contains code related to Eve static data. Hides all eve-sd surface.
+  - Define Argus versions of the static data models using frozen dataclasses (contrast and compare using msgspec strut instead). Note that one improvement of the argus models can be to restrict LocalizedString to a single definable language. The full Localized string is imported to Argus database, and queries allow localization.
+  - Keep a copy of the eve-sd schemas used to define the datamodels, for use in detecting schema changes compared to another set of schemas. Used to detect possible conficts before import of static data.
+  - provide a facade to allow control of eve-sd behavior, like sync.
+  - allow import of eve-sd data to the argus static database
+  - Has a database of a subset of the static data from eve-sd. Records stored support retrieving the Argus static models.
+  - Some Names
+    - FetchRaw - Load the unaltered records from eve-sd database
+    - ValidateSchema - compare the recorded schema against another set of schemas, eg. before loading a new static dataset release. NOTE consider moving this functionality to eve-sd if it show promise.
+    - Import - import the subset of static data used by eve-argus
+    - Query - Laod records for the eve-argus static database, into argus static models. Primary public facing command set.
+
+- EVE ESI - Fetch data from the EVE ESI
+  - Provides functions to build requests and fetch data using eve-link.
+  - Define Argus datamodels of the esi response data, as dataclasses or msgspec.strut.
+  - can compare esi schema versions, and report schema mismatches between the schema used to create the argus esi data models and another schema. eg. see if a new schema response is compatable with existing models.
+  - Provides functions to fetch data and return argus esi datamodels.
+  - Does not offer a database to store argus esi datamodels.
+  - Some Names
+    - FetchRaw - Fetch the raw data from esi via eve-link
+    - ValidateSchema - report response schema differences between two esi schemas. NOTE Consider moving this functionality to eve-link if it shows promise.
+    - Fetch - fetch argus esi datamodels - calls fetchraw internally.
+
+- Market History - Functionality related to storing, summarizing and querying market history
+  - Market history sees one row per region per day of new data, Low volitility.
+  - Has sqlite db to store market history records. This is likely a separate db, to avoid migration issues when an unrelated part of the schemas changes.
+  - db offers query interface
+  - Might have cache to store calculated market history summaries
+    - Question, can a market history summary be calculated with an sql query? If so, does that provide benefits over loading a set and caclulating all at once in python? What code flows would we use to support the possibilty of a cached value?
+
+- Market Orders - Functinality related to storing, summaraizing, and querying market orders.
+  - Market orders have high volatility, orders could be updated every five(?) minutes, per region. The actual changes depend on player actions, and the five minutes is the cache max-age limit. Older orders may have little use, but do not agressively erase old data. Perhaps a database mx function can take care of stale data.
+  - Has a db to store market order records
+  - calculate and cache market order summary info
+  - can order summaries be calculated by sql query, and is there an advantage to mass calculations in python instead?
+
+- Characters - Stores data directly related to EVE characters.
+  - has a sqlite database
+  - some datasets to store
+    - Attributes
+    - Skills
+    - Inventory
+    - Blueprints
+    - Jobs
+
+- Corporation - Stores data directly related to EVE Corporations.
+  - has a sqlite database
+  - some datasets to store
+    - Members
+    - Inventory
+    - Blueprints
+    - Jobs
+
 ## Context
 
 The work in
@@ -405,19 +462,19 @@ summary or derived dataset, not a cache key.
 
 Classify every current dataset before moving it or changing its schema.
 
-| Data family | Current/proposed owner | Durability class | Minimum access API | Main consumers |
-| --- | --- | --- | --- | --- |
-| Static releases, schemas and records | `eve-sd` | authoritative external snapshot | lifecycle plus pinned typed reads | fetch selection, reports, exports, validation |
-| Derived market-group graph | Argus | disposable cache plus authoritative identity pointer | `market_groups(snapshot/source)` | selection, reports, exports |
-| Market history responses/records | Argus | authoritative ESI snapshot store | ingest, scoped read, latest, revision | history summaries, station trades, scrapmetal, industry |
-| Market orders | Argus | authoritative ESI snapshot store | ingest, latest response, scoped records, revision | price summaries, hub/station trades, industry, PI |
-| Universe prices | Argus | authoritative ESI snapshot store | update, latest, scoped read | pricing inputs and reports |
-| Industry system indices | Argus | authoritative ESI snapshot store | update, latest, system read | industry calculations |
-| Corporation blueprints/jobs | Argus | authoritative ESI snapshot store | update, latest by corporation, scoped read | corporation reports and name enrichment |
-| Order summaries | Argus | disposable calculated cache initially | summary(request) with source revision | reports, industry, calculations |
-| History summaries | Argus | disposable calculated cache initially | summary(region/type/window) with source revision | reports, industry, scrapmetal |
-| Report/collection result | application operation | operation-local typed result | collect(request) | CLI, file renderers, future HTTP |
-| Rendered report or export | adapter output | user-requested artifact | render(result) and write(path) | terminal and external consumers |
+| Data family                          | Current/proposed owner | Durability class                                     | Minimum access API                                | Main consumers                                          |
+| ------------------------------------ | ---------------------- | ---------------------------------------------------- | ------------------------------------------------- | ------------------------------------------------------- |
+| Static releases, schemas and records | `eve-sd`               | authoritative external snapshot                      | lifecycle plus pinned typed reads                 | fetch selection, reports, exports, validation           |
+| Derived market-group graph           | Argus                  | disposable cache plus authoritative identity pointer | `market_groups(snapshot/source)`                  | selection, reports, exports                             |
+| Market history responses/records     | Argus                  | authoritative ESI snapshot store                     | ingest, scoped read, latest, revision             | history summaries, station trades, scrapmetal, industry |
+| Market orders                        | Argus                  | authoritative ESI snapshot store                     | ingest, latest response, scoped records, revision | price summaries, hub/station trades, industry, PI       |
+| Universe prices                      | Argus                  | authoritative ESI snapshot store                     | update, latest, scoped read                       | pricing inputs and reports                              |
+| Industry system indices              | Argus                  | authoritative ESI snapshot store                     | update, latest, system read                       | industry calculations                                   |
+| Corporation blueprints/jobs          | Argus                  | authoritative ESI snapshot store                     | update, latest by corporation, scoped read        | corporation reports and name enrichment                 |
+| Order summaries                      | Argus                  | disposable calculated cache initially                | summary(request) with source revision             | reports, industry, calculations                         |
+| History summaries                    | Argus                  | disposable calculated cache initially                | summary(region/type/window) with source revision  | reports, industry, scrapmetal                           |
+| Report/collection result             | application operation  | operation-local typed result                         | collect(request)                                  | CLI, file renderers, future HTTP                        |
+| Rendered report or export            | adapter output         | user-requested artifact                              | render(result) and write(path)                    | terminal and external consumers                         |
 
 The table is a classification tool, not a mandate for one repository class per
 row. Some rows may share a store implementation while retaining distinct
@@ -427,16 +484,16 @@ typed access functions.
 
 Prefer names that tell the caller what is owned and returned:
 
-| Responsibility | API shape | Does not expose |
-| --- | --- | --- |
-| Source acquisition | async fetch/update operation returning an ESI update outcome | HTTP internals or Typer |
-| Authoritative ingest | typed `store_*` operation plus validation and provenance | raw SQL or cache keys |
-| Authoritative read | `latest_*`, `records_*`, `summary_source_*`, or a scoped reader | table layout |
-| Static snapshot | context-lifetime object with pinned `release_id` and typed record methods | mutable active-release assumptions |
-| Calculation | pure `calculate_*` accepting typed records and options | settings paths, ESI clients, cache handles |
-| Derived lookup | `get_*` or `load_*` with validated rebuild on miss | backend serialization |
-| Report collection | `collect_*` returning typed reports and optional typed events | rendering and file policy |
-| Presentation | `render_*`, output preflight and write operation | source acquisition or authoritative persistence |
+| Responsibility       | API shape                                                                 | Does not expose                                 |
+| -------------------- | ------------------------------------------------------------------------- | ----------------------------------------------- |
+| Source acquisition   | async fetch/update operation returning an ESI update outcome              | HTTP internals or Typer                         |
+| Authoritative ingest | typed `store_*` operation plus validation and provenance                  | raw SQL or cache keys                           |
+| Authoritative read   | `latest_*`, `records_*`, `summary_source_*`, or a scoped reader           | table layout                                    |
+| Static snapshot      | context-lifetime object with pinned `release_id` and typed record methods | mutable active-release assumptions              |
+| Calculation          | pure `calculate_*` accepting typed records and options                    | settings paths, ESI clients, cache handles      |
+| Derived lookup       | `get_*` or `load_*` with validated rebuild on miss                        | backend serialization                           |
+| Report collection    | `collect_*` returning typed reports and optional typed events             | rendering and file policy                       |
+| Presentation         | `render_*`, output preflight and write operation                          | source acquisition or authoritative persistence |
 
 For reads that may become inconsistent across multiple statements, expose a
 scope object or transaction/snapshot rather than returning independent raw
