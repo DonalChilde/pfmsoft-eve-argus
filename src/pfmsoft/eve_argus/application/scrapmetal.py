@@ -15,7 +15,6 @@ from pfmsoft.eve_argus.application.hub_snapshots import (
 )
 from pfmsoft.eve_argus.dynamic import read as dynamic_read
 from pfmsoft.eve_argus.dynamic.order_summary import calculate_dataset_summaries
-from pfmsoft.eve_argus.eve_sde_msgspec import converters
 from pfmsoft.eve_argus.helpers.connection_helpers import db_connection_manager
 from pfmsoft.eve_argus.market_history import read as history_read
 from pfmsoft.eve_argus.market_history.models import HistorySummaryRecord
@@ -30,7 +29,6 @@ from pfmsoft.eve_argus.reports.scrapmetal import (
 )
 from pfmsoft.eve_argus.settings import EveArgusSettings
 from pfmsoft.eve_argus.static import open_static_snapshot
-from pfmsoft.eve_argus.static.snapshot import open_snapshot
 
 logger = logging.getLogger(__name__)
 
@@ -140,6 +138,9 @@ def collect_scrapmetal_reports(
             legacy = None
             release_id = argus.release_id
         else:
+            from pfmsoft.eve_argus.eve_sde_msgspec import converters
+            from pfmsoft.eve_argus.static.snapshot import open_snapshot
+
             legacy = stack.enter_context(open_snapshot(settings))
             argus = None
             dynamic = legacy.dynamic_connection

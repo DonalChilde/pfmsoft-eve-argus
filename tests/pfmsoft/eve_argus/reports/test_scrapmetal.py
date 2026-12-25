@@ -865,6 +865,7 @@ def test_argus_scrapmetal_matches_legacy_without_write_lock(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     with_history: bool,
+    run_without_legacy_static: Callable[..., None],
 ) -> None:
     """Keep deal calculations and price points pinned to one Argus generation."""
     from pfmsoft.eve_argus.application.scrapmetal import (
@@ -916,10 +917,30 @@ def test_argus_scrapmetal_matches_legacy_without_write_lock(
         "mapSolarSystems": [],
     }.__getitem__
     import_release(environment.settings, source=source)
-    legacy_open = Mock(side_effect=AssertionError("Legacy source must not be opened"))
-    monkeypatch.setattr(
-        "pfmsoft.eve_argus.application.scrapmetal.open_snapshot", legacy_open
+    run_without_legacy_static(
+        """
+from pathlib import Path
+from unittest.mock import Mock
+
+from pfmsoft.eve_argus.application.scrapmetal import collect_scrapmetal_reports
+from pfmsoft.eve_argus.reports.scrapmetal import ScrapmetalOptions
+from pfmsoft.eve_argus.settings import EveArgusSettings, get_settings
+
+settings = Mock(spec=EveArgusSettings, language="en")
+settings.application_directory = Path(sys.argv[1])
+settings.argus_dynamic_database = Path(sys.argv[2])
+settings.market_history_database = Path(sys.argv[3])
+settings.eve_link_settings = get_settings(settings.application_directory).eve_link_settings
+result = collect_scrapmetal_reports(settings, options=ScrapmetalOptions(), argus_static=True)
+assert result.price_points.static_release_id == "argus-release"
+assert any(row.type_name == "Scrap | Gun" for row in result.price_points.records)
+""",
+        str(environment.settings.application_directory),
+        str(environment.dynamic_path),
+        str(environment.history_path),
     )
+    legacy_open = Mock(side_effect=AssertionError("Legacy source must not be opened"))
+    monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", legacy_open)
 
     def event_callback(event: ScrapmetalEvent) -> None:
         if isinstance(event, ScrapmetalStarted):
@@ -963,9 +984,7 @@ def test_cli_missing_argus_scrapmetal_never_falls_back(
     """Keep a missing catalog visible when quiet and do not write files."""
     save_orders(environment)
     legacy = Mock(side_effect=AssertionError("Legacy source must not be opened"))
-    monkeypatch.setattr(
-        "pfmsoft.eve_argus.application.scrapmetal.open_snapshot", legacy
-    )
+    monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", legacy)
     output = tmp_path / "missing-scrapmetal"
     result = invoke(environment, output, "--argus-static", "--quiet")
     assert result.exit_code == 1
