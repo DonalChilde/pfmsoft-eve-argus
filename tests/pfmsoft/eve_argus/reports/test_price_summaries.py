@@ -3,6 +3,8 @@
 import csv
 import json
 import sqlite3
+import subprocess
+import sys
 from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass
@@ -329,15 +331,64 @@ def argus_environment(environment: Environment) -> Environment:
     return environment
 
 
+def test_argus_price_application_without_legacy_imports(
+    argus_environment: Environment,
+) -> None:
+    """Collect a native price report without importing the legacy adapter."""
+    script = """
+import builtins
+import sys
+from pathlib import Path
+from unittest.mock import Mock
+
+original_import = builtins.__import__
+
+def guarded_import(name, *args, **kwargs):
+    if name.startswith("pfmsoft.eve_argus.eve_sde_msgspec") or name in (
+        "pfmsoft.eve_argus.static.snapshot",
+        "pfmsoft.eve_argus.static.derived_market_groups",
+    ):
+        raise ImportError(f"Unexpected legacy dependency: {name}")
+    return original_import(name, *args, **kwargs)
+
+builtins.__import__ = guarded_import
+from pfmsoft.eve_argus.application.price_summaries import collect_regional_price_summaries
+from pfmsoft.eve_argus.settings import EveArgusSettings, get_settings
+
+settings = Mock(spec=EveArgusSettings, language="de")
+settings.application_directory = Path(sys.argv[1])
+settings.argus_dynamic_database = Path(sys.argv[2])
+settings.eve_link_settings = get_settings(settings.application_directory).eve_link_settings
+reports = collect_regional_price_summaries(
+    settings, region_ids=(int(sys.argv[3]),), argus_static=True
+)
+assert reports[0].region_name == "Region DE"
+assert reports[0].static_release_id == "argus-release"
+assert next(row for row in reports[0].records if row.type_id == 34).type_name == "Mineral DE"
+"""
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            script,
+            str(argus_environment.settings.application_directory),
+            str(argus_environment.dynamic_path),
+            str(MARKET_HUBS[0].region_id),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
 def test_price_summaries_argus_static_reads_localized_generation(
     argus_environment: Environment, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Produce localized reports without the legacy snapshot or path adapter."""
     hub = MARKET_HUBS[0]
     legacy = Mock(side_effect=AssertionError("Legacy source must not be opened"))
-    monkeypatch.setattr(
-        "pfmsoft.eve_argus.application.price_summaries.open_snapshot", legacy
-    )
+    monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", legacy)
     destination = tmp_path / "argus-price"
     result = invoke_price_summaries(
         argus_environment,
@@ -402,9 +453,7 @@ def test_argus_price_missing_catalog_never_falls_back(
     """Report missing Argus data without opening Eve-SD or writing reports."""
     save(environment)
     legacy = Mock(side_effect=AssertionError("Legacy source must not be opened"))
-    monkeypatch.setattr(
-        "pfmsoft.eve_argus.application.price_summaries.open_snapshot", legacy
-    )
+    monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", legacy)
     destination = tmp_path / "missing-argus"
     result = invoke_price_summaries(
         environment,

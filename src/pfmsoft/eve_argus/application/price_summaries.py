@@ -14,7 +14,6 @@ from pfmsoft.eve_argus.dynamic.order_summary import (
     calculate_dataset_summaries,
     validate_summary_options,
 )
-from pfmsoft.eve_argus.eve_sde_msgspec import converters
 from pfmsoft.eve_argus.helpers.connection_helpers import db_connection_manager
 from pfmsoft.eve_argus.models.market_hubs import MARKET_HUBS
 from pfmsoft.eve_argus.reports.price_summaries import (
@@ -23,7 +22,6 @@ from pfmsoft.eve_argus.reports.price_summaries import (
 )
 from pfmsoft.eve_argus.settings import EveArgusSettings
 from pfmsoft.eve_argus.static import open_static_snapshot
-from pfmsoft.eve_argus.static.snapshot import open_snapshot
 
 
 class InvalidPriceRegionError(ValueError):
@@ -207,6 +205,9 @@ def collect_regional_price_summaries(
             }
             release_id = argus.release_id
         else:
+            from pfmsoft.eve_argus.eve_sde_msgspec import converters
+            from pfmsoft.eve_argus.static.snapshot import open_snapshot
+
             legacy = stack.enter_context(open_snapshot(settings))
             argus = None
             regions = {
