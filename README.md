@@ -81,6 +81,9 @@ before data downloads.
 from a caller-owned Eve-SD client or local release directory. It closes the
 source and removes its temporary database when its context exits. The caller
 must close the client. A hard interruption may leave temporary files behind.
+Both source download APIs accept a progress callback that receives the public
+`SourceProgress` event (`dataset`, `asset_type`, `completed` and `total`).
+The event has the same shape for manifest downloads and Eve-SD-backed sources.
 
 The Python offline import API is `import_release(settings, source=source)` in
 `pfmsoft.eve_argus.static.importer`. Use an owned `open_release_source()` context

@@ -14,6 +14,8 @@ Recent completed steps include:
 
 | Commit | Completed step |
 | --- | --- |
+| `5bd1517` | Unify static release progress callbacks |
+| `514c15d` | Make legacy source progress events neutral |
 | `5b83061` | Isolate legacy industry planner snapshot reads |
 | `751e7ca` | Isolate deferred legacy blueprint decoding |
 | `3330f19` | Isolate legacy scrapmetal material reads |
@@ -122,6 +124,12 @@ reads and conversions in legacy adapters. They retain the existing snapshot
 lock, dataset-key checks, diagnostics and output formats. Industry planning
 still validates blueprints only after excluding unpublished types.
 
+Static source APIs now report progress using the public `SourceProgress` event,
+with the same dataset, asset type and completed/total fields for manifest
+downloads and Eve-SD-backed sources. The legacy SDK event is translated only
+inside the compatibility adapter. The CLI renders both source kinds through
+one progress handler.
+
 Next, review legacy lifecycle command consolidation and the remaining direct
 legacy snapshot dependencies in application adapters. Preserve explicit
 legacy behavior, history selection's cached-membership checks, the lifecycle
@@ -156,7 +164,7 @@ legacy snapshot loading is isolated in `_legacy_history_selection.py`.
 Reports share legacy type and region-name readers instead of duplicating
 generated-model conversion.
 
-The maintained suite passed 1,701 tests after the legacy adapter isolation.
+The maintained suite passed 1,702 tests after progress reporting was unified.
 It excludes
 `tests/test_market_order_summary_performance_proof.py`, whose historical proof
 module is absent. Project-wide Ruff reports 28 existing issues in unrelated
