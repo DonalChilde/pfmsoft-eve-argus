@@ -2,7 +2,7 @@
 
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Literal, Protocol
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -10,7 +10,7 @@ class SourceProgress:
     """Progress for one asset handled by a static release source."""
 
     dataset: str
-    asset_type: str
+    asset_type: Literal["jsonl", "schema"]
     completed: int
     total: int
 
