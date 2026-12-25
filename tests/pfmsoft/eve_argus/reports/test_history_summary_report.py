@@ -302,10 +302,12 @@ def test_argus_history_missing_catalog_never_falls_back(
 
 def test_argus_history_matches_legacy_and_does_not_hold_dynamic_lock(
     argus_environment: ReportEnvironment,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Keep summary metrics while avoiding the legacy lifecycle write lock."""
+    """Keep summary metrics without the legacy lock or derived-group adapter."""
     from dataclasses import replace
 
+    from pfmsoft.eve_argus.application import history_summary
     from pfmsoft.eve_argus.application.history_summary import (
         HistorySummaryEvent,
         collect_history_summaries,
@@ -333,6 +335,12 @@ def test_argus_history_matches_legacy_and_does_not_hold_dynamic_lock(
             connection.rollback()
         events.append(event)
 
+    monkeypatch.setattr(
+        history_summary,
+        "argus_market_paths",
+        Mock(side_effect=AssertionError("Derived-group adapter used")),
+        raising=False,
+    )
     argus = collect_history_summaries(
         argus_environment.settings,
         region_ids=(REGION_ID,),
@@ -347,6 +355,80 @@ def test_argus_history_matches_legacy_and_does_not_hold_dynamic_lock(
         == argus
     )
     assert [event.kind for event in events] == ["starting"]
+
+
+def test_history_report_accepts_native_static_market_paths() -> None:
+    """Native paths enrich grouped types and preserve ungrouped types."""
+    from pfmsoft.eve_argus.reports.history_summary import (
+        HistorySummaryInput,
+        collect_history_summary_report,
+    )
+    from pfmsoft.eve_argus.static import TypeRecord
+
+    report = collect_history_summary_report(
+        region_id=REGION_ID,
+        region_name=REGION_NAME,
+        period_days=3,
+        start_date=None,
+        summaries=tuple(
+            HistorySummaryInput(
+                type_id=type_id, dates=(), records=(), latest_record=None
+            )
+            for type_id in (34, 35)
+        ),
+        types={
+            34: TypeRecord(
+                type_id=34, group_id=1, name="Tritanium", market_group_id=10
+            ),
+            35: TypeRecord(type_id=35, group_id=1, name="Pyerite"),
+        },
+        market_groups={10: ((1, 10), ("Root", "Minerals"))},
+        static_release_id="source",
+        generated_at=Instant.parse_iso("2026-11-02T18:00:00Z"),
+    )
+    assert (
+        report.records[0].market_group_id,
+        report.records[0].market_group_name,
+        report.records[0].market_path_ids,
+        report.records[0].market_path_names,
+    ) == (10, "Minerals", (1, 10), ("Root", "Minerals"))
+    assert report.records[1].market_path_ids is None
+
+
+@pytest.mark.parametrize(
+    "path",
+    [((), ()), ((10,), ()), ((1,), ("Wrong",))],
+)
+def test_history_report_rejects_invalid_native_market_paths(
+    path: tuple[tuple[int, ...], tuple[str, ...]],
+) -> None:
+    """Reject missing, incomplete, or mismatched native paths."""
+    from pfmsoft.eve_argus.reports.history_summary import (
+        HistorySummaryInput,
+        collect_history_summary_report,
+    )
+    from pfmsoft.eve_argus.static import TypeRecord
+
+    with pytest.raises(ValueError, match="Invalid static market path"):
+        collect_history_summary_report(
+            region_id=REGION_ID,
+            region_name=REGION_NAME,
+            period_days=3,
+            start_date=None,
+            summaries=(
+                HistorySummaryInput(
+                    type_id=34, dates=(), records=(), latest_record=None
+                ),
+            ),
+            types={
+                34: TypeRecord(
+                    type_id=34, group_id=1, name="Tritanium", market_group_id=10
+                )
+            },
+            market_groups={10: path},
+            static_release_id="source",
+            generated_at=Instant.parse_iso("2026-11-02T18:00:00Z"),
+        )
 
 
 def test_history_summary_api_returns_reports_without_writing_files(

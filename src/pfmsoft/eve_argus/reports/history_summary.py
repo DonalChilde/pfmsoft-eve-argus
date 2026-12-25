@@ -16,7 +16,7 @@ from pfmsoft.eve_argus.market_history.models import (
     HistorySummaryRecord,
     MarketHistoryRecord,
 )
-from pfmsoft.eve_argus.static import TypeRecord
+from pfmsoft.eve_argus.static import MarketGroupPath, TypeRecord
 from pfmsoft.eve_argus.static.derived_market_groups import (
     DerivedMarketGroup,
     resolve_market_path,
@@ -91,7 +91,7 @@ def _collect_row(
     source: HistorySummaryInput,
     region_id: int,
     types: Mapping[int, TypesRecord | TypeRecord],
-    market_groups: dict[int, DerivedMarketGroup],
+    market_groups: Mapping[int, DerivedMarketGroup | MarketGroupPath],
     generated_at: Instant,
 ) -> HistorySummaryRow:
     """Build one row, preserving latest provenance when its window is empty."""
@@ -173,11 +173,13 @@ def collect_history_summary_report(
     start_date: str | None,
     summaries: tuple[HistorySummaryInput, ...],
     types: Mapping[int, TypesRecord | TypeRecord],
-    market_groups: dict[int, DerivedMarketGroup],
+    market_groups: Mapping[int, DerivedMarketGroup | MarketGroupPath],
     static_release_id: str,
     generated_at: Instant,
 ) -> HistorySummaryReport:
     """Collect a deterministically ordered, statically enriched regional report.
+
+    Market groups may be native static paths or legacy derived groups.
 
     Raises:
         ValueError: If report options, provenance, or static references are invalid.

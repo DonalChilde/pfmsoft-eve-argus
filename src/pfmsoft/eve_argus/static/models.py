@@ -7,6 +7,9 @@ from pfmsoft.eve_argus.models.types import Language
 
 LANGUAGES: tuple[Language, ...] = ("en", "de", "fr", "ja", "ru", "zh", "es", "ko")
 
+type MarketGroupPath = tuple[tuple[int, ...], tuple[str, ...]]
+"""Root-to-leaf market-group IDs and their localized names."""
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Blueprint_Material:

@@ -22,6 +22,7 @@ from pfmsoft.eve_argus.static.models import (
     CategoryRecord,
     GroupRecord,
     IndustryActivityRecord,
+    MarketGroupPath,
     MarketGroupRecord,
     MetaGroupColor,
     MetaGroupRecord,
@@ -542,7 +543,7 @@ class ArgusSnapshot:
 
     def resolve_type_market_path(
         self, type_id: int, *, language: Language | None = None
-    ) -> tuple[tuple[int, ...], tuple[str, ...]] | None:
+    ) -> MarketGroupPath | None:
         """Return root-to-leaf IDs and names, or None for an ungrouped type."""
         selected = self._resolve_language(language)
         group_id = self.type(type_id, language=selected).market_group_id
@@ -552,7 +553,7 @@ class ArgusSnapshot:
 
     def market_group_path(
         self, group_id: int, *, language: Language | None = None
-    ) -> tuple[tuple[int, ...], tuple[str, ...]]:
+    ) -> MarketGroupPath:
         """Read a group's precomputed root-to-leaf IDs and localized names."""
         selected = self._resolve_language(language)
         self.market_group(group_id, language=selected)
@@ -577,7 +578,7 @@ class ArgusSnapshot:
         *,
         group_ids: Collection[int] | None = None,
         language: Language | None = None,
-    ) -> dict[int, tuple[tuple[int, ...], tuple[str, ...]]]:
+    ) -> dict[int, MarketGroupPath]:
         """Read localized root-to-leaf paths for all or selected market groups.
 
         Args:

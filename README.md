@@ -57,7 +57,8 @@ or activated by the current app. Import a compatible generation to use it.
 
 `market_group_paths()` returns localized root-to-leaf ID and name paths for
 all market groups. Pass `group_ids` to select groups and `language` to override
-the snapshot language. An unknown group or invalid path raises an error.
+the snapshot language. Each path has the `MarketGroupPath` type: a pair of ID
+and name tuples. An unknown group or invalid path raises an error.
 
 `open_release_source(database, release=None)` in
 `pfmsoft.eve_argus.static.source` reads raw records from an existing Eve-SD
