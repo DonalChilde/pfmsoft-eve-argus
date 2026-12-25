@@ -51,6 +51,8 @@ When an app update changes a supported schema, download and import a compatible
 Eve-SD release. The packaged baseline determines import compatibility; an older
 active schema does not block the new import. Keep prior generations. Automatic
 downgrade, versioned directories and cross-version data migration are deferred.
+If a new Eve-SD source has an unsupported schema, reject its import and keep
+the current supported generation usable until Eve Argus supports that source.
 
 Inspect each remaining caller before choosing its dataset scope. Do not remove
 the old snapshot or its dynamic-resource coordination while callers still

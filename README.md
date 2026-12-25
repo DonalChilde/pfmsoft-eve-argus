@@ -131,7 +131,9 @@ cluster's source; mismatches fail explicitly and failed imports retain reports.
 For a broken record relationship, the import error identifies the affected
 table, SQLite rowid, parent table and foreign-key index. An incompatible schema
 error identifies the candidate and supported release and build numbers; it
-requires compatible Eve Argus and Eve-SD releases.
+asks you to update Eve Argus or choose a compatible Eve-SD release. An
+unsupported source is not imported. You can continue using the active
+generation while it remains compatible with your installed app.
 Optional source fields may be absent, but explicit null values are rejected
 when the supported schema requires a non-null value.
 Imports also reject unexpected top-level record fields rather than dropping

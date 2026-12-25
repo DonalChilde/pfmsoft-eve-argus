@@ -648,8 +648,9 @@ def import_release(
                     f"{source.release_id} (build {source.build_number}): "
                     f"changed={comparison.changed}, missing={comparison.missing}. "
                     f"Eve Argus supports release {SUPPORTED_SDE_RELEASE_ID} "
-                    f"(build {SUPPORTED_SDE_BUILD_NUMBER}); update Eve Argus and Eve-SD "
-                    "to compatible releases."
+                    f"(build {SUPPORTED_SDE_BUILD_NUMBER}); update Eve Argus to "
+                    "support this source or choose a compatible Eve-SD release. "
+                    "The active generation, if any, remains selected."
                 )
             create_database(staging, kind="release")
             with open_database(staging, read_only=False) as connection:

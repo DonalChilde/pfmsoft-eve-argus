@@ -647,21 +647,23 @@ def test_import_localization_publication_and_report(
 
 
 def test_failed_import_preserves_active_and_retains_report(tmp_path: Path) -> None:
-    """Report schema failures and never switch away from the verified release."""
+    """Keep serving supported data until the app can import the new schema."""
     settings = get_settings(tmp_path)
     first = import_release(settings, source=Source())
     broken = Source(release_id="later", build_number=3857799)
     broken.schemas["types"] = {"type": "object"}
-    with pytest.raises(ValueError, match="types.*update Eve Argus and Eve-SD"):
+    with pytest.raises(ValueError, match="types.*update Eve Argus to support"):
         import_release(settings, source=broken)
     with open_static_snapshot(settings) as snapshot:
         assert snapshot.generation_id == first.generation_id
+        assert snapshot.type(34).name == "Mineral"
     reports = list_import_reports(settings)
     assert {r.status for r in reports} == {"completed", "failed"}
     failed = next(r for r in reports if r.status == "failed")
     assert (
-        failed.error_message and "update Eve Argus and Eve-SD" in failed.error_message
+        failed.error_message and "update Eve Argus to support" in failed.error_message
     )
+    assert "active generation" in failed.error_message
     assert all(
         detail in failed.error_message
         for detail in ("later", "3857799", "20261217T111834Z", "3857798")
