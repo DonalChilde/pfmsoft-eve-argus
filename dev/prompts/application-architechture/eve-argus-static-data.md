@@ -337,6 +337,35 @@ CREATE TABLE active_release (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     generation_id TEXT NOT NULL REFERENCES releases(generation_id)
 ) STRICT;
+
+CREATE TABLE import_reports (
+    import_id TEXT PRIMARY KEY,
+    generation_id TEXT REFERENCES releases(generation_id),
+    source_release_id TEXT,
+    source_build_number INTEGER,
+    tenant TEXT,
+    started_at TEXT NOT NULL,
+    finished_at TEXT,
+    status TEXT NOT NULL CHECK (status IN ('in_progress', 'completed', 'failed')),
+    error_message TEXT
+) STRICT;
+
+CREATE TABLE import_dataset_reports (
+    import_id TEXT NOT NULL REFERENCES import_reports(import_id),
+    dataset TEXT NOT NULL,
+    record_count INTEGER NOT NULL CHECK (record_count >= 0),
+    PRIMARY KEY (import_id, dataset)
+) STRICT;
+
+CREATE TABLE import_fallbacks (
+    import_id TEXT NOT NULL REFERENCES import_reports(import_id),
+    dataset TEXT NOT NULL,
+    record_key TEXT NOT NULL,
+    field_path TEXT NOT NULL,
+    requested_language TEXT NOT NULL,
+    outcome TEXT NOT NULL CHECK (outcome IN ('english', 'undefined')),
+    PRIMARY KEY (import_id, dataset, record_key, field_path, requested_language)
+) STRICT;
 ```
 
 Use a distinct generation ID for each completed import. A release ID alone is
@@ -350,8 +379,22 @@ Rollback changes the pointer to a retained verified generation.
 
 Filesystem changes and catalog writes are not one SQLite transaction. Define
 recovery for a finalized file that was not registered. Do not overwrite a
-registered release file. Retention must not remove the active database or
-files still needed by open snapshots.
+registered release file. Retention must not remove the active database.
+
+The catalog also serves as the metadata database for import reports.
+Create an `in_progress` report before import work starts. Persist per-dataset
+record counts and every forced translation fallback. Summary counts can be
+queried by dataset, language and outcome from `import_fallbacks`.
+
+Complete the report in the same catalog transaction that registers the
+generation and changes the active pointer. On failure, retain the report and
+diagnostics with an explicit error. An interrupted `in_progress` report is
+unfinished, not successful; identify it during recovery.
+
+Expose retained reports through a typed metadata API for later examination.
+Future CLI report commands may remain stubs until their implementation phase.
+Report-storage errors must surface explicitly; do not claim a report was saved
+when persistence failed.
 
 The catalog is an index, not the authority for application-supported models.
 That supported release/build metadata remains packaged with the application.
@@ -373,6 +416,31 @@ group. Consumers can use these IDs to filter other records. This query is
 language-independent and uses the snapshot's pinned release.
 
 ## Release lifecycle
+
+### Offline operation
+
+Maintenance is user-triggered through explicit CLI commands. Do not add
+automatic startup maintenance, background scheduling or automatic recovery,
+imports, release switching or retention. Recovery and cleanup run only when
+the user explicitly requests them.
+
+Import, publication, rollback, reset and retention run offline. Stop all
+application users of the static databases before these operations and restart
+the application afterwards.
+
+Do not implement live release switching or coordination between maintenance
+and active readers in this slice. Serialize maintenance operations so two
+offline commands cannot publish conflicting state.
+
+The maintenance operation owns its source, staging and catalog connections.
+It closes them before returning. After restart, each snapshot resolves the
+active generation and owns a read-only connection until context exit.
+
+Offline operation does not remove the need for atomic catalog updates or
+failed-import recovery. An unsuccessful import must preserve the previous
+active generation.
+
+### Import sequence
 
 The static import lifecycle must be:
 
@@ -895,7 +963,7 @@ The implementation must explicitly cover:
 - snapshot connection;
 - lifecycle lock;
 - cache handle;
-- concurrent readers;
+- offline maintenance ownership and serialization;
 - partial publication;
 - process shutdown.
 
@@ -924,6 +992,30 @@ The implementation must replace these relationships in bounded phases:
 Do not retain Eve-SD compatibility shims as permanent behavior.
 
 ## Caller migration
+
+### Remove dynamic-database coupling
+
+The current static snapshot exposes `dynamic_connection` because derived
+market-group identity lives in the dynamic database. Some report collectors
+also use that connection to read market and corporation data.
+
+The new static snapshot must not own or expose a dynamic database connection.
+Static-derived data belongs in the Eve-Argus static database, and offline
+maintenance removes the need to lock the dynamic database for static reads.
+
+During caller migration:
+
+- identify operations that use `snapshot.dynamic_connection`;
+- use existing dynamic-resource helpers to open their required dynamic data;
+- make those operations own and close their dynamic resources separately;
+- preserve existing dynamic-data transaction and report-consistency behavior;
+- remove the old static-to-dynamic lock and identity dependency only after
+  affected callers and tests have migrated.
+
+Do not redesign dynamic storage as part of this work. This is a dependent
+caller change, not an additional prerequisite for designing the static package.
+
+### Affected callers
 
 Current callers include:
 
@@ -1016,6 +1108,9 @@ Required test coverage:
 - candidates older than the supported build;
 - preflight without a static database and without publication;
 - source changes between preflight and import;
+- retained successful and failed import reports with dataset counts;
+- persisted fallback diagnostics and queried summary counts;
+- interrupted report recovery and report-persistence failures;
 - requested language found;
 - requested translation missing with English available;
 - requested and English translations missing, yielding `"Undefined"`;
@@ -1039,7 +1134,7 @@ Required test coverage:
 - cache miss;
 - cache outage;
 - cache corruption;
-- concurrent snapshot readers;
+- offline maintenance and snapshot opening after restart;
 - snapshot lifetime and cleanup.
 
 Compare Eve-Argus static database records against the corresponding Eve-SD
@@ -1110,6 +1205,7 @@ schema and validate sample records.
 - Expose application-supported release and build through the CLI.
 - Add the independent changelog-first schema check and its CLI adapter.
 - Add atomic publication.
+- Persist import reports and fallback diagnostics in the metadata catalog.
 - Add rollback to a retained release.
 
 **Exit criterion:** one release can be imported, queried and rolled back without
@@ -1176,6 +1272,10 @@ The static-data package is complete when:
 - Market paths and published type IDs are available from the static package.
 - Caches remain optimization only.
 - Failed import leaves the active release unchanged.
+- Maintenance runs offline and the application restarts before using a new
+  active generation.
+- Import reports and fallback diagnostics remain available in the metadata
+  database for later examination.
 - Rollback activates a verified retained release.
 - Static lifecycle and snapshot operations have focused tests.
 - Maintained Eve-Argus callers use the static package boundary.
