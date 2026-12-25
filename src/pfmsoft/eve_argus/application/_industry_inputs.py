@@ -34,9 +34,6 @@ from pfmsoft.eve_argus.reports.industry import (
 from pfmsoft.eve_argus.settings import EveArgusSettings
 from pfmsoft.eve_argus.static import (
     BlueprintRecord,
-    CategoryRecord,
-    GroupRecord,
-    TypeRecord,
     open_static_snapshot,
 )
 from pfmsoft.eve_argus.static.market_paths import resolve_market_path
@@ -295,47 +292,21 @@ def read_inputs(
                 key: record.name for key, record in argus.solar_systems().items()
             }
         else:
-            from pfmsoft.eve_argus.application._legacy_types import legacy_type
-            from pfmsoft.eve_argus.eve_sde_msgspec import converters
+            from pfmsoft.eve_argus.application._legacy_industry_inputs import (
+                read_legacy_industry_static,
+            )
 
             assert legacy is not None
-            types: dict[int, TypeRecord] = {}
-            for key, record in legacy.records("types", converter=converters.types):
-                if key != record.typeID:
-                    raise ValueError(f"Inconsistent static type key {key}.")
-                types[record.typeID] = legacy_type(record)
-            groups: dict[int, GroupRecord] = {}
-            for key, record in legacy.records("groups", converter=converters.groups):
-                if key != record.groupID:
-                    raise ValueError(f"Inconsistent static group key {key}.")
-                groups[record.groupID] = GroupRecord(
-                    group_id=record.groupID,
-                    category_id=record.categoryID,
-                    name=record.name.en,
-                )
-            categories: dict[int, CategoryRecord] = {}
-            for key, record in legacy.records(
-                "categories", converter=converters.categories
-            ):
-                if key != record.categoryID:
-                    raise ValueError(f"Inconsistent static category key {key}.")
-                categories[record.categoryID] = CategoryRecord(
-                    category_id=record.categoryID,
-                    name=record.name.en,
-                    published=record.published,
-                )
-            market_groups = legacy.market_group_paths()
+            legacy_data = read_legacy_industry_static(legacy)
+            types = legacy_data.types
+            groups = legacy_data.groups
+            categories = legacy_data.categories
+            market_groups = legacy_data.market_groups
             english_types = types
             english_groups = groups
             english_market_groups = market_groups
-            raw_bps = legacy.records("blueprints", converter=lambda record: record)
-            systems: dict[int, str] = {}
-            for key, record in legacy.records(
-                "mapSolarSystems", converter=converters.mapSolarSystems
-            ):
-                if key != record.solarSystemID:
-                    raise ValueError(f"Inconsistent static solar system key {key}.")
-                systems[record.solarSystemID] = record.name.en
+            raw_bps = legacy_data.raw_blueprints
+            systems = legacy_data.systems
         system_name = systems.get(system_id)
         if system_name is None:
             raise ValueError(f"Unknown solar system ID {system_id} in static data.")

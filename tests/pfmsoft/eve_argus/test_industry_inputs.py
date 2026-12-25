@@ -176,6 +176,65 @@ def test_legacy_blueprint_decoding_reports_release_on_validation_failure() -> No
         decode_legacy_blueprint({"blueprintTypeID": "bad"}, release_id="legacy-release")
 
 
+@pytest.mark.parametrize(
+    "invalid_dataset", [None, "types", "groups", "categories", "mapSolarSystems"]
+)
+def test_legacy_industry_static_reads_and_validates_keys(
+    invalid_dataset: str | None,
+) -> None:
+    """Keep legacy planner inputs together and reject inconsistent dataset keys."""
+    from pfmsoft.eve_argus.application._legacy_industry_inputs import (
+        read_legacy_industry_static,
+    )
+    from pfmsoft.eve_argus.eve_sde_msgspec import converters
+    from pfmsoft.eve_argus.static.snapshot import StaticSnapshot
+
+    snapshot = Mock(spec=StaticSnapshot)
+    type_record = converters.types(
+        {"typeID": 34, "groupID": 1, "name": {"en": "Material"}}
+    )
+    group = converters.groups({"groupID": 1, "categoryID": 7, "name": {"en": "Group"}})
+    category = converters.categories(
+        {"categoryID": 7, "name": {"en": "Category"}, "published": True}
+    )
+    system = converters.mapSolarSystems(
+        {
+            "solarSystemID": 999,
+            "name": {"en": "System"},
+            "constellationID": 1,
+            "regionID": 1,
+            "planetIDs": [],
+            "stargateIDs": [],
+            "position": {"x": 0, "y": 0, "z": 0},
+            "radius": 1,
+            "securityStatus": 0.1,
+        }
+    )
+    raw_blueprint: dict[str, object] = {"blueprintTypeID": 1100}
+    records: dict[str, list[tuple[int, object]]] = {
+        "types": [(34, type_record)],
+        "groups": [(1, group)],
+        "categories": [(7, category)],
+        "mapSolarSystems": [(999, system)],
+        "blueprints": [(1100, raw_blueprint)],
+    }
+    if invalid_dataset is not None:
+        _, record = records[invalid_dataset][0]
+        records[invalid_dataset] = [(-1, record)]
+    snapshot.records.side_effect = lambda name, **kwargs: records[name]
+    snapshot.market_group_paths.return_value = {}
+    if invalid_dataset is not None:
+        with pytest.raises(ValueError, match="Inconsistent static .* key -1"):
+            read_legacy_industry_static(snapshot)
+        return
+    inputs = read_legacy_industry_static(snapshot)
+    assert inputs.types[34].name == "Material"
+    assert inputs.groups[1].category_id == 7
+    assert inputs.categories[7].name == "Category"
+    assert inputs.systems == {999: "System"}
+    assert inputs.raw_blueprints == [(1100, raw_blueprint)]
+
+
 @dataclass
 class DatabasePaths:
     """Mutable synthetic datasets and paths for a single SDE release."""

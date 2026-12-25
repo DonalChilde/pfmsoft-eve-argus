@@ -1,8 +1,10 @@
 """Convert legacy static records for industry planning."""
 
+from dataclasses import dataclass
+
 import msgspec
 
-from pfmsoft.eve_argus.application._legacy_types import _optional
+from pfmsoft.eve_argus.application._legacy_types import _optional, legacy_type
 from pfmsoft.eve_argus.eve_sde_msgspec import converters
 from pfmsoft.eve_argus.eve_sde_msgspec.models import (
     BlueprintsRecord,
@@ -15,9 +17,69 @@ from pfmsoft.eve_argus.static import (
     Blueprint_Product,
     Blueprint_Skill,
     BlueprintRecord,
+    CategoryRecord,
+    GroupRecord,
     IndustryActivityRecord,
+    MarketGroupPath,
+    TypeRecord,
 )
 from pfmsoft.eve_argus.static.snapshot import StaticSnapshot
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class LegacyIndustryStatic:
+    """Industry planner data copied from one locked legacy snapshot."""
+
+    types: dict[int, TypeRecord]
+    groups: dict[int, GroupRecord]
+    categories: dict[int, CategoryRecord]
+    market_groups: dict[int, MarketGroupPath]
+    raw_blueprints: list[tuple[int | str, dict[str, object]]]
+    systems: dict[int, str]
+
+
+def read_legacy_industry_static(snapshot: StaticSnapshot) -> LegacyIndustryStatic:
+    """Read the planner's legacy datasets, preserving source-key validation."""
+    types: dict[int, TypeRecord] = {}
+    for key, record in snapshot.records("types", converter=converters.types):
+        if key != record.typeID:
+            raise ValueError(f"Inconsistent static type key {key}.")
+        types[record.typeID] = legacy_type(record)
+    groups: dict[int, GroupRecord] = {}
+    for key, record in snapshot.records("groups", converter=converters.groups):
+        if key != record.groupID:
+            raise ValueError(f"Inconsistent static group key {key}.")
+        groups[record.groupID] = GroupRecord(
+            group_id=record.groupID,
+            category_id=record.categoryID,
+            name=record.name.en,
+        )
+    categories: dict[int, CategoryRecord] = {}
+    for key, record in snapshot.records("categories", converter=converters.categories):
+        if key != record.categoryID:
+            raise ValueError(f"Inconsistent static category key {key}.")
+        categories[record.categoryID] = CategoryRecord(
+            category_id=record.categoryID,
+            name=record.name.en,
+            published=record.published,
+        )
+    market_groups = snapshot.market_group_paths()
+    raw_blueprints = snapshot.records("blueprints", converter=lambda record: record)
+    systems: dict[int, str] = {}
+    for key, record in snapshot.records(
+        "mapSolarSystems", converter=converters.mapSolarSystems
+    ):
+        if key != record.solarSystemID:
+            raise ValueError(f"Inconsistent static solar system key {key}.")
+        systems[record.solarSystemID] = record.name.en
+    return LegacyIndustryStatic(
+        types=types,
+        groups=groups,
+        categories=categories,
+        market_groups=market_groups,
+        raw_blueprints=raw_blueprints,
+        systems=systems,
+    )
 
 
 def legacy_industry_activities(
