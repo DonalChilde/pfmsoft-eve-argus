@@ -397,6 +397,35 @@ def test_failed_import_preserves_report_and_reports_error(tmp_path: Path) -> Non
     assert json.loads(reports.stdout)[0]["status"] == "failed"
 
 
+def test_numeric_overflow_is_reported_as_cli_error(tmp_path: Path) -> None:
+    """Show an oversized source number without emitting a successful result."""
+    settings = get_settings(tmp_path)
+    source = _source()
+    records = source.records.side_effect
+
+    def oversized(dataset: str) -> object:
+        data = records(dataset)
+        if dataset == "types":
+            data[0]["volume"] = 10**400
+        return data
+
+    source.records.side_effect = oversized
+    with patch(
+        "pfmsoft.eve_argus.cli.static.open_release_source",
+        return_value=nullcontext(source),
+    ):
+        result = CliRunner().invoke(
+            app, ["static", "import", "--offline"], obj={SETTINGS_KEY: settings}
+        )
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert "Out-of-range numeric value in types" in result.stderr
+    reports = CliRunner().invoke(
+        app, ["static", "import-reports"], obj={SETTINGS_KEY: settings}
+    )
+    assert json.loads(reports.stdout)[0]["status"] == "failed"
+
+
 @pytest.mark.parametrize(
     "outcome", ["no-changes", "matching", "changed", "missing-changelog"]
 )

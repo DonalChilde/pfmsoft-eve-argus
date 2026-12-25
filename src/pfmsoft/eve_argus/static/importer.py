@@ -685,17 +685,20 @@ def import_release(
                         "INSERT INTO dataset_schemas VALUES (?, ?, ?)",
                         (dataset, serialized, schema_hash),
                     )
-                    dataset_hashes[dataset] = (
-                        schema_hash,
-                        _insert_dataset(
+                    try:
+                        record_hash = _insert_dataset(
                             connection,
                             source=source,
                             dataset=dataset,
                             allowed_fields=frozenset(properties),
                             counts=counts,
                             fallbacks=fallbacks,
-                        ),
-                    )
+                        )
+                    except OverflowError as error:
+                        raise ValueError(
+                            f"Out-of-range numeric value in {dataset}: {error}"
+                        ) from error
+                    dataset_hashes[dataset] = (schema_hash, record_hash)
                 _derive_paths(connection)
                 violation = connection.execute("PRAGMA foreign_key_check").fetchone()
                 if violation is not None:
@@ -763,6 +766,7 @@ def import_release(
             TypeError,
             KeyError,
             RuntimeError,
+            OverflowError,
         ) as error:
             save_report(
                 paths,

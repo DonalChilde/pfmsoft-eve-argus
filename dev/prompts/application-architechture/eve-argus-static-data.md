@@ -109,6 +109,8 @@ depend on it.
   null values in the supported non-nullable schemas.
 - Top-level record fields outside the matched schema fail import instead of
   being silently discarded. This is not full JSON Schema validation.
+- Numeric overflow during dataset conversion records a failed import and
+  identifies the dataset rather than leaving the attempt in progress.
 - Collection methods return dictionaries keyed by record ID. Publication
   filtering runs in SQL and preserves missing flags as `None`.
 - Dataset-level static models use the `Record` suffix. Nested blueprint and

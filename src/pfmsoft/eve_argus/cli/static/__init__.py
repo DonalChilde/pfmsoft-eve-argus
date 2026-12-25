@@ -96,6 +96,7 @@ def report_errors() -> Generator[None]:
         ValueError,
         LookupError,
         RuntimeError,
+        OverflowError,
     ) as error:
         typer.echo(f"Error: {error}", err=True)
         raise typer.Exit(code=1) from error

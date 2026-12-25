@@ -668,6 +668,28 @@ def test_failed_import_preserves_active_and_retains_report(tmp_path: Path) -> No
     )
 
 
+@pytest.mark.parametrize("field,value", [("volume", 10**400), ("groupID", 2**63)])
+def test_numeric_overflow_records_failed_attempt_and_preserves_active(
+    tmp_path: Path, field: str, value: int
+) -> None:
+    """Keep the previous generation and a failed report on numeric overflow."""
+    settings = get_settings(tmp_path)
+    first = import_release(settings, source=Source())
+    source = Source(release_id="overflow")
+    source.data["types"][0][field] = value
+    with pytest.raises(ValueError, match="Out-of-range numeric value in types"):
+        import_release(settings, source=source)
+    report = next(
+        entry
+        for entry in list_import_reports(settings)
+        if entry.source_release_id == "overflow"
+    )
+    assert report.status == "failed"
+    assert report.error_message and "types" in report.error_message
+    with open_static_snapshot(settings) as snapshot:
+        assert snapshot.generation_id == first.generation_id
+
+
 def test_snapshot_compares_retained_and_candidate_schemas(tmp_path: Path) -> None:
     """Compare parsed schemas without treating absent older datasets as mismatches."""
     settings = get_settings(tmp_path)
