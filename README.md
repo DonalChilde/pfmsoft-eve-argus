@@ -58,7 +58,8 @@ or activated by the current app. Import a compatible generation to use it.
 `market_group_paths()` returns localized root-to-leaf ID and name paths for
 all market groups. Pass `group_ids` to select groups and `language` to override
 the snapshot language. Each path has the `MarketGroupPath` type: a pair of ID
-and name tuples. An unknown group or invalid path raises an error.
+and name tuples. Paths are derived during import and stored in the Argus static
+database, not a separate cache. An unknown group or invalid path raises an error.
 
 `market_group_memberships()` returns the directly assigned published type IDs
 for every market group. Groups without published types have empty tuples. Pass
@@ -296,9 +297,10 @@ for the current boundary and next steps.
 
 Argus uses eve-sd through eve-link. The generated msgspec package in
 [`eve_sde_msgspec`](src/pfmsoft/eve_argus/eve_sde_msgspec) represents
-SDE release `20261217T111834Z`. The lifecycle commands manage
-the configured eve-sd database and rebuild a
-release-keyed market-group cache in the dynamic database. Market-group and type
+SDE release `20261217T111834Z`. The legacy lifecycle commands manage
+the configured eve-sd database, rebuild a release-keyed market-group cache,
+and record its identity in the dynamic database. This cache is not used by the
+Argus-owned static path. Market-group and type
 exports, market-order and market-history selection, and the price, history, planetary
 operations, station trades, hub trades, scrapmetal, corporation-blueprints,
 corporation-jobs, and industry reports use this Eve-SD database.
