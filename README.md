@@ -79,6 +79,7 @@ Use the explicit Argus-owned commands during offline maintenance:
 ```bash
 uv run eve-argus static supported
 uv run eve-argus static check-schema
+uv run eve-argus static check-schema --against-active
 uv run eve-argus static import --offline
 # Or import a retained release from another existing Eve-SD database:
 uv run eve-argus static import --from /path/to/source.sqlite --release RELEASE_ID --offline
@@ -132,7 +133,10 @@ them. These conversion checks are not full JSON Schema validation.
 `static check-schema` reads only candidate metadata, the official
 `_schemaChangelog`, and required schemas from an existing Eve-SD database.
 It accepts the same `--from` and `--release` options as import. It never imports
-dataset records or publishes an Argus database.
+dataset records or publishes an Argus database. Add `--against-active` to also
+compare all candidate schemas with the active generation. This requires an
+existing active generation and returns separate `baseline` and `active` JSON
+objects. A confirmed difference in either comparison returns a nonzero exit.
 
 The advisory JSON report identifies changelog coverage and actual comparisons.
 Missing, incomplete or out-of-range history causes a full supported-schema
@@ -144,7 +148,9 @@ Differences from the active generation stop the import, even if the candidate
 matches the current packaged baseline. Older generations are compared only for
 datasets they contain. Invalid retained schemas also stop the import.
 Python callers can use `snapshot.schema_compatibility(candidate_schemas)` to
-compare schemas without changing the generation.
+compare schemas without changing the generation, or
+`check_active_schema(source, snapshot=snapshot)` to read them from a pinned
+source. These checks do not validate the source tenant or records.
 
 Python callers can import records, reports and operations from
 `pfmsoft.eve_argus.static`. Snapshots pin one generation and capture the

@@ -52,6 +52,7 @@ from pfmsoft.eve_argus.static.preflight import (
     SchemaFieldChange,
     SchemaPreflightReport,
     SchemaTableChange,
+    check_active_schema,
     check_source_schema,
 )
 from pfmsoft.eve_argus.static.read_snapshot import ArgusSnapshot, open_static_snapshot
@@ -103,6 +104,7 @@ __all__ = [
     "TypeMaterials_RandomizedMaterial",
     "TypeRecord",
     "active_generation",
+    "check_active_schema",
     "check_source_schema",
     "import_release",
     "import_report",

@@ -597,6 +597,18 @@ def _derive_paths(connection: sqlite3.Connection) -> None:
         )
 
 
+def _source_schemas(
+    source: ReleaseSource, *, datasets: tuple[str, ...]
+) -> dict[str, dict[str, object]]:
+    schemas = {}
+    for dataset in datasets:
+        try:
+            schemas[dataset] = source.schema(dataset)
+        except DatasetNotFoundError:
+            continue
+    return schemas
+
+
 def import_release(
     settings: EveArgusSettings, *, source: ReleaseSource
 ) -> ImportedRelease:
@@ -629,12 +641,7 @@ def import_release(
             )
         try:
             validate_tenant(settings, tenant=source.tenant)
-            schemas = {}
-            for dataset in counts:
-                try:
-                    schemas[dataset] = source.schema(dataset)
-                except DatasetNotFoundError:
-                    continue
+            schemas = _source_schemas(source, datasets=SUPPORTED_DATASETS)
             comparison = check_schemas(schemas)
             if not comparison.compatible:
                 raise ValueError(

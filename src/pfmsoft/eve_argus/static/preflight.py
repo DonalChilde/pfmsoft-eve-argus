@@ -6,7 +6,7 @@ from typing import Literal
 
 from pfmsoft.eve_sd.errors import DatasetNotFoundError
 
-from pfmsoft.eve_argus.static.importer import ReleaseSource
+from pfmsoft.eve_argus.static.importer import ReleaseSource, _source_schemas
 from pfmsoft.eve_argus.static.metadata import (
     SUPPORTED_DATASETS,
     SUPPORTED_SDE_BUILD_NUMBER,
@@ -14,6 +14,7 @@ from pfmsoft.eve_argus.static.metadata import (
     check_schemas,
 )
 from pfmsoft.eve_argus.static.models import SchemaComparison
+from pfmsoft.eve_argus.static.read_snapshot import ArgusSnapshot
 
 type ChangelogCoverage = Literal[
     "complete", "unavailable", "incomplete", "candidate-older"
@@ -208,12 +209,7 @@ def check_source_schema(source: ReleaseSource) -> SchemaPreflightReport:
             if name in SUPPORTED_DATASETS
         }
         selected = tuple(name for name in SUPPORTED_DATASETS if name in affected)
-    schemas: dict[str, object] = {}
-    for dataset in selected:
-        try:
-            schemas[dataset] = source.schema(dataset)
-        except DatasetNotFoundError:
-            continue
+    schemas = _source_schemas(source, datasets=selected)
     comparison = check_schemas(schemas, datasets=selected)
     if not comparison.compatible:
         action = "Update Argus schema/model support before importing this candidate."
@@ -237,3 +233,15 @@ def check_source_schema(source: ReleaseSource) -> SchemaPreflightReport:
         complete=True,
         recommended_action=action,
     )
+
+
+def check_active_schema(
+    source: ReleaseSource, *, snapshot: ArgusSnapshot
+) -> SchemaComparison:
+    """Compare a source with a pinned generation without importing records.
+
+    The caller owns both contexts. This checks all source schemas and only
+    compares datasets retained by the snapshot; it does not check the baseline.
+    """
+    schemas = _source_schemas(source, datasets=SUPPORTED_DATASETS)
+    return snapshot.schema_compatibility(schemas)

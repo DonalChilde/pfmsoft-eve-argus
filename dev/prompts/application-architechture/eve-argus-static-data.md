@@ -119,6 +119,9 @@ depend on it.
 - Import also compares candidate schemas with the active generation. Retained
   differences or invalid retained schemas stop the import. Older formats are
   compared only for datasets they contain.
+- `static check-schema --against-active` also compares all source schemas with
+  the active generation without importing. Its opt-in JSON output separates
+  baseline and active results; either confirmed difference exits nonzero.
 - `export market-groups --argus-static` is temporary. Legacy export remains the
   default until migration is complete.
 

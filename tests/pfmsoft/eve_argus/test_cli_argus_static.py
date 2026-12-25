@@ -390,3 +390,118 @@ def test_schema_preflight_never_imports_or_initializes(
     source.records.assert_called_once_with("_schemaChangelog")
     imported.assert_not_called()
     assert not StaticSettings.from_application(settings).root.exists()
+
+
+@pytest.mark.parametrize("outcome", ["matching", "changed", "missing"])
+def test_schema_preflight_can_compare_active_generation(
+    tmp_path: Path, outcome: str
+) -> None:
+    """Compare every candidate schema without importing records or changing storage."""
+    from pfmsoft.eve_argus.static import import_release
+
+    settings = get_settings(tmp_path)
+    active = import_release(settings, source=_source())
+    source = _source()
+    source.records.side_effect = None
+    source.records.return_value = [
+        {"afterBuildNumber": 2960198, "date": "2025-09-16", "tables": []}
+    ]
+    schemas = supported_schemas()
+    if outcome == "changed":
+        schemas["types"]["new-field"] = {}
+    elif outcome == "missing":
+        del schemas["types"]
+
+    def schema(dataset: str) -> dict[str, object]:
+        if dataset not in schemas:
+            raise DatasetNotFoundError(dataset)
+        return schemas[dataset]
+
+    source.schema.side_effect = schema
+    with (
+        patch(
+            "pfmsoft.eve_argus.cli.static.open_release_source",
+            return_value=nullcontext(source),
+        ),
+        patch("pfmsoft.eve_argus.cli.static.import_release") as imported,
+    ):
+        result = CliRunner().invoke(
+            app,
+            ["static", "check-schema", "--against-active"],
+            obj={SETTINGS_KEY: settings},
+        )
+    assert result.exit_code == (0 if outcome == "matching" else 1), result.output
+    report = json.loads(result.stdout)
+    assert report["baseline"]["datasets_compared"] == []
+    assert report["active"]["generation_id"] == active.generation_id
+    assert report["active"]["release_id"] == active.source_release_id
+    assert report["active"]["comparison"]["changed"] == (
+        ["types"] if outcome == "changed" else []
+    )
+    assert report["active"]["comparison"]["missing"] == (
+        ["types"] if outcome == "missing" else []
+    )
+    assert source.schema.call_count == len(SUPPORTED_DATASETS)
+    source.records.assert_called_once_with("_schemaChangelog")
+    imported.assert_not_called()
+    from pfmsoft.eve_argus.static import active_generation
+
+    assert active_generation(settings).generation_id == active.generation_id
+
+
+def test_schema_preflight_active_requires_existing_generation(tmp_path: Path) -> None:
+    """Do not initialize storage when an active comparison cannot be made."""
+    settings = get_settings(tmp_path)
+    source = _source()
+    source.records.side_effect = None
+    source.records.return_value = []
+    with patch(
+        "pfmsoft.eve_argus.cli.static.open_release_source",
+        return_value=nullcontext(source),
+    ):
+        result = CliRunner().invoke(
+            app,
+            ["static", "check-schema", "--against-active"],
+            obj={SETTINGS_KEY: settings},
+        )
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert "catalog" in result.stderr.lower()
+    assert not StaticSettings.from_application(settings).root.exists()
+
+
+def test_schema_preflight_help_describes_active_comparison(tmp_path: Path) -> None:
+    """Advertise the optional active-generation check without opening storage."""
+    settings = get_settings(tmp_path)
+    result = CliRunner().invoke(
+        app, ["static", "check-schema", "--help"], obj={SETTINGS_KEY: settings}
+    )
+    assert result.exit_code == 0
+    assert "--against-active" in result.stdout
+    assert not StaticSettings.from_application(settings).root.exists()
+
+
+def test_schema_preflight_active_propagates_source_errors(tmp_path: Path) -> None:
+    """Source corruption fails explicitly instead of looking like a missing schema."""
+    from pfmsoft.eve_argus.static import import_release
+
+    settings = get_settings(tmp_path)
+    import_release(settings, source=_source())
+    source = _source()
+    source.records.side_effect = None
+    source.records.return_value = [
+        {"afterBuildNumber": 2960198, "date": "2025-09-16", "tables": []}
+    ]
+    source.schema.side_effect = ValueError("Invalid source schema")
+    with patch(
+        "pfmsoft.eve_argus.cli.static.open_release_source",
+        return_value=nullcontext(source),
+    ):
+        result = CliRunner().invoke(
+            app,
+            ["static", "check-schema", "--against-active"],
+            obj={SETTINGS_KEY: settings},
+        )
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert "Invalid source schema" in result.stderr

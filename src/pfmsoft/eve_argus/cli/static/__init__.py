@@ -26,6 +26,7 @@ from pfmsoft.eve_argus.static import (
     SUPPORTED_SDE_BUILD_NUMBER,
     SUPPORTED_SDE_RELEASE_ID,
     active_generation,
+    check_active_schema,
     check_source_schema,
     import_release,
     import_report,
@@ -34,6 +35,7 @@ from pfmsoft.eve_argus.static import (
     list_import_report_summaries,
     list_import_reports,
     open_release_source,
+    open_static_snapshot,
     prune_generation,
     recover_imports,
     select_release,
@@ -434,6 +436,13 @@ def check_schema(
     ctx: typer.Context,
     source: SourceDatabaseOption = None,
     release: SourceReleaseOption = None,
+    against_active: Annotated[
+        bool,
+        typer.Option(
+            "--against-active",
+            help="Also compare all candidate schemas with the active generation.",
+        ),
+    ] = False,
     indent: IndentOption = DEFAULT_INDENT,
 ) -> None:
     """Check a pinned source's schemas without importing or initializing Argus storage.
@@ -441,7 +450,8 @@ def check_schema(
     Scan the official changelog first. Compare all supported schemas when its
     coverage is missing or incomplete, or when the candidate is older.
     Output an advisory JSON report; exit nonzero for confirmed incompatibility.
-    Import still compares its actual source before publication.
+    With --against-active, return baseline and active results in separate JSON
+    objects. Import still compares its actual source before publication.
     """
     with report_errors():
         settings = get_eve_argus_settings_from_context(ctx)
@@ -452,6 +462,24 @@ def check_schema(
         )
         with open_release_source(database, release=release) as selected:
             report = check_source_schema(selected)
-        write_json(report, indent=indent)
-    if not report.complete or not report.comparison.compatible:
+            if against_active:
+                with open_static_snapshot(settings) as snapshot:
+                    active_comparison = check_active_schema(selected, snapshot=snapshot)
+                    result = {
+                        "baseline": report,
+                        "active": {
+                            "generation_id": snapshot.generation_id,
+                            "release_id": snapshot.release_id,
+                            "comparison": active_comparison,
+                        },
+                    }
+            else:
+                active_comparison = None
+                result = report
+        write_json(result, indent=indent)
+    if (
+        not report.complete
+        or not report.comparison.compatible
+        or (active_comparison is not None and not active_comparison.compatible)
+    ):
         raise typer.Exit(code=1)
