@@ -14,6 +14,7 @@ Recent completed steps include:
 
 | Commit | Completed step |
 | --- | --- |
+| `0e3319b` | Switch application and CLI defaults to Argus static data |
 | `266604a` | Verify conflicting source flags for all migrating commands |
 | `5b87b52` | Share legacy region-name reads for reports |
 | `fb7e081` | Share legacy type reads for reports |
@@ -72,35 +73,19 @@ The types-export, map-dataset, price-summary, history-summary, planetary
 operations, market-order file-selection, hub-trades, station-trades,
 corporation-blueprint, corporation-jobs and scrapmetal slices are complete.
 Format-6 imports also include industry activities, type materials and blueprints.
-Market-history selection and industry reports support opt-in Argus paths.
-Legacy remains the default. The remaining work includes coordinated default
-caller cutover, removing generated-model and private static-module dependencies,
-and consolidating legacy lifecycle commands. Keep the legacy path available
-until its callers and dynamic-resource coordination have migrated. Commit
-verified steps and update this record.
+Market-history selection and industry reports also use Argus by default. Report,
+export and fetch commands and their Python application functions now use the
+active Argus generation by default. `static init --offline` initializes the
+Argus catalog. `--argus-static` explicitly selects the same source, while
+`--legacy-static` selects the old source; the options cannot be combined.
+Python callers may select the old source with `argus_static=False`. Missing
+Argus storage never triggers a fallback.
 
-Next, coordinate the default caller and lifecycle command cutover. Report,
-export and fetch commands still default to legacy snapshots, and `static init`
-still defaults to the legacy database. Each migrating CLI command now accepts
-`--legacy-static` to select the old source explicitly, while `--argus-static`
-continues to select the native source. The options cannot be combined. Neither
-the default nor the Python API has changed.
-
-Coordinate the cutover as follows:
-
-1. Change report, export and fetch defaults and their Python application
-   defaults together. Keep explicit source selection and never fall back
-   silently when the Argus catalog is absent.
-2. Change `static init` to initialize the Argus catalog by default with its
-   offline confirmation. Preserve an explicit legacy path while any callers
-   need it.
-3. Update legacy tests to select the old path explicitly. Test default and
-   explicit native behavior, missing-catalog errors and both source flags.
-4. Update CLI help and maintained documentation. Run the maintained suite
-   and an isolated end-to-end import and consumer check.
-5. Remove the legacy cache, generated adapters and dynamic-database lock only
-   after legacy callers and lifecycle operations have been retired. Preserve
-   history selection's legacy membership validation until then.
+The remaining work includes removing generated-model and private static-module
+dependencies and consolidating legacy lifecycle commands. Keep the explicit
+legacy path, its derived cache and dynamic-database lock while any callers or
+lifecycle commands still use them. Preserve history selection's legacy
+membership validation until then. Commit verified steps and update this record.
 
 Static import, validation and snapshot path reads now share market-path logic
 without loading the legacy generated-model adapter. The temporary Argus
@@ -125,13 +110,12 @@ and market-history selection pass native market paths directly on the Argus
 path. Their legacy inputs remain supported. History selection normalizes
 types, regions, blueprints and materials, and shares candidate extraction
 between sources. It still validates legacy cached group memberships and uses
-them for selection; preserve that behavior until the coordinated cutover. Its
+them for selection; preserve that behavior while legacy selection remains. Its
 legacy snapshot loading is isolated in `_legacy_history_selection.py`.
 Reports share legacy type and region-name readers instead of duplicating
 generated-model conversion.
 
-The maintained suite passed 1,668 tests after cutover preparation and download
-retry changes.
+The maintained suite passed 1,669 tests after the default cutover.
 It excludes
 `tests/test_market_order_summary_performance_proof.py`, whose historical proof
 module is absent. Project-wide Ruff reports 28 existing issues in unrelated
@@ -139,7 +123,9 @@ files; project-wide format check reports an existing Python example in this
 plan. Changed source files pass Ruff, format and `ty` checks. Two existing
 test files have unrelated `ty` diagnostics: a context-manager return in
 `test_cli_static_database.py` and optional mock call arguments in
-`test_market_history_selection_static.py`. Native type and market-group exports
+`test_market_history_selection_static.py`; checking all modified tests also
+reports existing diagnostics in the hub-trades, station-trades and corporation
+jobs test modules. Native type and market-group exports
 and market-order selection run through the full CLI without loading legacy
 adapters. Legacy lifecycle operations are loaded only for legacy commands.
 Legacy operations still coordinate derived data and the dynamic database lock.
@@ -170,8 +156,8 @@ publish a partial generation. Truncated gzip streams are also retried, with
 the current generation retained after repeated failures. An integration test
 imports a mocked direct download and uses it for both exports and history
 selection without creating legacy or dynamic databases. The README documents
-the source workflows. Keep legacy coordination and the legacy default until
-the remaining callers and lifecycle commands are cut over.
+the source workflows. Keep legacy coordination until its callers and lifecycle
+commands are retired.
 
 Market-group paths belong in the Argus static release: derive them during
 import and query the stored data. Published memberships come from the types
