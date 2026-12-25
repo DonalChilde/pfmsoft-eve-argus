@@ -9,7 +9,7 @@ collection, selection and static lifecycle behavior. No active implementation
 work should continue from this plan.
 
 The remaining questions moved to
-[`application-architecture.md`](eve-argus-static-data/application-architecture.md), including:
+[`application-architecture.md`](application-architechture/application-architecture.md), including:
 
 - a curated project-internal entry surface for application capabilities;
 - clearer code-section and resource ownership boundaries;
@@ -89,7 +89,7 @@ and the superseded split-app/managed-mode proposals below are historical
 context, not instructions to repeat completed migrations.
 
 Continue remaining work in
-[`application-architecture.md`](eve-argus-static-data/application-architecture.md). Do not select
+[`application-architecture.md`](application-architechture/application-architecture.md). Do not select
 additional work directly from this completed plan.
 
 Last integrated validation on this machine: 1,306 passed with
