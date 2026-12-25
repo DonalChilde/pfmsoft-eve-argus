@@ -14,7 +14,6 @@ from pfmsoft.eve_argus.application.hub_snapshots import (
     select_hub_snapshots,
 )
 from pfmsoft.eve_argus.dynamic import read as dynamic_read
-from pfmsoft.eve_argus.eve_sde_msgspec import converters
 from pfmsoft.eve_argus.helpers.connection_helpers import db_connection_manager
 from pfmsoft.eve_argus.market_history import read as history_read
 from pfmsoft.eve_argus.market_history.models import MarketHistoryRecord
@@ -28,7 +27,6 @@ from pfmsoft.eve_argus.reports.station_trades import (
 )
 from pfmsoft.eve_argus.settings import EveArgusSettings
 from pfmsoft.eve_argus.static import open_static_snapshot
-from pfmsoft.eve_argus.static.snapshot import open_snapshot
 
 
 class InvalidStationTradeMarketGroupError(ValueError):
@@ -141,6 +139,9 @@ def collect_station_trade_reports(
             market_groups = argus.market_group_paths()
             release_id = argus.release_id
         else:
+            from pfmsoft.eve_argus.eve_sde_msgspec import converters
+            from pfmsoft.eve_argus.static.snapshot import open_snapshot
+
             legacy = stack.enter_context(open_snapshot(settings))
             argus = None
             dynamic = legacy.dynamic_connection
