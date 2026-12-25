@@ -652,7 +652,7 @@ def import_release(
                 ).hexdigest()
                 imported_at = timestamp()
                 connection.execute(
-                    "INSERT INTO release_metadata VALUES (1, ?, ?, ?, ?, ?, ?, 5, 1, ?)",
+                    "INSERT INTO release_metadata VALUES (1, ?, ?, ?, ?, ?, ?, 6, 1, ?)",
                     (
                         source.release_id,
                         source.build_number,

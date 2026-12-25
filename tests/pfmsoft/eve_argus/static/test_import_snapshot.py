@@ -409,6 +409,10 @@ def test_imports_complete_blueprints(tmp_path: Path) -> None:
         {"blueprintTypeID": 35, "maxProductionLimit": 1, "activities": {}},
     ]
     result = import_release(settings, source=source)
+    with open_database(result.database) as connection:
+        assert connection.execute(
+            "SELECT model_version FROM release_metadata"
+        ).fetchone()[0] == 6
     with open_static_snapshot(settings) as snapshot:
         records = snapshot.blueprints()
         assert tuple(records) == (34, 35)
