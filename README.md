@@ -100,6 +100,7 @@ Use the explicit Argus-owned commands during offline maintenance:
 ```bash
 uv run eve-argus static supported
 uv run eve-argus static check-schema
+uv run eve-argus static check-schema --download
 uv run eve-argus static check-schema --against-active
 uv run eve-argus static init --argus-static --offline
 # Download required files and import the latest release:
@@ -171,10 +172,12 @@ store, even when the source has no records for that dataset. Out-of-range
 numeric values fail the import and retain a failed report.
 These conversion checks are not full JSON Schema validation.
 
-`static check-schema` reads only candidate metadata, the official
-`_schemaChangelog`, and required schemas from an existing Eve-SD database.
-It accepts the same `--from` and `--release` options as import. It never imports
-dataset records or publishes an Argus database. Add `--against-active` to also
+`static check-schema` reads candidate metadata, the official `_schemaChangelog`,
+and required schemas from an existing Eve-SD database. It accepts the same
+`--from` and `--release` options as import. Alternatively, use `--download` to
+compare all required schemas from the latest remote manifest without reading
+the changelog or downloading any dataset files. Neither mode publishes an Argus
+database. Add `--against-active` to also
 compare all candidate schemas with the active generation. This requires an
 existing active generation and returns separate `baseline` and `active` JSON
 objects. A confirmed difference in either comparison returns a nonzero exit.
@@ -182,6 +185,7 @@ An active-only difference is diagnostic; it does not prevent an import that
 matches the packaged baseline.
 
 The advisory JSON report identifies changelog coverage and actual comparisons.
+The remote mode reports changelog coverage as `not-checked`.
 Missing, incomplete or out-of-range history causes a full supported-schema
 comparison. No relevant entries means "no schema changes recorded", not that
 all schemas were compared. A confirmed difference returns a nonzero exit.

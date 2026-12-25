@@ -17,7 +17,7 @@ from pfmsoft.eve_argus.static.models import SchemaComparison
 from pfmsoft.eve_argus.static.read_snapshot import ArgusSnapshot
 
 type ChangelogCoverage = Literal[
-    "complete", "unavailable", "incomplete", "candidate-older"
+    "complete", "unavailable", "incomplete", "candidate-older", "not-checked"
 ]
 
 
@@ -188,15 +188,25 @@ def _relevant_changes(
     return tuple(relevant)
 
 
-def check_source_schema(source: ReleaseSource) -> SchemaPreflightReport:
-    """Check a pinned existing source, using its official changelog when covered.
+def check_source_schema(
+    source: ReleaseSource, *, use_changelog: bool = True
+) -> SchemaPreflightReport:
+    """Check a pinned source against the packaged schema baseline.
 
     The caller owns the source context. Missing, incomplete or out-of-range
-    history causes an explicit full comparison. Source-integrity errors
-    propagate. Import must still compare the actual schemas before publication;
-    this report never authorizes another or subsequently changed source.
+    history causes an explicit full comparison. Set ``use_changelog=False``
+    to compare all schemas without reading any source records. Source-integrity
+    errors propagate. Import must still compare the actual schemas before
+    publication; this report never authorizes a different or changed source.
     """
-    coverage, reason, history = _read_changelog(source)
+    if use_changelog:
+        coverage, reason, history = _read_changelog(source)
+    else:
+        coverage, reason, history = (
+            "not-checked",
+            "Changelog not requested; all supported schemas compared.",
+            (),
+        )
     changes: tuple[SchemaChange, ...] = ()
     selected = SUPPORTED_DATASETS
     if coverage == "complete":

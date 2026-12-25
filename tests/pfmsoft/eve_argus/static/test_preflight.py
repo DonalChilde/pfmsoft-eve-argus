@@ -128,6 +128,16 @@ def test_older_candidate_uses_direct_comparison() -> None:
     assert source.events == list(SUPPORTED_DATASETS)
 
 
+def test_direct_comparison_skips_changelog_and_checks_every_schema() -> None:
+    """Callers can compare all schemas without requesting source records."""
+    source = Source()
+    report = check_source_schema(source, use_changelog=False)
+    assert report.changelog_coverage == "not-checked"
+    assert report.datasets_compared == SUPPORTED_DATASETS
+    assert report.comparison.matched == SUPPORTED_DATASETS
+    assert source.events == list(SUPPORTED_DATASETS)
+
+
 @pytest.mark.parametrize(
     "after_build,expected", [(BUILD - 1, False), (BUILD, True), (BUILD + 10, False)]
 )

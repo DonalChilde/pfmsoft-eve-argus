@@ -1281,6 +1281,99 @@ def test_schema_preflight_never_imports_or_initializes(
     assert not StaticSettings.from_application(settings).root.exists()
 
 
+@pytest.mark.parametrize("incompatible", [False, True])
+def test_download_schema_preflight_checks_only_supported_schemas(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, incompatible: bool
+) -> None:
+    """Compare the latest manifest's schemas without downloading dataset records."""
+    settings = get_settings(tmp_path / "application")
+    release = _local_release(
+        tmp_path,
+        release="20261217T111834Z",
+        build=3857798,
+        name="Original",
+        incompatible=incompatible,
+    )
+    requests = _mock_downloads(monkeypatch, (release,))
+    result = CliRunner().invoke(
+        app,
+        ["static", "check-schema", "--download"],
+        obj={SETTINGS_KEY: settings},
+    )
+    assert result.exit_code == (1 if incompatible else 0), result.output
+    report = json.loads(result.stdout)
+    assert report["candidate_release_id"] == release.name
+    assert report["changelog_coverage"] == "not-checked"
+    assert report["datasets_compared"] == list(SUPPORTED_DATASETS)
+    assert report["comparison"]["changed"] == (["types"] if incompatible else [])
+    assert len(requests) == 1 + len(SUPPORTED_DATASETS)
+    assert all(url.endswith(".schema.json") for url in requests[1:])
+    assert not StaticSettings.from_application(settings).root.exists()
+    assert not settings.eve_link_settings.eve_sd_settings.sde_database_file.exists()
+
+
+@pytest.mark.parametrize("option", ["--from", "--release"])
+def test_download_schema_preflight_rejects_other_sources(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, option: str
+) -> None:
+    """Do not open any source when remote and existing-source options conflict."""
+    settings = get_settings(tmp_path / "application")
+    source = tmp_path / "source.sqlite"
+    source.touch()
+    download = Mock(side_effect=AssertionError("unexpected download"))
+    monkeypatch.setattr(
+        "pfmsoft.eve_argus.cli.static.download_release_source", download
+    )
+    result = CliRunner().invoke(
+        app,
+        [
+            "static",
+            "check-schema",
+            "--download",
+            option,
+            str(source) if option == "--from" else "older",
+        ],
+        obj={SETTINGS_KEY: settings},
+    )
+    assert result.exit_code == 1
+    assert "--download" in result.stderr
+    download.assert_not_called()
+    assert not StaticSettings.from_application(settings).root.exists()
+
+
+@pytest.mark.parametrize("incompatible", [False, True])
+def test_download_schema_preflight_compares_active_generation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, incompatible: bool
+) -> None:
+    """Compare one remote schema set with both the baseline and active generation."""
+    from pfmsoft.eve_argus.static import active_generation, import_release
+
+    settings = get_settings(tmp_path / "application")
+    active = import_release(settings, source=_source())
+    release = _local_release(
+        tmp_path,
+        release="20261217T111834Z",
+        build=3857798,
+        name="Original",
+        incompatible=incompatible,
+    )
+    requests = _mock_downloads(monkeypatch, (release,))
+    result = CliRunner().invoke(
+        app,
+        ["static", "check-schema", "--download", "--against-active"],
+        obj={SETTINGS_KEY: settings},
+    )
+    assert result.exit_code == (1 if incompatible else 0), result.output
+    report = json.loads(result.stdout)
+    assert report["baseline"]["datasets_compared"] == list(SUPPORTED_DATASETS)
+    assert report["active"]["generation_id"] == active.generation_id
+    assert report["active"]["comparison"]["changed"] == (
+        ["types"] if incompatible else []
+    )
+    assert len(requests) == 1 + len(SUPPORTED_DATASETS)
+    assert active_generation(settings).generation_id == active.generation_id
+
+
 @pytest.mark.parametrize("outcome", ["matching", "changed", "missing"])
 def test_schema_preflight_can_compare_active_generation(
     tmp_path: Path, outcome: str
@@ -1407,6 +1500,7 @@ def test_schema_preflight_help_describes_active_comparison(tmp_path: Path) -> No
     )
     assert result.exit_code == 0
     assert "--against-active" in result.stdout
+    assert "--download" in result.stdout
     assert not StaticSettings.from_application(settings).root.exists()
 
 

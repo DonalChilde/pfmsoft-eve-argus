@@ -502,6 +502,13 @@ def check_schema(
     ctx: typer.Context,
     source: SourceDatabaseOption = None,
     release: SourceReleaseOption = None,
+    download: Annotated[
+        bool,
+        typer.Option(
+            "--download",
+            help="Check all required schemas from the latest remote release.",
+        ),
+    ] = False,
     against_active: Annotated[
         bool,
         typer.Option(
@@ -513,22 +520,30 @@ def check_schema(
 ) -> None:
     """Check a pinned source's schemas without importing or initializing Argus storage.
 
-    Scan the official changelog first. Compare all supported schemas when its
-    coverage is missing or incomplete, or when the candidate is older.
+    For an existing source, scan the official changelog first. Compare all
+    supported schemas when its coverage is missing or incomplete, or when the
+    candidate is older. --download checks all schemas without dataset downloads.
     Output an advisory JSON report; exit nonzero for a confirmed difference.
     With --against-active, return baseline and active results in separate JSON
     objects. Active differences do not by themselves prevent import. Import
     still compares its actual source with the baseline before publication.
     """
     with report_errors():
+        if download and (source is not None or release is not None):
+            raise ValueError("--download cannot be combined with --from or --release.")
         settings = get_eve_argus_settings_from_context(ctx)
-        database = (
-            settings.eve_link_settings.eve_sd_settings.sde_database_file
-            if source is None
-            else source
-        )
-        with open_release_source(database, release=release) as selected:
-            report = check_source_schema(selected)
+        if download:
+            tenant = settings.eve_link_settings.eve_sd_settings.default_tenant
+            source_context = download_release_source(tenant=tenant)
+        else:
+            database = (
+                settings.eve_link_settings.eve_sd_settings.sde_database_file
+                if source is None
+                else source
+            )
+            source_context = open_release_source(database, release=release)
+        with source_context as selected:
+            report = check_source_schema(selected, use_changelog=not download)
             if against_active:
                 with open_static_snapshot(settings) as snapshot:
                     active_comparison = check_active_schema(selected, snapshot=snapshot)
