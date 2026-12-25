@@ -49,7 +49,6 @@ from pfmsoft.eve_argus.fetch_esi import market_history_bulk as bulk
 from pfmsoft.eve_argus.fetch_esi.update import UpdateStatus
 from pfmsoft.eve_argus.models.market_hubs import MARKET_HUBS
 from pfmsoft.eve_argus.settings import EveArgusSettings
-from pfmsoft.eve_argus.static import RegionRecord
 
 logger = logging.getLogger(__name__)
 app = typer.Typer(no_args_is_help=True)
@@ -313,13 +312,7 @@ async def _fetch_market_history(
         def report(event: SelectedMarketHistoryEvent) -> None:
             nonlocal progress, task_id, counts, completed, type_count
             region = static.regions.get(event.region_id)
-            region_name = (
-                region.name
-                if isinstance(region, RegionRecord)
-                else region.name.en
-                if region is not None
-                else "Unknown region"
-            )
+            region_name = region.name if region is not None else "Unknown region"
             label = f"{region_name} ({event.region_id})"
             if isinstance(event, MarketHistoryDiscoveryStarted):
                 messenger.print(

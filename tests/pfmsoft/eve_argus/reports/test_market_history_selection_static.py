@@ -196,6 +196,36 @@ def invoke(environment: Environment, *args: str) -> Result:
     )
 
 
+def test_legacy_region_conversion_preserves_fields() -> None:
+    """Keep ordered IDs, coordinates, optional zeroes, and English text."""
+    from pfmsoft.eve_argus.application._legacy_regions import legacy_region
+    from pfmsoft.eve_argus.eve_sde_msgspec.converters import mapRegions
+    from pfmsoft.eve_argus.static import Position3D, RegionRecord
+
+    record = mapRegions(
+        {
+            "regionID": 100,
+            "name": {"en": "Example", "de": "Beispiel"},
+            "description": {"en": "Description"},
+            "constellationIDs": [2, 1],
+            "nebulaID": 0,
+            "position": {"x": 1.5, "y": 0, "z": -2},
+            "factionID": 0,
+            "wormholeClassID": 0,
+        }
+    )
+    assert legacy_region(record) == RegionRecord(
+        region_id=100,
+        name="Example",
+        description="Description",
+        constellation_ids=(2, 1),
+        nebula_id=0,
+        position=Position3D(x=1.5, y=0, z=-2),
+        faction_id=0,
+        wormhole_class_id=0,
+    )
+
+
 @pytest.mark.parametrize(
     ("mode", "ids", "expected"),
     [
@@ -228,6 +258,10 @@ def test_python_selection_uses_one_release_without_cli(
     result = asyncio.run(resolve_history_region(selection, region_id=100))
 
     assert selection.release_id == RELEASE
+    from pfmsoft.eve_argus.static import RegionRecord
+
+    assert isinstance(selection.regions[100], RegionRecord)
+    assert selection.regions[100].name == "Example"
     assert result.type_ids == expected
     environment.discovery.assert_not_awaited()
     environment.fetch.assert_not_awaited()

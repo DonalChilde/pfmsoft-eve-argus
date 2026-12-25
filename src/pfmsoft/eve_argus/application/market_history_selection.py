@@ -3,7 +3,6 @@
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Protocol
 
 from pfmsoft.eve_link import EsiFailure, EveLink
 
@@ -20,20 +19,10 @@ from pfmsoft.eve_argus.static import (
 )
 from pfmsoft.eve_argus.static.market_paths import (
     DerivedMarketGroup,
-    LegacyLocalizedName,
     LegacyPublishedMarketType,
 )
 
 type SelectionType = LegacyPublishedMarketType | TypeRecord
-
-
-class LegacyRegion(Protocol):
-    """Legacy region fields retained for selection display."""
-
-    @property
-    def name(self) -> LegacyLocalizedName:
-        """Localized region name."""
-        ...
 
 
 class SelectionMode(StrEnum):
@@ -76,7 +65,7 @@ class HistoryStaticSelection:
 
     release_id: str
     request: HistorySelectionRequest
-    regions: dict[int, LegacyRegion | RegionRecord]
+    regions: dict[int, RegionRecord]
     types: dict[int, TypeRecord]
     selected_ids: set[int]
     excluded_ids: set[int]
@@ -232,7 +221,7 @@ def _market_group_id(record: SelectionType) -> object:
 
 def _validate_regions(
     request: HistorySelectionRequest,
-    regions: Mapping[int, LegacyRegion | RegionRecord],
+    regions: Mapping[int, RegionRecord],
 ) -> None:
     unknown_regions = set(request.region_ids) - regions.keys()
     single_pair = (
@@ -248,7 +237,7 @@ def _prepare_argus_selection(
     settings: EveArgusSettings, *, request: HistorySelectionRequest
 ) -> HistoryStaticSelection:
     with open_static_snapshot(settings) as snapshot:
-        regions: dict[int, LegacyRegion | RegionRecord] = dict(snapshot.regions())
+        regions: dict[int, RegionRecord] = dict(snapshot.regions())
         _validate_regions(request, regions)
         types: dict[int, TypeRecord] = dict(snapshot.types())
         if request.mode is SelectionMode.VALIDATED:
@@ -360,6 +349,7 @@ def prepare_history_selection(
         )
     if argus_static:
         return _prepare_argus_selection(settings, request=request)
+    from pfmsoft.eve_argus.application._legacy_regions import legacy_region
     from pfmsoft.eve_argus.application._legacy_types import legacy_type
     from pfmsoft.eve_argus.eve_sde_msgspec import converters
     from pfmsoft.eve_argus.eve_sde_msgspec.models import TypeMaterialsRecord
@@ -368,13 +358,13 @@ def prepare_history_selection(
     from pfmsoft.eve_argus.static.snapshot import open_snapshot
 
     with open_snapshot(settings) as snapshot:
-        regions: dict[int, LegacyRegion | RegionRecord] = {}
+        regions: dict[int, RegionRecord] = {}
         for key, record in snapshot.records(
             "mapRegions", converter=converters.mapRegions
         ):
             if key != record.regionID:
                 raise ValueError(f"Static region key {key!r} disagrees with record ID.")
-            regions[record.regionID] = record
+            regions[record.regionID] = legacy_region(record)
         _validate_regions(request, regions)
         types: dict[int, TypeRecord] = {}
         for key, record in snapshot.records("types", converter=converters.types):
