@@ -26,10 +26,10 @@ Atomic publication and persistent failure reports were completed earlier in
 
 #### Next slice
 
-The types-export and map-dataset slices are complete; see the implementation
-progress below. Migrate the price-report callers using the new datasets. Keep
-the legacy path available during migration. Commit verified steps and update
-this record.
+The types-export, map-dataset and price-summary slices are complete; see the
+implementation progress below. Inspect the remaining callers and select the
+next bounded migration. Keep the legacy path available during migration. Commit
+verified steps and update this record.
 
 Inspect each remaining caller before choosing its dataset scope. Do not remove
 the old snapshot or its dynamic-resource coordination while callers still
@@ -122,6 +122,16 @@ This handoff requests continued development, not another investigation of that
 completion issue.
 
 ### Implementation progress
+
+**2026-12-25: price summaries migrated behind an opt-in flag.** The CLI
+`reports price-summaries --argus-static` and Python
+`collect_regional_price_summaries(..., argus_static=True)` read localized types,
+regions, systems and market paths from the active Argus generation. They never
+open the legacy static snapshot or take its dynamic lifecycle write lock.
+Existing callers keep the legacy default. Scope validation, prepared callbacks,
+price calculations and output fields retain their existing behavior.
+Validation: 39 focused tests and 1,388 maintained regression tests passed.
+Changed files passed lint, format, type and Pylance syntax checks.
 
 **2026-12-25: region and solar-system datasets implemented.** New format-3
 generations contain complete localized map records, ordered ID lists, map

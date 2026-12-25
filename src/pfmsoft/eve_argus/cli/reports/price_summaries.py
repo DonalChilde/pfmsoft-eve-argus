@@ -70,6 +70,13 @@ def price_summaries(
             "--quiet", help="Suppress progress, not errors or stale-data warnings."
         ),
     ] = False,
+    argus_static: Annotated[
+        bool,
+        typer.Option(
+            "--argus-static",
+            help="Read the active Argus-owned generation; never fall back to Eve-SD.",
+        ),
+    ] = False,
 ) -> None:
     """Export region- or system-scoped prices from the latest stored orders."""
     if not region_id and not system_id and not hubs:
@@ -100,12 +107,20 @@ def price_summaries(
             overwrite=overwrite,
             messenger=Console(stderr=True, quiet=quiet),
             errors=errors,
+            argus_static=argus_static,
         )
     except InvalidPriceRegionError as error:
         raise typer.BadParameter(str(error), param_hint="--region-id") from error
     except InvalidPriceSystemError as error:
         raise typer.BadParameter(str(error), param_hint="--system-id") from error
-    except (OSError, sqlite3.Error, SdeError, ValueError) as error:
+    except (
+        OSError,
+        sqlite3.Error,
+        SdeError,
+        ValueError,
+        LookupError,
+        RuntimeError,
+    ) as error:
         logger.error("Price summaries export failed: %s", error)
         errors.print(f"Error: {error}", markup=False, soft_wrap=True)
         raise typer.Exit(code=1) from error
@@ -154,6 +169,7 @@ def _generate_reports(
     overwrite: bool,
     messenger: Console,
     errors: Console,
+    argus_static: bool = False,
 ) -> None:
     """Preflight scopes and outputs, render every report, then write the exports."""
     if destination.exists() and not destination.is_dir():
@@ -198,6 +214,7 @@ def _generate_reports(
         hubs=hubs,
         filter_factor=filter_factor,
         on_event=report_progress,
+        argus_static=argus_static,
     )
 
     destination.mkdir(parents=True, exist_ok=True)

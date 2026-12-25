@@ -138,6 +138,16 @@ storage or datasets are errors, not requests to fall back to Eve-SD. Without
 `--argus-static`, exports retain their old behavior; the migration flag is
 temporary until all callers use Argus storage.
 
+Price summaries also offer an opt-in Argus path:
+
+```bash
+uv run eve-argus reports price-summaries --argus-static --region-id 10000002 --to ./dev/tmp/prices
+```
+
+It uses the configured application language and does not fall back to Eve-SD.
+It reads stored market orders but does not hold the legacy static lifecycle
+lock. Without the flag, price summaries keep their existing behavior.
+
 See the [static implementation plan](dev/prompts/application-architechture/eve-argus-static-data.md)
 for the current boundary and next steps.
 

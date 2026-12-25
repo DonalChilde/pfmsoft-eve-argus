@@ -18,6 +18,7 @@ from pfmsoft.eve_argus.eve_sde_msgspec.models import (
     TypesRecord,
 )
 from pfmsoft.eve_argus.static.market_group_cache import MarketGroupCacheSource
+from pfmsoft.eve_argus.static.models import TypeRecord
 
 if TYPE_CHECKING:
     from pfmsoft.eve_argus.static.market_group_cache import MarketGroupCache
@@ -37,14 +38,21 @@ class DerivedMarketGroup:
 def resolve_market_path(
     *,
     type_id: int,
-    types: Mapping[int, TypesRecord],
+    types: Mapping[int, TypesRecord | TypeRecord],
     market_groups: Mapping[int, DerivedMarketGroup],
 ) -> tuple[int | None, str | None, tuple[int, ...] | None, tuple[str, ...] | None]:
-    """Resolve and validate one generated type's derived market path."""
+    """Resolve and validate one type's derived market path."""
     record = types.get(type_id)
-    if record is None or record.typeID != type_id:
+    if record is None:
         raise ValueError(f"Missing or inconsistent static type {type_id}.")
-    group_id = record.marketGroupID
+    actual_id = record.type_id if isinstance(record, TypeRecord) else record.typeID
+    if actual_id != type_id:
+        raise ValueError(f"Missing or inconsistent static type {type_id}.")
+    group_id = (
+        record.market_group_id
+        if isinstance(record, TypeRecord)
+        else record.marketGroupID
+    )
     if not isinstance(group_id, int):
         return None, None, None, None
     group = market_groups.get(group_id)

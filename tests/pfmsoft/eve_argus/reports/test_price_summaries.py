@@ -247,6 +247,216 @@ def test_price_summaries_rejects_stale_derived_data(
     assert not destination.exists()
 
 
+@pytest.fixture
+def argus_environment(environment: Environment) -> Environment:
+    """Prepare an isolated Argus generation matching the legacy fixture."""
+    from pfmsoft.eve_argus.static import import_release
+    from pfmsoft.eve_argus.static.metadata import supported_schemas
+    from pfmsoft.eve_argus.static.source import SdeReleaseSource
+
+    hub = MARKET_HUBS[0]
+    save(environment, hub=hub)
+    source = Mock(spec=SdeReleaseSource)
+    source.release_id = "argus-release"
+    source.build_number = 1
+    source.tenant = "tranquility"
+    source.schema.side_effect = supported_schemas().__getitem__
+    source.records.side_effect = {
+        "categories": [
+            {"categoryID": 1, "name": {"en": "Category"}, "published": True}
+        ],
+        "groups": [{"groupID": 1, "categoryID": 1, "name": {"en": "Group"}}],
+        "metaGroups": [],
+        "marketGroups": [
+            {
+                "marketGroupID": 10,
+                "name": {"en": "Minerals", "de": "Mineralien"},
+                "hasTypes": True,
+            }
+        ],
+        "types": [
+            {
+                "typeID": 34,
+                "groupID": 1,
+                "marketGroupID": 10,
+                "name": {"en": NAME, "de": "Mineral DE"},
+                "published": True,
+            },
+            {
+                "typeID": 35,
+                "groupID": 1,
+                "marketGroupID": 10,
+                "name": {"en": "Unpublished"},
+                "published": False,
+            },
+            {"typeID": 36, "groupID": 1, "name": {"en": "No group"}, "published": True},
+            {
+                "typeID": 999,
+                "groupID": 1,
+                "name": {"en": "Other system item"},
+                "published": True,
+            },
+        ],
+        "mapRegions": [
+            {
+                "regionID": hub.region_id,
+                "name": {"en": hub.region_name, "de": "Region DE"},
+                "constellationIDs": [200],
+                "nebulaID": 1,
+                "position": {"x": 0, "y": 0, "z": 0},
+            }
+        ],
+        "mapSolarSystems": [
+            {
+                "solarSystemID": hub.system_id,
+                "constellationID": 200,
+                "regionID": hub.region_id,
+                "name": {"en": hub.system_name, "de": "System DE"},
+                "planetIDs": [],
+                "stargateIDs": [],
+                "position": {"x": 0, "y": 0, "z": 0},
+                "radius": 1,
+                "securityStatus": 0.9,
+            }
+        ],
+    }.__getitem__
+    assert isinstance(environment.settings, Mock)
+    environment.settings.configure_mock(language="de")
+    import_release(environment.settings, source=source)
+    return environment
+
+
+def test_price_summaries_argus_static_reads_localized_generation(
+    argus_environment: Environment, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Produce region and system reports without opening the legacy snapshot."""
+    hub = MARKET_HUBS[0]
+    legacy = Mock(side_effect=AssertionError("Legacy source must not be opened"))
+    monkeypatch.setattr(
+        "pfmsoft.eve_argus.application.price_summaries.open_snapshot", legacy
+    )
+    destination = tmp_path / "argus-price"
+    result = invoke_price_summaries(
+        argus_environment,
+        destination,
+        "--argus-static",
+        "--region-id",
+        str(hub.region_id),
+        "--system-id",
+        str(hub.system_id),
+        "--quiet",
+    )
+    assert result.exit_code == 0, result.output
+    reports = [json.loads(path.read_text()) for path in destination.glob("*.json")]
+    assert len(reports) == 2
+    assert {report["static_release_id"] for report in reports} == {"argus-release"}
+    assert {report["region_name"] for report in reports} == {"Region DE"}
+    assert {report["system_name"] for report in reports} == {None, "System DE"}
+    for report in reports:
+        mineral = next(row for row in report["records"] if row["type_id"] == 34)
+        assert mineral["type_name"] == "Mineral DE"
+        assert mineral["market_group_name"] == "Mineralien"
+        assert mineral["market_path_names"] == ["Mineralien"]
+    legacy.assert_not_called()
+
+
+def test_argus_price_summaries_match_legacy_results(
+    argus_environment: Environment,
+) -> None:
+    """Preserve price calculations and scope behavior for equivalent inputs."""
+    from dataclasses import replace
+
+    from pfmsoft.eve_argus.application.price_summaries import (
+        collect_regional_price_summaries,
+    )
+
+    hub = MARKET_HUBS[0]
+    assert isinstance(argus_environment.settings, Mock)
+    argus_environment.settings.configure_mock(language="en")
+    generated_at = Instant.parse_iso("2026-10-19T00:00:00Z")
+    legacy = collect_regional_price_summaries(
+        argus_environment.settings,
+        region_ids=(hub.region_id,),
+        system_ids=(hub.system_id,),
+        generated_at=generated_at,
+    )
+    argus = collect_regional_price_summaries(
+        argus_environment.settings,
+        region_ids=(hub.region_id,),
+        system_ids=(hub.system_id,),
+        generated_at=generated_at,
+        argus_static=True,
+    )
+    assert (
+        tuple(replace(report, static_release_id="argus-release") for report in legacy)
+        == argus
+    )
+
+
+def test_argus_price_missing_catalog_never_falls_back(
+    environment: Environment, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Report missing Argus data without opening Eve-SD or writing reports."""
+    save(environment)
+    legacy = Mock(side_effect=AssertionError("Legacy source must not be opened"))
+    monkeypatch.setattr(
+        "pfmsoft.eve_argus.application.price_summaries.open_snapshot", legacy
+    )
+    destination = tmp_path / "missing-argus"
+    result = invoke_price_summaries(
+        environment,
+        destination,
+        "--argus-static",
+        "--region-id",
+        str(MARKET_HUBS[0].region_id),
+        "--quiet",
+    )
+    assert result.exit_code == 1
+    assert "Static catalog" in result.output
+    assert not destination.exists()
+    legacy.assert_not_called()
+
+
+def test_argus_price_preflight_precedes_type_and_order_reads(
+    argus_environment: Environment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep the preflight callback before expensive reads in the new path."""
+    from pfmsoft.eve_argus.application.price_summaries import (
+        PriceSummariesPrepared,
+        PriceSummaryEvent,
+        collect_regional_price_summaries,
+    )
+
+    types = Mock(side_effect=AssertionError("Types must not be read"))
+    orders = Mock(side_effect=AssertionError("Orders must not be read"))
+    monkeypatch.setattr("pfmsoft.eve_argus.static.ArgusSnapshot.types", types)
+    monkeypatch.setattr(read, "market_orders", orders)
+
+    def reject(event: PriceSummaryEvent) -> None:
+        if isinstance(event, PriceSummariesPrepared):
+            with closing(
+                sqlite3.connect(argus_environment.dynamic_path, timeout=0)
+            ) as connection:
+                connection.execute("BEGIN IMMEDIATE")
+                connection.rollback()
+            raise ValueError("preflight rejected")
+
+    with pytest.raises(ValueError, match="preflight rejected"):
+        collect_regional_price_summaries(
+            argus_environment.settings,
+            region_ids=(MARKET_HUBS[0].region_id,),
+            argus_static=True,
+            on_event=reject,
+        )
+    types.assert_not_called()
+    orders.assert_not_called()
+    with closing(
+        sqlite3.connect(argus_environment.dynamic_path, timeout=0)
+    ) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        connection.rollback()
+
+
 def test_price_summary_api_selects_unique_scopes_and_reads_each_region_once(
     environment: Environment, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -1,5 +1,6 @@
 """Collect region- or system-scoped prices from stored market-order snapshots."""
 
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from decimal import Decimal
 from typing import Literal
@@ -17,6 +18,7 @@ from pfmsoft.eve_argus.dynamic.order_summary import (
     validate_summary_options,
 )
 from pfmsoft.eve_argus.eve_sde_msgspec.models import TypesRecord
+from pfmsoft.eve_argus.static import TypeRecord
 from pfmsoft.eve_argus.static.derived_market_groups import (
     DerivedMarketGroup,
     resolve_market_path,
@@ -109,7 +111,7 @@ def collect_price_summaries(
     response: MarketOrdersResponse,
     region_name: str,
     system_name: str | None,
-    types: dict[int, TypesRecord],
+    types: Mapping[int, TypesRecord | TypeRecord],
     market_groups: dict[int, DerivedMarketGroup],
     static_release_id: str,
     generated_at: Instant,
@@ -152,7 +154,11 @@ def collect_price_summaries(
         rows.append(
             PriceSummaryRow(
                 type_id=type_id,
-                type_name=type_record.name.en,
+                type_name=(
+                    type_record.name
+                    if isinstance(type_record, TypeRecord)
+                    else type_record.name.en
+                ),
                 market_group_id=group_id,
                 market_group_name=group_name,
                 market_path_ids=path_ids,
