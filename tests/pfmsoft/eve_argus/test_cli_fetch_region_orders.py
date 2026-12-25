@@ -344,21 +344,11 @@ def test_native_region_selection_without_legacy_imports(
 import sys
 from contextlib import nullcontext
 from pathlib import Path
-from types import ModuleType
 from unittest.mock import AsyncMock, Mock
 
-import pfmsoft.eve_argus
-import typer
+from typer.testing import CliRunner
 
-root = Path(pfmsoft.eve_argus.__file__).parent
-for name, path in (
-    ("pfmsoft.eve_argus.cli", root / "cli"),
-    ("pfmsoft.eve_argus.cli.fetch", root / "cli" / "fetch"),
-):
-    package = ModuleType(name)
-    package.__path__ = [str(path)]
-    sys.modules[name] = package
-
+from pfmsoft.eve_argus.cli import app
 from pfmsoft.eve_argus.cli.fetch import region_orders
 from pfmsoft.eve_argus.settings import SETTINGS_KEY, get_settings
 
@@ -366,12 +356,13 @@ snapshot = Mock()
 snapshot.regions.return_value = {42: object()}
 region_orders.open_static_snapshot = Mock(return_value=nullcontext(snapshot))
 region_orders._fetch_region_orders = AsyncMock()
-ctx = typer.Context(typer.main.get_command(region_orders.app))
-ctx.obj = {SETTINGS_KEY: get_settings(Path(sys.argv[1]).parent)}
-region_orders.fetch_market_orders(
-    ctx, region_id=[43], from_file=Path(sys.argv[1]), hubs=False,
-    argus_static=True, quiet=True,
+result = CliRunner().invoke(
+    app,
+    ["fetch", "market-orders", "--region-id", "43", "--from", sys.argv[1],
+     "--argus-static", "--quiet"],
+    obj={SETTINGS_KEY: get_settings(Path(sys.argv[1]).parent)},
 )
+assert result.exit_code == 0, (result.output, result.exception)
 snapshot.regions.assert_called_once()
 assert region_orders._fetch_region_orders.await_args.kwargs["region_ids"] == [43, 42]
 """,

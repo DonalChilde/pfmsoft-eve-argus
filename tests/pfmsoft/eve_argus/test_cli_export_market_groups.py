@@ -157,38 +157,26 @@ def test_native_market_group_export_without_legacy_imports(
     tmp_path: Path,
     run_without_legacy_static: Callable[..., None],
 ) -> None:
-    """Run the native exporter independently of the still-eager CLI package."""
+    """Run the native export through the CLI without legacy imports."""
     run_without_legacy_static(
         """
 import json
 import sys
 from pathlib import Path
-from types import ModuleType
 
-import pfmsoft.eve_argus
-from rich.console import Console
+from typer.testing import CliRunner
 
-root = Path(pfmsoft.eve_argus.__file__).parent
-for name, path in (
-    ("pfmsoft.eve_argus.cli", root / "cli"),
-    ("pfmsoft.eve_argus.cli.export", root / "cli" / "export"),
-):
-    package = ModuleType(name)
-    package.__path__ = [str(path)]
-    sys.modules[name] = package
-
-from pfmsoft.eve_argus.cli.export.market_groups import _export_market_groups
-from pfmsoft.eve_argus.settings import get_settings
+from pfmsoft.eve_argus.cli import app
+from pfmsoft.eve_argus.settings import SETTINGS_KEY, get_settings
 
 destination = Path(sys.argv[1]) / "isolated"
-_export_market_groups(
-    settings=get_settings(Path(sys.argv[1])),
-    destination=destination,
-    overwrite=False,
-    messenger=Console(quiet=True),
-    argus_static=True,
-    language="de",
+result = CliRunner().invoke(
+    app,
+    ["export", "market-groups", "--argus-static", "--language", "de",
+     "--to", str(destination), "--quiet"],
+    obj={SETTINGS_KEY: get_settings(Path(sys.argv[1]))},
 )
+assert result.exit_code == 0, (result.output, result.exception)
 dataset = json.loads(
     (destination / "market-groups-release-20260102T000000Z.json").read_text("utf-8")
 )
