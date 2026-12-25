@@ -2,8 +2,8 @@
 
 import asyncio
 import json
-from collections.abc import Callable
-from contextlib import nullcontext
+from collections.abc import Callable, Generator
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, call
@@ -380,6 +380,38 @@ snapshot.regions.assert_called_once()
 assert region_orders._fetch_region_orders.await_args.kwargs["region_ids"] == [43, 42]
 """,
         str(path),
+    )
+
+
+def test_legacy_region_ids_are_read_under_the_snapshot_lock(
+    environment: CommandEnvironment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep legacy reads pinned and release the snapshot before returning IDs."""
+    from pfmsoft.eve_argus.application._legacy_regions import load_legacy_region_ids
+
+    snapshot = Mock()
+    locked = False
+
+    def records(*args: object, **kwargs: object) -> list[tuple[int, Mock]]:
+        assert locked
+        return [(1, Mock(regionID=42)), (2, Mock(regionID=43))]
+
+    snapshot.records.side_effect = records
+
+    @contextmanager
+    def open_legacy(_settings: EveArgusSettings) -> Generator[Mock]:
+        nonlocal locked
+        locked = True
+        try:
+            yield snapshot
+        finally:
+            locked = False
+
+    monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", open_legacy)
+    assert load_legacy_region_ids(environment.settings) == {42, 43}
+    assert not locked
+    snapshot.records.assert_called_once_with(
+        "mapRegions", converter=converters.mapRegions
     )
 
 

@@ -107,16 +107,11 @@ def fetch_market_orders(
                 with open_static_snapshot(settings) as snapshot:
                     regions = set(snapshot.regions())
             else:
-                from pfmsoft.eve_argus.eve_sde_msgspec import converters
-                from pfmsoft.eve_argus.static.snapshot import open_snapshot
+                from pfmsoft.eve_argus.application._legacy_regions import (
+                    load_legacy_region_ids,
+                )
 
-                with open_snapshot(settings) as snapshot:
-                    regions = {
-                        region.regionID
-                        for _, region in snapshot.records(
-                            "mapRegions", converter=converters.mapRegions
-                        )
-                    }
+                regions = load_legacy_region_ids(settings)
         except (
             OSError,
             sqlite3.Error,

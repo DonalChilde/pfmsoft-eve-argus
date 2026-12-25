@@ -3,6 +3,7 @@
 from pfmsoft.eve_argus.application._legacy_types import _optional
 from pfmsoft.eve_argus.eve_sde_msgspec import converters
 from pfmsoft.eve_argus.eve_sde_msgspec.models import MapRegionsRecord
+from pfmsoft.eve_argus.settings import EveArgusSettings
 from pfmsoft.eve_argus.static import Position3D, RegionRecord
 from pfmsoft.eve_argus.static.snapshot import StaticSnapshot
 
@@ -30,3 +31,16 @@ def legacy_region_names(snapshot: StaticSnapshot) -> dict[int, str]:
         record.regionID: record.name.en
         for _, record in snapshot.records("mapRegions", converter=converters.mapRegions)
     }
+
+
+def load_legacy_region_ids(settings: EveArgusSettings) -> set[int]:
+    """Read legacy region IDs under the snapshot lock."""
+    from pfmsoft.eve_argus.static.snapshot import open_snapshot
+
+    with open_snapshot(settings) as snapshot:
+        return {
+            record.regionID
+            for _, record in snapshot.records(
+                "mapRegions", converter=converters.mapRegions
+            )
+        }
