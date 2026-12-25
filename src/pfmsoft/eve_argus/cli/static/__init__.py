@@ -10,7 +10,6 @@ import msgspec
 import typer
 from pfmsoft.eve_sd import SdeClient
 from pfmsoft.eve_sd.errors import SdeError
-from pfmsoft.eve_sd.models import DownloadProgress
 
 from pfmsoft.eve_argus.cli.helpers import (
     LegacyStaticOption,
@@ -21,6 +20,7 @@ from pfmsoft.eve_argus.static import (
     SUPPORTED_DATASETS,
     SUPPORTED_SDE_BUILD_NUMBER,
     SUPPORTED_SDE_RELEASE_ID,
+    SourceProgress,
     active_generation,
     check_active_schema,
     check_source_schema,
@@ -100,7 +100,7 @@ def report_errors() -> Generator[None]:
         raise typer.Exit(code=1) from error
 
 
-def show_download_progress(progress: DownloadProgress) -> None:
+def show_download_progress(progress: SourceProgress) -> None:
     """Show the number of completed download assets on stderr."""
     typer.echo(
         f"[{progress.completed}/{progress.total}] {progress.dataset} ({progress.asset_type})",

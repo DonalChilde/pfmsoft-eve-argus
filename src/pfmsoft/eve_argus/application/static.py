@@ -11,7 +11,6 @@ from tempfile import TemporaryDirectory
 from pfmsoft.eve_sd import SdeClient, SdeDatabase
 from pfmsoft.eve_sd.errors import SdeError
 from pfmsoft.eve_sd.models import (
-    DownloadProgress,
     ImportSummary,
     ReleaseSummary,
     RollbackResult,
@@ -23,10 +22,12 @@ from pfmsoft.eve_argus.static.market_group_cache import (
     MarketGroupCache,
     open_market_group_cache,
 )
+from pfmsoft.eve_argus.static.release_source import SourceProgress
 from pfmsoft.eve_argus.static.snapshot import locked_dynamic_database
+from pfmsoft.eve_argus.static.source import _legacy_progress_callback
 
 type SourceFactory = Callable[[str], AbstractContextManager[Path | SdeClient]]
-type ProgressCallback = Callable[[DownloadProgress], None]
+type ProgressCallback = Callable[[SourceProgress], None]
 
 
 @dataclass(slots=True, kw_only=True, frozen=True)
@@ -124,7 +125,7 @@ def create_static(
                 _database_path(settings),
                 tenant=tenant,
                 source=selected,
-                progress=progress,
+                progress=_legacy_progress_callback(progress),
             ) as database:
                 release_id = database.get_release().release_id
                 change.published_release = release_id
@@ -146,7 +147,9 @@ def sync_static(
     with _change(settings, operation="sync") as change:
         with SdeDatabase.open(_database_path(settings)) as database:
             with source(database.tenant) as selected:
-                result = database.sync(selected, progress=progress)
+                result = database.sync(
+                    selected, progress=_legacy_progress_callback(progress)
+                )
             change.published_release = result.release_id
             rebuild_market_groups(database, change.connection, cache=change.cache)
             return result
@@ -187,7 +190,10 @@ def reset_static(
             staged = Path(tmp) / path.name
             with source(tenant) as selected:
                 with SdeDatabase.create(
-                    staged, tenant=tenant, source=selected, progress=progress
+                    staged,
+                    tenant=tenant,
+                    source=selected,
+                    progress=_legacy_progress_callback(progress),
                 ) as database:
                     release_id = database.get_release().release_id
                     rebuild_market_groups(

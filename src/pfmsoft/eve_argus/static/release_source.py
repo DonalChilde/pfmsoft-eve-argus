@@ -1,7 +1,18 @@
 """Source-neutral contract for reading a pinned static release."""
 
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from typing import Protocol
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SourceProgress:
+    """Progress for one asset handled by a static release source."""
+
+    dataset: str
+    asset_type: str
+    completed: int
+    total: int
 
 
 class SourceDatasetNotFoundError(LookupError):

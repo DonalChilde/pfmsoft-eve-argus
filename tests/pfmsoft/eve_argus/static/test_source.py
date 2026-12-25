@@ -149,8 +149,22 @@ def test_temporary_source_closes_and_removes_storage_after_caller_error(
             assert paths[0].is_file()
             raise ValueError("caller failed")
     assert not paths[0].parent.exists()
-    create_source.assert_called_once_with(
-        paths[0], tenant="tranquility", source=client, progress=progress
+    create_source.assert_called_once()
+    args, kwargs = create_source.call_args
+    assert args == (paths[0],)
+    assert kwargs["tenant"] == "tranquility"
+    assert kwargs["source"] is client
+    legacy_progress = kwargs["progress"]
+    assert callable(legacy_progress)
+    from pfmsoft.eve_sd.models import DownloadProgress
+
+    legacy_progress(
+        DownloadProgress(dataset="types", asset_type="schema", completed=1, total=2)
+    )
+    from pfmsoft.eve_argus.static import SourceProgress
+
+    progress.assert_called_once_with(
+        SourceProgress(dataset="types", asset_type="schema", completed=1, total=2)
     )
     database.__exit__.assert_called_once()
     client.close.assert_not_called()

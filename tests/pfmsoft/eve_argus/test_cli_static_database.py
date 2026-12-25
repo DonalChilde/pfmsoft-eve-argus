@@ -151,9 +151,8 @@ def test_static_cli_source_and_progress(
     settings: EveArgusSettings, tmp_path: Path, download: bool
 ) -> None:
     """Keep local warnings, owned clients, progress, and JSON on their streams."""
-    from pfmsoft.eve_sd.models import DownloadProgress
-
     from pfmsoft.eve_argus.application.static import StaticReleaseInfo
+    from pfmsoft.eve_argus.static import SourceProgress
 
     source = tmp_path / "source"
     source.mkdir()
@@ -168,7 +167,7 @@ def test_static_cli_source_and_progress(
         with factory("tranquility") as selected:
             assert selected == (client if download else source)
         progress(
-            DownloadProgress(dataset="types", asset_type="schema", completed=1, total=2)
+            SourceProgress(dataset="types", asset_type="schema", completed=1, total=2)
         )
         return StaticReleaseInfo(
             database="db", tenant="tranquility", release_id="release"

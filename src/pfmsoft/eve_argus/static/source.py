@@ -9,7 +9,30 @@ from tempfile import TemporaryDirectory
 from pfmsoft.eve_sd import SdeClient, SdeDatabase
 from pfmsoft.eve_sd.models import DownloadProgress
 
+from pfmsoft.eve_argus.static.release_source import SourceProgress
+
 _PAGE_SIZE = 500
+type ProgressCallback = Callable[[SourceProgress], None]
+
+
+def _legacy_progress_callback(
+    progress: ProgressCallback | None,
+) -> Callable[[DownloadProgress], None] | None:
+    """Adapt Eve-SD download events to the source-neutral progress contract."""
+    if progress is None:
+        return None
+
+    def report(event: DownloadProgress) -> None:
+        progress(
+            SourceProgress(
+                dataset=event.dataset,
+                asset_type=event.asset_type,
+                completed=event.completed,
+                total=event.total,
+            )
+        )
+
+    return report
 
 
 @dataclass(slots=True)
@@ -83,7 +106,7 @@ def temporary_release_source(
     *,
     tenant: str,
     source: Path | SdeClient,
-    progress: Callable[[DownloadProgress], None] | None = None,
+    progress: ProgressCallback | None = None,
 ) -> Generator[SdeReleaseSource]:
     """Prepare an isolated Eve-SD source and remove it after the context closes.
 
@@ -93,7 +116,10 @@ def temporary_release_source(
     with TemporaryDirectory(prefix="eve-argus-source-") as directory:
         database = Path(directory) / "source.sqlite"
         with SdeDatabase.create(
-            database, tenant=tenant, source=source, progress=progress
+            database,
+            tenant=tenant,
+            source=source,
+            progress=_legacy_progress_callback(progress),
         ):
             pass
         with open_release_source(database) as selected:
