@@ -140,6 +140,16 @@ completion issue.
 
 ### Implementation progress
 
+**2026-12-25: release-format compatibility prepared.** The database opener
+accepts release formats 1 and 2, while the catalog remains at format 1.
+Existing version-1 releases remain selectable and readable. The next slice must
+create version-2 releases with the additional datasets and report explicitly
+when those datasets are requested from version-1 releases. It must not modify
+retained release files.
+
+Compatibility validation: 29 focused foundation, import and snapshot tests
+passed. Changed Python files passed lint, format and type checks.
+
 **2026-12-25: foundations implemented.** The first slice now has Argus record
 models, application language configuration, side-effect-free static paths,
 typed release/catalog SQL, packaged official baseline schemas, structural

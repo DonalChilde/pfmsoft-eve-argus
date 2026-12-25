@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Literal
 
 SCHEMA_VERSION = 1
+RELEASE_SCHEMA_VERSIONS = (1, 2)
 
 
 def create_database(path: Path, *, kind: Literal["release", "catalog"]) -> None:
@@ -36,10 +37,14 @@ def open_database(
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
         version = connection.execute("PRAGMA user_version").fetchone()[0]
-        if version != SCHEMA_VERSION:
+        is_release = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='release_metadata'"
+        ).fetchone()
+        supported = RELEASE_SCHEMA_VERSIONS if is_release else (SCHEMA_VERSION,)
+        if version not in supported:
             raise ValueError(
                 f"Unsupported static database schema {version} at {path}; "
-                f"expected {SCHEMA_VERSION}."
+                f"expected one of {supported}."
             )
         with connection:
             yield connection

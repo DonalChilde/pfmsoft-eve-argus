@@ -83,3 +83,20 @@ def test_missing_database_read_does_not_create_file(tmp_path: Path) -> None:
         with open_database(path):
             pass
     assert not path.exists()
+
+
+def test_release_versions_are_independent_of_catalog_version(tmp_path: Path) -> None:
+    """Keep retained release versions readable without accepting newer catalogs."""
+    release = tmp_path / "release.sqlite"
+    catalog = tmp_path / "catalog.sqlite"
+    create_database(release, kind="release")
+    create_database(catalog, kind="catalog")
+    with sqlite3.connect(release) as connection:
+        connection.execute("PRAGMA user_version = 2")
+    with open_database(release) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 2
+    with sqlite3.connect(catalog) as connection:
+        connection.execute("PRAGMA user_version = 2")
+    with pytest.raises(ValueError, match="Unsupported static database schema"):
+        with open_database(catalog):
+            pass
