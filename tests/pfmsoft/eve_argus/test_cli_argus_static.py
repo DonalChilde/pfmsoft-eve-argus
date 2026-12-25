@@ -140,7 +140,7 @@ def test_import_inspect_and_activate_argus_generations(tmp_path: Path) -> None:
     )
 
 
-@pytest.mark.parametrize("command", ["import", "activate"])
+@pytest.mark.parametrize("command", ["import", "activate", "recover"])
 def test_mutation_requires_explicit_offline_confirmation(
     tmp_path: Path, command: str
 ) -> None:
@@ -156,6 +156,33 @@ def test_mutation_requires_explicit_offline_confirmation(
     assert "--offline" in result.stderr
     source.assert_not_called()
     assert not StaticSettings.from_application(settings).root.exists()
+
+
+def test_recover_reports_interrupted_attempts_offline(tmp_path: Path) -> None:
+    """Expose recovery results without removing staged or unregistered data."""
+    from pfmsoft.eve_argus.static import import_release
+    from pfmsoft.eve_argus.static.database import open_database
+
+    settings = get_settings(tmp_path)
+    import_release(settings, source=_source())
+    paths = StaticSettings.from_application(settings)
+    paths.staging.mkdir(exist_ok=True)
+    staged = paths.staging / "interrupted.sqlite"
+    staged.write_text("staged", encoding="utf-8")
+    with open_database(paths.catalog, read_only=False) as catalog:
+        catalog.execute(
+            "INSERT INTO import_reports (import_id, started_at, status) "
+            "VALUES ('unfinished', '2026-01-01', 'in_progress')"
+        )
+    result = CliRunner().invoke(
+        app, ["static", "recover", "--offline"], obj={SETTINGS_KEY: settings}
+    )
+    assert result.exit_code == 0, result.output
+    report = json.loads(result.stdout)
+    assert report["interrupted_import_ids"] == ["unfinished"]
+    assert report["staging_entries"] == [str(staged)]
+    assert "restart" in result.stderr.lower()
+    assert staged.is_file()
 
 
 @pytest.mark.parametrize("command", ["generations", "state", "import-reports"])

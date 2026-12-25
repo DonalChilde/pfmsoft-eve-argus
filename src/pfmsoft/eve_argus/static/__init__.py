@@ -3,11 +3,13 @@
 from pfmsoft.eve_argus.static.catalog import (
     ImportedRelease,
     ImportReport,
+    RecoveryReport,
     RetainedGeneration,
     active_generation,
     import_report,
     list_generations,
     list_import_reports,
+    recover_imports,
     select_release,
 )
 from pfmsoft.eve_argus.static.importer import ReleaseSource, import_release
@@ -72,6 +74,7 @@ __all__ = [
     "Position2D",
     "Position3D",
     "RandomizedMaterialRecord",
+    "RecoveryReport",
     "RegionRecord",
     "ReleaseSource",
     "RetainedGeneration",
@@ -93,5 +96,6 @@ __all__ = [
     "list_import_reports",
     "open_release_source",
     "open_static_snapshot",
+    "recover_imports",
     "select_release",
 ]

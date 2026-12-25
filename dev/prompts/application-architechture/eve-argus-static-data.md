@@ -72,9 +72,9 @@ depend on it.
   application databases for development tests.
 - Completed release files are immutable. Registration, activation and report
   completion share one catalog transaction; started reports commit separately.
-- Failed attempts retain diagnostics. Staging files, unregistered release
-  files and interrupted reports can remain. Recovery and pruning are not yet
-  implemented.
+- Failed attempts retain diagnostics. Explicit offline recovery marks
+  interrupted reports as failed and lists staged and unregistered entries.
+  Recovery preserves those files. Pruning is not yet implemented.
 - The embedded Eve-SD `default_tenant` controls import, activation and read
   tenant checks. Another tenant requires matching configuration.
 - All eight supported languages are prepared during import. Query methods
@@ -126,6 +126,13 @@ This handoff requests continued development, not another investigation of that
 completion issue.
 
 ### Implementation progress
+
+**2026-12-25: interrupted-import recovery implemented.** The offline
+`static recover --offline` command and `recover_imports()` mark unfinished
+attempts as failed, list staging and unregistered release entries, and preserve
+the active generation and all files. Recovery never registers orphan files,
+initializes a missing catalog, or runs automatically. Inspect listed files
+before deciding how to handle them; retention and pruning remain pending.
 
 **2026-12-25: industry reports migrated behind an opt-in flag.** The CLI
 `reports industry --argus-static` and Python

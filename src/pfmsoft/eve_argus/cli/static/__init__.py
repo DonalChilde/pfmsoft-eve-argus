@@ -32,6 +32,7 @@ from pfmsoft.eve_argus.static import (
     list_generations,
     list_import_reports,
     open_release_source,
+    recover_imports,
     select_release,
 )
 
@@ -344,6 +345,20 @@ def activate(
             get_eve_argus_settings_from_context(ctx), generation_id=generation
         )
         write_json({"generation_id": generation}, indent=indent)
+
+
+@app.command()
+def recover(
+    ctx: typer.Context,
+    offline: OfflineOption = False,
+    indent: IndentOption = DEFAULT_INDENT,
+) -> None:
+    """Mark interrupted imports failed and list retained artifacts; remove nothing."""
+    with report_errors():
+        _require_offline(offline)
+        write_json(
+            recover_imports(get_eve_argus_settings_from_context(ctx)), indent=indent
+        )
 
 
 @app.command()

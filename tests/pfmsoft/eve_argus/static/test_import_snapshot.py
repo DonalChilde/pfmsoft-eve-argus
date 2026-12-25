@@ -410,9 +410,12 @@ def test_imports_complete_blueprints(tmp_path: Path) -> None:
     ]
     result = import_release(settings, source=source)
     with open_database(result.database) as connection:
-        assert connection.execute(
-            "SELECT model_version FROM release_metadata"
-        ).fetchone()[0] == 6
+        assert (
+            connection.execute("SELECT model_version FROM release_metadata").fetchone()[
+                0
+            ]
+            == 6
+        )
     with open_static_snapshot(settings) as snapshot:
         records = snapshot.blueprints()
         assert tuple(records) == (34, 35)
@@ -828,6 +831,86 @@ def test_maintenance_lock_rejects_another_attempt(tmp_path: Path) -> None:
     assert list_import_reports(settings) == ()
     result = import_release(settings, source=Source())
     assert import_report(settings, import_id=result.import_id).status == "completed"
+
+
+def test_offline_recovery_marks_interrupted_and_preserves_orphans(
+    tmp_path: Path,
+) -> None:
+    """Keep the active release and files while surfacing unfinished work."""
+    from pfmsoft.eve_argus.static import recover_imports
+
+    settings = get_settings(tmp_path)
+    imported = import_release(settings, source=Source())
+    paths = StaticSettings.from_application(settings)
+    paths.staging.mkdir(exist_ok=True)
+    staged = paths.staging / "interrupted.sqlite"
+    orphan = paths.releases / "unregistered.sqlite"
+    staged.write_text("staged", encoding="utf-8")
+    orphan.write_text("finalized", encoding="utf-8")
+    with open_database(paths.catalog, read_only=False) as catalog:
+        catalog.execute(
+            "INSERT INTO import_reports "
+            "(import_id, source_release_id, source_build_number, tenant, started_at, status) "
+            "VALUES ('interrupted', 'source', 1, 'tranquility', '2026-01-01', 'in_progress')"
+        )
+    recovered = recover_imports(settings)
+    assert recovered.interrupted_import_ids == ("interrupted",)
+    assert recovered.staging_entries == (staged,)
+    assert recovered.unregistered_entries == (orphan,)
+    assert staged.read_text(encoding="utf-8") == "staged"
+    assert orphan.read_text(encoding="utf-8") == "finalized"
+    report = import_report(settings, import_id="interrupted")
+    assert report.status == "failed"
+    assert (
+        report.error_message is not None
+        and "interrupted" in report.error_message.lower()
+    )
+    with open_static_snapshot(settings) as snapshot:
+        assert snapshot.generation_id == imported.generation_id
+    again = recover_imports(settings)
+    assert again.interrupted_import_ids == ()
+    assert again.staging_entries == (staged,)
+    assert again.unregistered_entries == (orphan,)
+
+
+def test_recovery_requires_existing_catalog_and_exclusive_maintenance(
+    tmp_path: Path,
+) -> None:
+    """Recovery must not initialize a missing catalog or race another operation."""
+    from pfmsoft.eve_argus.static import recover_imports
+
+    settings = get_settings(tmp_path)
+    with pytest.raises(LookupError, match="catalog"):
+        recover_imports(settings)
+    assert not StaticSettings.from_application(settings).root.exists()
+    with maintenance(settings):
+        with pytest.raises(RuntimeError, match="already running"):
+            recover_imports(settings)
+
+
+def test_recovery_failure_preserves_interrupted_status(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Do not report an interrupted attempt as recovered when finalization fails."""
+    from pfmsoft.eve_argus.static import catalog, recover_imports
+
+    settings = get_settings(tmp_path)
+    with (
+        maintenance(settings) as paths,
+        open_database(paths.catalog, read_only=False) as connection,
+    ):
+        connection.execute(
+            "INSERT INTO import_reports (import_id, started_at, status) "
+            "VALUES ('unfinished', '2026-01-01', 'in_progress')"
+        )
+
+    def fail() -> str:
+        raise RuntimeError("recovery failed")
+
+    monkeypatch.setattr(catalog, "timestamp", fail)
+    with pytest.raises(RuntimeError, match="recovery failed"):
+        recover_imports(settings)
+    assert import_report(settings, import_id="unfinished").status == "in_progress"
 
 
 def test_import_rejects_a_different_tenant(tmp_path: Path) -> None:

@@ -52,6 +52,15 @@ class RetainedGeneration:
     is_active: bool
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RecoveryReport:
+    """Interrupted attempts and retained filesystem entries needing inspection."""
+
+    interrupted_import_ids: tuple[str, ...]
+    staging_entries: tuple[Path, ...]
+    unregistered_entries: tuple[Path, ...]
+
+
 def list_generations(settings: EveArgusSettings) -> tuple[RetainedGeneration, ...]:
     """Read retained generations, newest first, without initializing storage."""
     paths = StaticSettings.from_application(settings)
@@ -84,7 +93,9 @@ def active_generation(settings: EveArgusSettings) -> RetainedGeneration:
 
 
 @contextmanager
-def maintenance(settings: EveArgusSettings) -> Generator[StaticSettings]:
+def maintenance(
+    settings: EveArgusSettings, *, initialize_catalog: bool = True
+) -> Generator[StaticSettings]:
     """Serialize user-requested offline maintenance, without waiting or recovery."""
     paths = StaticSettings.from_application(settings)
     paths.root.mkdir(parents=True, exist_ok=True)
@@ -95,6 +106,8 @@ def maintenance(settings: EveArgusSettings) -> Generator[StaticSettings]:
             raise RuntimeError("Static maintenance is already running") from error
         try:
             if not paths.catalog.exists():
+                if not initialize_catalog:
+                    raise LookupError(f"Static catalog does not exist: {paths.catalog}")
                 create_database(paths.catalog, kind="catalog")
             yield paths
         finally:
@@ -191,6 +204,57 @@ def select_release(settings: EveArgusSettings, *, generation_id: str) -> None:
 def rollback_release(settings: EveArgusSettings, *, generation_id: str) -> None:
     """Explicitly restore a retained generation; never infer a rollback target."""
     select_release(settings, generation_id=generation_id)
+
+
+def recover_imports(settings: EveArgusSettings) -> RecoveryReport:
+    """Mark interrupted imports failed and list retained artifacts during downtime.
+
+    No files are removed, registered, or activated. Stop applications using the
+    databases before this operation and restart them afterwards.
+    """
+    paths = StaticSettings.from_application(settings)
+    if not paths.catalog.is_file():
+        raise LookupError(f"Static catalog does not exist: {paths.catalog}")
+    with maintenance(settings, initialize_catalog=False) as paths:
+        with open_database(paths.catalog, read_only=False) as catalog:
+            interrupted = tuple(
+                row["import_id"]
+                for row in catalog.execute(
+                    "SELECT import_id FROM import_reports WHERE status='in_progress' "
+                    "ORDER BY started_at, import_id"
+                )
+            )
+            registered = {
+                row["database_path"]
+                for row in catalog.execute("SELECT database_path FROM releases")
+            }
+            staging = (
+                tuple(sorted(paths.staging.iterdir())) if paths.staging.exists() else ()
+            )
+            unregistered = (
+                tuple(
+                    sorted(
+                        path
+                        for path in paths.releases.iterdir()
+                        if path.name not in registered
+                    )
+                )
+                if paths.releases.exists()
+                else ()
+            )
+            catalog.execute(
+                "UPDATE import_reports SET status='failed', finished_at=?, error_message=? "
+                "WHERE status='in_progress'",
+                (
+                    timestamp(),
+                    "Import interrupted before completion; inspect retained static files.",
+                ),
+            )
+        return RecoveryReport(
+            interrupted_import_ids=interrupted,
+            staging_entries=staging,
+            unregistered_entries=unregistered,
+        )
 
 
 def timestamp() -> str:
