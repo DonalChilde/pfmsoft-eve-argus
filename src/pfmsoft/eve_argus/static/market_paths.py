@@ -18,16 +18,20 @@ class _LegacyMarketType(Protocol):
     def marketGroupID(self) -> object: ...
 
 
-class _LegacyLocalizedName(Protocol):
+class LegacyLocalizedName(Protocol):
+    """English name provided by legacy localized records."""
+
     @property
-    def en(self) -> str: ...
+    def en(self) -> str:
+        """English name."""
+        ...
 
 
 class LegacyNamedMarketType(_LegacyMarketType, Protocol):
     """Fields used by reports that still accept legacy static type records."""
 
     @property
-    def name(self) -> _LegacyLocalizedName:
+    def name(self) -> LegacyLocalizedName:
         """Localized legacy name."""
         ...
 

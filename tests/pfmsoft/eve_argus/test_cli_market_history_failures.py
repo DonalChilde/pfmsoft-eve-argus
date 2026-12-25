@@ -126,7 +126,8 @@ def test_commands_report_type_names(
         1: DerivedMarketGroup(path_ids=(1,), path_names=("Group",), type_ids=(28368,))
     }
     monkeypatch.setattr(
-        operation, "open_snapshot", Mock(return_value=nullcontext(snapshot))
+        "pfmsoft.eve_argus.static.snapshot.open_snapshot",
+        Mock(return_value=nullcontext(snapshot)),
     )
     if selection == "--active":
         monkeypatch.setattr(

@@ -6,9 +6,9 @@ import typer
 from rich.console import Console
 from whenever import Instant
 
-from pfmsoft.eve_argus.eve_sde_msgspec.models import TypesRecord
 from pfmsoft.eve_argus.fetch_esi.update import Expirable, UpdateResult, UpdateStatus
 from pfmsoft.eve_argus.settings import EveArgusSettings
+from pfmsoft.eve_argus.static.market_paths import LegacyPublishedMarketType
 from pfmsoft.eve_argus.static.models import TypeRecord
 
 
@@ -17,7 +17,7 @@ def report_market_history_failure(
     messenger: Console,
     region_label: str,
     type_id: int,
-    type_record: TypesRecord | TypeRecord | None,
+    type_record: LegacyPublishedMarketType | TypeRecord | None,
     failure_message: str | None,
 ) -> None:
     """Report a history failure with static type details when available."""

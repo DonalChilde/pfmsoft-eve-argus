@@ -7,7 +7,6 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from typer.testing import CliRunner
 
-from pfmsoft.eve_argus.application import market_history_selection as selection
 from pfmsoft.eve_argus.cli import app
 from pfmsoft.eve_argus.fetch_esi import market_history_bulk as bulk
 from pfmsoft.eve_argus.fetch_esi.update import UpdateResult, UpdateStatus
@@ -38,7 +37,8 @@ def environment(monkeypatch: pytest.MonkeyPatch) -> CommandEnvironment:
     snapshot = Mock()
     snapshot.records.return_value = []
     monkeypatch.setattr(
-        selection, "open_snapshot", Mock(return_value=nullcontext(snapshot))
+        "pfmsoft.eve_argus.static.snapshot.open_snapshot",
+        Mock(return_value=nullcontext(snapshot)),
     )
     updater = AsyncMock()
     monkeypatch.setattr(bulk, "update_market_history", updater)

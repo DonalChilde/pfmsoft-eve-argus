@@ -254,6 +254,7 @@ def test_argus_history_selection_matches_legacy(
     ids: set[int],
     include: set[int],
     exclude: set[int],
+    run_without_legacy_static: Callable[..., None],
 ) -> None:
     """All selection modes use one Argus release without legacy fallback."""
     import asyncio
@@ -312,8 +313,42 @@ def test_argus_history_selection_matches_legacy(
     source.schema.side_effect = supported_schemas().__getitem__
     source.records.side_effect = datasets.__getitem__
     import_release(environment.settings, source=source)
+    run_without_legacy_static(
+        """
+from pathlib import Path
+from typing import get_type_hints
+from unittest.mock import Mock
+
+from pfmsoft.eve_argus.application.market_history_selection import (
+    HistorySelectionRequest, HistoryStaticSelection, SelectionMode, prepare_history_selection
+)
+from pfmsoft.eve_argus.settings import EveArgusSettings, get_settings
+
+def ids(value):
+    return frozenset(int(item) for item in value.split(",") if item)
+
+settings = Mock(spec=EveArgusSettings, language="de")
+settings.application_directory = Path(sys.argv[1])
+settings.eve_link_settings = get_settings(settings.application_directory).eve_link_settings
+get_type_hints(HistoryStaticSelection)
+request = HistorySelectionRequest(
+    region_ids=(100,), mode=SelectionMode(sys.argv[2]),
+    type_ids=ids(sys.argv[3]), include=ids(sys.argv[4]), exclude=ids(sys.argv[5])
+)
+result = prepare_history_selection(settings, request=request, argus_static=True)
+assert result.release_id == "argus-release"
+assert result.regions[100].name == "Beispiel"
+assert result.market_ids == {10, 11, 12, 14}
+""",
+        str(environment.settings.application_directory),
+        mode,
+        ",".join(str(item) for item in sorted(ids)),
+        ",".join(str(item) for item in sorted(include)),
+        ",".join(str(item) for item in sorted(exclude)),
+    )
     monkeypatch.setattr(
-        selection, "open_snapshot", Mock(side_effect=AssertionError("legacy used"))
+        "pfmsoft.eve_argus.static.snapshot.open_snapshot",
+        Mock(side_effect=AssertionError("legacy used")),
     )
     argus = prepare_history_selection(
         environment.settings, request=request, argus_static=True
@@ -386,7 +421,7 @@ def test_argus_history_missing_catalog_never_falls_back(
 ) -> None:
     """Missing Argus data fails before accessing the legacy source or network."""
     legacy = Mock(side_effect=AssertionError("legacy used"))
-    monkeypatch.setattr(selection, "open_snapshot", legacy)
+    monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", legacy)
     result = invoke(environment, "--industry-types", "--argus-static", "--quiet")
     assert result.exit_code == 1
     assert result.stderr

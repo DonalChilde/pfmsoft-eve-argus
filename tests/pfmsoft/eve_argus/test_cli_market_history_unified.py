@@ -135,7 +135,8 @@ def environment(monkeypatch: pytest.MonkeyPatch) -> Environment:
     snapshot.records.side_effect = read_records
     snapshot.market_groups.return_value = groups
     monkeypatch.setattr(
-        selection, "open_snapshot", Mock(return_value=nullcontext(snapshot))
+        "pfmsoft.eve_argus.static.snapshot.open_snapshot",
+        Mock(return_value=nullcontext(snapshot)),
     )
     updater = AsyncMock(
         return_value=UpdateResult(status=UpdateStatus.SKIPPED, previous_state=None)
