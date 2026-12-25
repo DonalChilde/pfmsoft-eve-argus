@@ -41,7 +41,27 @@ Generation refuses to overwrite existing output unless explicitly requested.
 Review generated models before adding them to the Argus package; never
 regenerate application source implicitly during normal startup.
 
-## Static database access
+## Argus-owned static data
+
+The new static package provides `open_static_snapshot(settings)` in
+`pfmsoft.eve_argus.static.read_snapshot`. It reads a prepared Argus release
+database without creating files or taking dynamic-database write locks.
+Single-record reads raise `LookupError` when no record exists. Collection reads
+return dictionaries keyed by record ID. `types(published=True)` filters in SQL;
+`published_type_ids()` returns sorted IDs without loading complete records.
+
+`open_release_source(database, release=None)` in
+`pfmsoft.eve_argus.static.source` reads raw records from an existing Eve-SD
+database in bounded pages. It pins every schema and record read to one release
+and owns the source connection. It performs no download or release switch.
+
+**Migration in progress:** the offline importer and catalog publication
+workflow are not ready for production use. No new import command is registered.
+Existing CLI commands and reports still use the Eve-SD-backed snapshot.
+See the [static implementation plan](dev/prompts/application-architechture/eve-argus-static-data.md)
+for the current boundary and next steps.
+
+## Existing static database access
 
 Argus uses eve-sd through eve-link. The generated msgspec package in
 [`eve_sde_msgspec`](src/pfmsoft/eve_argus/eve_sde_msgspec) represents
@@ -50,7 +70,7 @@ the configured eve-sd database and rebuild a
 release-keyed market-group cache in the dynamic database. Market-group and type
 exports, market-order and market-history selection, and the price, history, planetary
 operations, station trades, hub trades, scrapmetal, corporation-blueprints,
-corporation-jobs, and industry reports use the new database.
+corporation-jobs, and industry reports use this Eve-SD database.
 
 ```bash
 uv run eve-argus static create --download

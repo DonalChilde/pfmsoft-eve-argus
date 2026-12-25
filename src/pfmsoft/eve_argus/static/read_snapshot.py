@@ -1,0 +1,205 @@
+"""Release-pinned, read-only queries over the Argus-owned static database."""
+
+import sqlite3
+from collections.abc import Generator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+from pfmsoft.eve_argus.models.types import Language
+from pfmsoft.eve_argus.settings import EveArgusSettings
+from pfmsoft.eve_argus.static.database import open_database
+from pfmsoft.eve_argus.static.models import LANGUAGES, MarketGroupRecord, TypeRecord
+from pfmsoft.eve_argus.static.settings import StaticSettings
+
+
+def _type_record(row: sqlite3.Row) -> TypeRecord:
+    return TypeRecord(
+        type_id=row["type_id"],
+        group_id=row["group_id"],
+        name=row["name"],
+        description=row["description"],
+        base_price=row["base_price"],
+        capacity=row["capacity"],
+        faction_id=row["faction_id"],
+        graphic_id=row["graphic_id"],
+        icon_id=row["icon_id"],
+        is_dynamic_type=None
+        if row["is_dynamic_type"] is None
+        else bool(row["is_dynamic_type"]),
+        is_repackable=None
+        if row["is_repackable"] is None
+        else bool(row["is_repackable"]),
+        market_group_id=row["market_group_id"],
+        mass=row["mass"],
+        meta_group_id=row["meta_group_id"],
+        meta_level=row["meta_level"],
+        packaged_volume=row["packaged_volume"],
+        portion_size=row["portion_size"],
+        published=None if row["published"] is None else bool(row["published"]),
+        race_id=row["race_id"],
+        radius=row["radius"],
+        ship_tree_group_id=row["ship_tree_group_id"],
+        sound_id=row["sound_id"],
+        tech_level=row["tech_level"],
+        variation_parent_type_id=row["variation_parent_type_id"],
+        volume=row["volume"],
+    )
+
+
+def _group_record(row: sqlite3.Row) -> MarketGroupRecord:
+    return MarketGroupRecord(
+        market_group_id=row["market_group_id"],
+        parent_group_id=row["parent_group_id"],
+        has_types=bool(row["has_types"]),
+        icon_id=row["icon_id"],
+        name=row["name"],
+        description=row["description"],
+    )
+
+
+@dataclass(slots=True, kw_only=True)
+class ArgusSnapshot:
+    """One immutable generation and one captured application language.
+
+    Instances are owned by ``open_static_snapshot``. They must not be used
+    after its context closes. No dynamic database or source handle is exposed.
+    """
+
+    generation_id: str
+    release_id: str
+    database: Path
+    _language: Language
+    _connection: sqlite3.Connection
+    _closed: bool = False
+
+    def _check(self) -> None:
+        if self._closed:
+            raise RuntimeError("Static snapshot is closed")
+
+    def _resolve_language(self, language: Language | None) -> Language:
+        self._check()
+        resolved = self._language if language is None else language
+        if resolved not in LANGUAGES:
+            raise ValueError(f"Unsupported static language: {resolved}")
+        return resolved
+
+    def type(self, type_id: int, *, language: Language | None = None) -> TypeRecord:
+        """Read a complete localized type, or raise LookupError."""
+        selected = self._resolve_language(language)
+        row = self._connection.execute(
+            "SELECT t.*, l.name, l.description FROM types t "
+            "JOIN type_translations l USING (type_id) "
+            "WHERE t.type_id=? AND l.language=?",
+            (type_id, selected),
+        ).fetchone()
+        if row is None:
+            raise LookupError(f"Unknown static type: {type_id}")
+        return _type_record(row)
+
+    def types(
+        self, *, published: bool | None = None, language: Language | None = None
+    ) -> dict[int, TypeRecord]:
+        """Read ID-keyed records, filtering publication in SQL when requested."""
+        selected = self._resolve_language(language)
+        if published is not None and type(published) is not bool:
+            raise ValueError("published must be bool or None")
+        condition = "" if published is None else "AND t.published=?"
+        parameters = (selected,) if published is None else (selected, published)
+        return {
+            row["type_id"]: _type_record(row)
+            for row in self._connection.execute(
+                "SELECT t.*, l.name, l.description FROM types t "
+                "JOIN type_translations l USING (type_id) "
+                f"WHERE l.language=? {condition} ORDER BY t.type_id",
+                parameters,
+            )
+        }
+
+    def market_group(
+        self, group_id: int, *, language: Language | None = None
+    ) -> MarketGroupRecord:
+        """Read one complete localized market group, or raise LookupError."""
+        selected = self._resolve_language(language)
+        row = self._connection.execute(
+            "SELECT g.*, l.name, l.description FROM market_groups g "
+            "JOIN market_group_translations l USING (market_group_id) "
+            "WHERE g.market_group_id=? AND l.language=?",
+            (group_id, selected),
+        ).fetchone()
+        if row is None:
+            raise LookupError(f"Unknown static market group: {group_id}")
+        return _group_record(row)
+
+    def market_groups(
+        self, *, language: Language | None = None
+    ) -> dict[int, MarketGroupRecord]:
+        """Read complete market groups keyed by their native IDs."""
+        selected = self._resolve_language(language)
+        return {
+            row["market_group_id"]: _group_record(row)
+            for row in self._connection.execute(
+                "SELECT g.*, l.name, l.description FROM market_groups g "
+                "JOIN market_group_translations l USING (market_group_id) "
+                "WHERE l.language=? ORDER BY g.market_group_id",
+                (selected,),
+            )
+        }
+
+    def published_type_ids(self) -> tuple[int, ...]:
+        """Read sorted published IDs without constructing type records."""
+        self._check()
+        return tuple(
+            row[0]
+            for row in self._connection.execute(
+                "SELECT type_id FROM types WHERE published=1 ORDER BY type_id"
+            )
+        )
+
+    def resolve_type_market_path(
+        self, type_id: int, *, language: Language | None = None
+    ) -> tuple[tuple[int, ...], tuple[str, ...]] | None:
+        """Return root-to-leaf IDs and names, or None for an ungrouped type."""
+        selected = self._resolve_language(language)
+        group_id = self.type(type_id, language=selected).market_group_id
+        if group_id is None:
+            return None
+        rows = tuple(
+            self._connection.execute(
+                "SELECT p.ancestor_group_id, l.name FROM market_group_paths p "
+                "JOIN market_group_translations l "
+                "ON l.market_group_id=p.ancestor_group_id "
+                "WHERE p.market_group_id=? AND l.language=? ORDER BY p.position",
+                (group_id, selected),
+            )
+        )
+        if not rows:
+            raise ValueError(f"Missing derived market path for type {type_id}")
+        return tuple(row[0] for row in rows), tuple(row[1] for row in rows)
+
+
+@contextmanager
+def open_static_snapshot(settings: EveArgusSettings) -> Generator[ArgusSnapshot]:
+    """Capture the active generation without creating files or taking write locks."""
+    paths = StaticSettings.from_application(settings)
+    if not paths.catalog.is_file():
+        raise FileNotFoundError(f"Static catalog does not exist: {paths.catalog}")
+    with open_database(paths.catalog) as catalog:
+        release = catalog.execute(
+            "SELECT r.* FROM releases r JOIN active_release a USING (generation_id)"
+        ).fetchone()
+        if release is None:
+            raise LookupError("No active Argus static release")
+    database = paths.releases / release["database_path"]
+    with open_database(database) as connection:
+        snapshot = ArgusSnapshot(
+            generation_id=release["generation_id"],
+            release_id=release["release_id"],
+            database=database,
+            _language=settings.language,
+            _connection=connection,
+        )
+        try:
+            yield snapshot
+        finally:
+            snapshot._closed = True

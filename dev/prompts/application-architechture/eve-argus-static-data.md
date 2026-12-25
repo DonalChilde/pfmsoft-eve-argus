@@ -18,6 +18,33 @@ Foundation validation: 11 focused/static-bootstrap tests passed. Targeted
 lint and type checks passed, and packaged schemas match the local official
 release `20261217T111834Z`, build `3857798`.
 
+**2026-12-25: independent read APIs implemented.** `read_snapshot.py` now
+provides `open_static_snapshot()` and complete localized type/market-group
+queries. Collection results are keyed dictionaries. Publication filters execute
+in SQL, and missing optional publication flags remain `None`. Market paths
+return `(ancestor_ids, ancestor_names)` as ordered tuples, or `None` when the
+type has no market group.
+
+`source.py` provides an owned source context. It pins schema and raw-record
+reads to one official release and fetches records in pages of 500. It does not
+download data or modify the source release pointer.
+
+Read-API validation: 18 focused/static-bootstrap tests passed. Targeted lint,
+format, type and Pylance syntax checks passed.
+The maintained regression run passed 1,318 tests after excluding the
+uncommitted importer tests and the experimental performance-proof test file.
+The latter has 15 setup errors because its proof module is absent.
+
+**Blocked work:** the importer and catalog workflow remain an uncommitted
+draft. An approval limit prevented making release publication and report
+completion atomic. Do not use the draft importer in production. Ordinary
+success/failure tests passed, but they do not establish publication safety.
+Complete that transaction before registering a new import command.
+
+Next: complete and fault-test atomic publication, then add explicit offline
+CLI operations and migrate existing callers. Retention, recovery and removal
+of the old snapshot remain pending.
+
 This prompt defines the first implementation slice from the architecture work
 in
 [`application-architecture.md`](application-architecture.md).

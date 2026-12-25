@@ -1,0 +1,69 @@
+"""Owned, release-pinned reads of raw records from an existing Eve-SD database."""
+
+from collections.abc import Generator, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+from pfmsoft.eve_sd import SdeDatabase
+
+_PAGE_SIZE = 500
+
+
+@dataclass(slots=True, kw_only=True)
+class SdeReleaseSource:
+    """One official release, without generated Eve-SD record models."""
+
+    release_id: str
+    build_number: int
+    tenant: str
+    _database: SdeDatabase
+    _closed: bool = False
+
+    def _check(self) -> None:
+        if self._closed:
+            raise RuntimeError("Static source is closed")
+
+    def schema(self, dataset: str) -> dict[str, object]:
+        """Read the retained official schema for the pinned release."""
+        self._check()
+        return self._database.get_schema(dataset, release=self.release_id)
+
+    def records(self, dataset: str) -> Generator[Mapping[str, object]]:
+        """Yield unconverted records in bounded pages, including unpublished types."""
+        offset = 0
+        while True:
+            self._check()
+            page = self._database.get_paged_records(
+                dataset, release=self.release_id, limit=_PAGE_SIZE, offset=offset
+            )
+            for _, record in page:
+                self._check()
+                yield record
+            if len(page) < _PAGE_SIZE:
+                return
+            offset += _PAGE_SIZE
+
+
+@contextmanager
+def open_release_source(
+    database: Path, *, release: str | None = None
+) -> Generator[SdeReleaseSource]:
+    """Own an existing source connection and pin the current or selected release.
+
+    No download, source import or release switch is performed. Eve-SD opens the
+    existing file in read/write mode, but this adapter only invokes read APIs.
+    Call during offline maintenance; the source must not change while reading.
+    """
+    with SdeDatabase.open(database) as source_database:
+        manifest = source_database.get_release(release)
+        source = SdeReleaseSource(
+            release_id=manifest.release_id,
+            build_number=manifest.build_number,
+            tenant=source_database.tenant,
+            _database=source_database,
+        )
+        try:
+            yield source
+        finally:
+            source._closed = True

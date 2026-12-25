@@ -1,0 +1,134 @@
+"""Read-only query tests independent of the unfinished publication workflow."""
+
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from pfmsoft.eve_argus.settings import EveArgusSettings, get_settings
+from pfmsoft.eve_argus.static.database import create_database, open_database
+from pfmsoft.eve_argus.static.read_snapshot import open_static_snapshot
+from pfmsoft.eve_argus.static.settings import StaticSettings
+
+
+@pytest.fixture
+def settings(tmp_path: Path) -> EveArgusSettings:
+    """Prepare an isolated retained generation directly at the SQL boundary."""
+    application = get_settings(tmp_path)
+    paths = StaticSettings.from_application(application)
+    create_database(paths.catalog, kind="catalog")
+    release = paths.releases / "fixture.sqlite"
+    create_database(release, kind="release")
+    with open_database(release, read_only=False) as connection:
+        connection.execute("INSERT INTO market_groups VALUES (10, NULL, 1, NULL, 0)")
+        connection.executemany(
+            "INSERT INTO types (type_id, group_id, published, market_group_id, "
+            "description_present, volume) VALUES (?, 1, ?, ?, 0, 0.01)",
+            [(34, True, 10), (35, False, None), (36, None, None)],
+        )
+        connection.executemany(
+            "INSERT INTO type_translations VALUES (?, ?, ?, NULL)",
+            [
+                (identifier, language, f"{identifier} {language}")
+                for identifier in (34, 35, 36)
+                for language in ("en", "de")
+            ],
+        )
+        connection.executemany(
+            "INSERT INTO market_group_translations VALUES (10, ?, ?, NULL)",
+            [("en", "Root"), ("de", "Wurzel")],
+        )
+        connection.execute("INSERT INTO market_group_paths VALUES (10, 0, 10)")
+    with open_database(paths.catalog, read_only=False) as connection:
+        connection.execute(
+            "INSERT INTO releases VALUES "
+            "('fixture', 'source', 1, 'tranquility', 'fixture.sqlite', 'hash', 'today')"
+        )
+        connection.execute("INSERT INTO active_release VALUES (1, 'fixture')")
+    return application
+
+
+def test_keyed_records_filters_and_missing_records(settings: EveArgusSettings) -> None:
+    """Read complete records and preserve unknown publication flags."""
+    with open_static_snapshot(settings) as snapshot:
+        assert snapshot.generation_id == "fixture"
+        assert snapshot.release_id == "source"
+        assert tuple(snapshot.types()) == (34, 35, 36)
+        assert tuple(snapshot.types(published=True)) == (34,)
+        assert tuple(snapshot.types(published=False)) == (35,)
+        assert snapshot.published_type_ids() == (34,)
+        assert snapshot.type(34).volume == 0.01
+        assert snapshot.type(34).published is True
+        assert snapshot.type(35).published is False
+        assert snapshot.type(36).published is None
+        assert snapshot.type(34).description is None
+        assert tuple(snapshot.market_groups()) == (10,)
+        assert snapshot.market_group(10).has_types is True
+        with pytest.raises(LookupError, match="999"):
+            snapshot.type(999)
+        with pytest.raises(LookupError, match="999"):
+            snapshot.market_group(999)
+        with pytest.raises(ValueError, match="published"):
+            snapshot.types(published=1)  # type: ignore[arg-type]
+    with pytest.raises(RuntimeError, match="closed"):
+        snapshot.published_type_ids()
+    with pytest.raises(RuntimeError, match="closed"):
+        snapshot.types()
+
+
+def test_captured_language_and_precomputed_paths(settings: EveArgusSettings) -> None:
+    """Use the captured setting, allow overrides and resolve localized paths."""
+    german = replace(settings, language="de")
+    with open_static_snapshot(german) as snapshot:
+        assert snapshot.type(34).name == "34 de"
+        assert snapshot.type(34, language="en").name == "34 en"
+        assert snapshot.market_group(10).name == "Wurzel"
+        assert snapshot.resolve_type_market_path(34) == ((10,), ("Wurzel",))
+        assert snapshot.resolve_type_market_path(35) is None
+        with pytest.raises(ValueError, match="language"):
+            snapshot.types(language="invalid")  # type: ignore[arg-type]
+
+
+def test_reads_never_initialize_storage(tmp_path: Path) -> None:
+    """Missing storage raises explicitly without creating the static directory."""
+    application = get_settings(tmp_path)
+    with pytest.raises(FileNotFoundError):
+        with open_static_snapshot(application):
+            pass
+    assert not StaticSettings.from_application(application).root.exists()
+
+
+def test_no_active_release_and_empty_collections(settings: EveArgusSettings) -> None:
+    """Distinguish missing activation from a valid empty dataset."""
+    paths = StaticSettings.from_application(settings)
+    with open_database(paths.catalog, read_only=False) as connection:
+        connection.execute("DELETE FROM active_release")
+    with pytest.raises(LookupError, match="active"):
+        with open_static_snapshot(settings):
+            pass
+    with open_database(paths.catalog, read_only=False) as connection:
+        connection.execute("INSERT INTO active_release VALUES (1, 'fixture')")
+    with open_database(
+        paths.releases / "fixture.sqlite", read_only=False
+    ) as connection:
+        connection.execute("DELETE FROM type_translations")
+        connection.execute("DELETE FROM types")
+        connection.execute("DELETE FROM market_group_paths")
+        connection.execute("DELETE FROM market_group_translations")
+        connection.execute("DELETE FROM market_groups")
+    with open_static_snapshot(settings) as snapshot:
+        assert snapshot.types() == {}
+        assert snapshot.market_groups() == {}
+        assert snapshot.published_type_ids() == ()
+
+
+def test_missing_derived_path_is_an_error(settings: EveArgusSettings) -> None:
+    """Do not report corrupted derivations as an ungrouped type."""
+    paths = StaticSettings.from_application(settings)
+    with open_database(
+        paths.releases / "fixture.sqlite", read_only=False
+    ) as connection:
+        connection.execute("DELETE FROM market_group_paths")
+    with open_static_snapshot(settings) as snapshot:
+        with pytest.raises(ValueError, match="derived market path"):
+            snapshot.resolve_type_market_path(34)
