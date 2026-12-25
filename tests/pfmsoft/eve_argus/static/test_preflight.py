@@ -119,6 +119,41 @@ def test_unavailable_history_explicitly_compares_all_schemas(history: str) -> No
     assert report.complete
 
 
+@pytest.mark.parametrize("missing", ["changelog", "schema"])
+def test_source_neutral_missing_dataset_is_reported(
+    monkeypatch: pytest.MonkeyPatch, missing: str
+) -> None:
+    """Handle a missing source dataset without requiring Eve-SD exceptions."""
+    from pfmsoft.eve_argus.static import SourceDatasetNotFoundError
+
+    source = Source()
+    if missing == "changelog":
+
+        def records(dataset: str) -> Iterable[Mapping[str, object]]:
+            raise SourceDatasetNotFoundError(dataset)
+
+        monkeypatch.setattr(source, "records", records)
+    else:
+        assert source.changelog is not None
+        source.changelog.append(_change())
+        original = source.schema
+
+        def schema(dataset: str) -> dict[str, object]:
+            if dataset == "types":
+                raise SourceDatasetNotFoundError(dataset)
+            return original(dataset)
+
+        monkeypatch.setattr(source, "schema", schema)
+
+    report = check_source_schema(source)
+    if missing == "changelog":
+        assert report.changelog_coverage == "unavailable"
+        assert report.datasets_compared == SUPPORTED_DATASETS
+    else:
+        assert report.comparison.missing == ("types",)
+    assert report.complete
+
+
 def test_older_candidate_uses_direct_comparison() -> None:
     """Compare older candidates without applying forward changelog semantics."""
     source = Source(build_number=BUILD - 1)
@@ -162,17 +197,18 @@ def test_import_rechecks_actual_schemas_after_preflight(tmp_path: Path) -> None:
     assert not (tmp_path / "static" / "releases").exists()
 
 
+@pytest.mark.parametrize("error_type", [SdeError, LookupError])
 def test_source_failure_is_not_a_successful_fallback(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, error_type: type[Exception]
 ) -> None:
     """Propagate source-integrity failures instead of hiding them as missing history."""
     source = Source()
 
     def records(dataset: str) -> Iterable[Mapping[str, object]]:
-        raise SdeError("corrupt source metadata")
+        raise error_type("corrupt source metadata")
 
     monkeypatch.setattr(source, "records", records)
-    with pytest.raises(SdeError, match="corrupt source metadata"):
+    with pytest.raises(error_type, match="corrupt source metadata"):
         check_source_schema(source)
 
 

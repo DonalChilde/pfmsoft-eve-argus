@@ -5,9 +5,9 @@ import json
 import logging
 import math
 import sqlite3
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from contextlib import AbstractContextManager
-from typing import Protocol, cast
+from typing import cast
 from uuid import uuid4
 
 from pfmsoft.eve_sd.errors import DatasetNotFoundError, SdeError
@@ -30,6 +30,10 @@ from pfmsoft.eve_argus.static.metadata import (
     check_schemas,
 )
 from pfmsoft.eve_argus.static.models import LANGUAGES, TranslationFallback
+from pfmsoft.eve_argus.static.release_source import (
+    ReleaseSource,
+    SourceDatasetNotFoundError,
+)
 from pfmsoft.eve_argus.static.settings import validate_tenant
 
 logger = logging.getLogger(__name__)
@@ -60,33 +64,6 @@ def _log_fallback_summary(
         english,
         undefined,
     )
-
-
-class ReleaseSource(Protocol):
-    """Pinned official source boundary, owned by the caller."""
-
-    @property
-    def release_id(self) -> str:
-        """Pinned official release identity."""
-        ...
-
-    @property
-    def build_number(self) -> int:
-        """Pinned official build number."""
-        ...
-
-    @property
-    def tenant(self) -> str:
-        """Official source tenant."""
-        ...
-
-    def schema(self, dataset: str) -> dict[str, object]:
-        """Read an official dataset schema from the pinned release."""
-        ...
-
-    def records(self, dataset: str) -> Iterable[Mapping[str, object]]:
-        """Read raw records without generated source models."""
-        ...
 
 
 _GROUP_COLUMNS = {
@@ -638,7 +615,7 @@ def _source_schemas(
     for dataset in datasets:
         try:
             schemas[dataset] = source.schema(dataset)
-        except DatasetNotFoundError:
+        except SourceDatasetNotFoundError, DatasetNotFoundError:
             continue
     return schemas
 
@@ -804,6 +781,7 @@ def import_release(
             ValueError,
             TypeError,
             KeyError,
+            SourceDatasetNotFoundError,
             RuntimeError,
             OverflowError,
         ) as error:

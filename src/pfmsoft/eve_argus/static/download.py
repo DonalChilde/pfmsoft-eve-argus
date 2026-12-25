@@ -19,8 +19,8 @@ from urllib.request import Request, urlopen
 import msgspec
 
 from pfmsoft.eve_argus.settings import USER_AGENT
-from pfmsoft.eve_argus.static.importer import ReleaseSource
 from pfmsoft.eve_argus.static.metadata import SUPPORTED_DATASETS
+from pfmsoft.eve_argus.static.release_source import ReleaseSource
 
 type _NonEmpty = Annotated[str, msgspec.Meta(min_length=1)]
 type DownloadProgress = Callable[[str, Literal["schema", "jsonl"], int, int], None]

@@ -2,7 +2,7 @@
 
 import logging
 import sqlite3
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Generator, Iterable, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -158,8 +158,6 @@ assert not (settings.argus_dynamic_database.parent / "cache").exists()
 
 def test_owned_source_import_closes_context_and_publishes(tmp_path: Path) -> None:
     """Own and close the supplied source while retaining the imported generation."""
-    from collections.abc import Generator
-
     from pfmsoft.eve_argus.static import import_from_source
 
     events: list[str] = []
@@ -182,8 +180,6 @@ def test_owned_source_import_closes_context_and_publishes(tmp_path: Path) -> Non
 
 def test_owned_source_import_does_not_allow_suppressed_failures(tmp_path: Path) -> None:
     """A source context cannot turn a failed import into a successful result."""
-    from collections.abc import Generator
-
     from pfmsoft.eve_argus.static import import_from_source
 
     candidate = Source(release_id="invalid")
@@ -957,6 +953,85 @@ def test_missing_source_schema_reports_release_and_preserves_active(
         report for report in list_import_reports(settings) if report.status == "failed"
     )
     assert failed.error_message and "20261217T111834Z" in failed.error_message
+
+
+@pytest.mark.parametrize("missing", ["schema", "records"])
+def test_source_neutral_missing_dataset_is_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missing: str
+) -> None:
+    """Record missing datasets without coupling sources to Eve-SD exceptions."""
+    from pfmsoft.eve_argus.static import SourceDatasetNotFoundError
+
+    settings = get_settings(tmp_path)
+    first = import_release(settings, source=Source())
+    source = Source(release_id="later")
+    if missing == "schema":
+        original_schema = source.schema
+
+        def schema(dataset: str) -> dict[str, object]:
+            if dataset == "types":
+                raise SourceDatasetNotFoundError(dataset)
+            return original_schema(dataset)
+
+        monkeypatch.setattr(source, "schema", schema)
+        expected = ValueError
+    else:
+        original_records = source.records
+
+        def records(dataset: str) -> Iterable[Mapping[str, object]]:
+            if dataset == "types":
+                raise SourceDatasetNotFoundError(dataset)
+            return original_records(dataset)
+
+        monkeypatch.setattr(source, "records", records)
+        expected = SourceDatasetNotFoundError
+
+    with pytest.raises(expected, match="types"):
+        import_release(settings, source=source)
+    with open_static_snapshot(settings) as snapshot:
+        assert snapshot.generation_id == first.generation_id
+    failed = next(
+        report for report in list_import_reports(settings) if report.status == "failed"
+    )
+    assert failed.source_release_id == "later"
+    assert failed.error_message and "types" in failed.error_message
+
+
+def test_source_neutral_failure_and_cleanup_error_are_both_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Preserve both failures and keep the previous generation active."""
+    from pfmsoft.eve_argus.static import (
+        SourceDatasetNotFoundError,
+        import_from_source,
+    )
+
+    settings = get_settings(tmp_path)
+    first = import_release(settings, source=Source())
+    source = Source(release_id="later")
+    original_records = source.records
+
+    def records(dataset: str) -> Iterable[Mapping[str, object]]:
+        if dataset == "types":
+            raise SourceDatasetNotFoundError("missing types")
+        return original_records(dataset)
+
+    @contextmanager
+    def owned_source() -> Generator[Source]:
+        try:
+            yield source
+        finally:
+            raise OSError("cleanup failed")
+
+    monkeypatch.setattr(source, "records", records)
+    with pytest.raises(RuntimeError, match="missing types.*cleanup failed"):
+        import_from_source(settings, source=owned_source())
+    with open_static_snapshot(settings) as snapshot:
+        assert snapshot.generation_id == first.generation_id
+    failed = next(
+        report for report in list_import_reports(settings) if report.status == "failed"
+    )
+    assert failed.error_message == "missing types"
 
 
 def test_import_report_summaries_include_counts_without_individual_fallbacks(

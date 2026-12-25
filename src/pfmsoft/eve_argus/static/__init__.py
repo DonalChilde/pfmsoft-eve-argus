@@ -21,7 +21,6 @@ from pfmsoft.eve_argus.static.catalog import (
 )
 from pfmsoft.eve_argus.static.download import download_release_source
 from pfmsoft.eve_argus.static.importer import (
-    ReleaseSource,
     import_from_source,
     import_release,
 )
@@ -64,6 +63,10 @@ from pfmsoft.eve_argus.static.preflight import (
     check_source_schema,
 )
 from pfmsoft.eve_argus.static.read_snapshot import ArgusSnapshot, open_static_snapshot
+from pfmsoft.eve_argus.static.release_source import (
+    ReleaseSource,
+    SourceDatasetNotFoundError,
+)
 from pfmsoft.eve_argus.static.settings import StaticSettings
 from pfmsoft.eve_argus.static.source import (
     open_release_source,
@@ -105,6 +108,7 @@ __all__ = [
     "SchemaChange",
     "SchemaComparison",
     "SolarSystemRecord",
+    "SourceDatasetNotFoundError",
     "SchemaFieldChange",
     "SchemaPreflightReport",
     "SchemaTableChange",
