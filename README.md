@@ -65,6 +65,8 @@ The Python offline import API is `import_release(settings, source=source)` in
 for the source. The application must be stopped during import and restarted
 afterwards. Import stages and verifies a release database before registering
 it, completing its report and selecting it in one catalog transaction.
+Publication requires the staging and release directories to be on the same
+filesystem and support hard links. It never replaces an existing release file.
 
 Catalog reports retain dataset counts, fallback summary counts and every
 translation fallback. Failed publication preserves the previous active

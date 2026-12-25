@@ -653,7 +653,8 @@ def import_release(
                 if connection.execute("PRAGMA quick_check").fetchone()[0] != "ok":
                     raise ValueError("Static import database integrity check failed")
             paths.releases.mkdir(parents=True, exist_ok=True)
-            staging.rename(final)
+            final.hardlink_to(staging)
+            staging.unlink()
             final.chmod(0o444)
             with open_database(paths.catalog, read_only=False) as catalog:
                 catalog.execute(

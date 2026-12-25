@@ -74,6 +74,8 @@ depend on it.
   application databases for development tests.
 - Completed release files are immutable. Registration, activation and report
   completion share one catalog transaction; started reports commit separately.
+  Publication uses a no-replace hard link on the same filesystem so a
+  generation-ID collision cannot overwrite an existing file.
 - Failed attempts retain diagnostics. Explicit offline recovery marks
   interrupted reports as failed and lists staged and unregistered entries.
   Recovery preserves those files. Offline pruning removes one explicitly named
@@ -101,7 +103,7 @@ installing or synchronizing dependencies. `PROJECT-OVERVIEW.md` was absent in
 this session; use the repository instructions, manifest and maintained source.
 Keep temporary files in `dev/tmp`. Do not push.
 
-The last maintained regression run passed **1,479 tests**:
+The last maintained regression run passed **1,481 tests**:
 
 ```bash
 uv run --no-sync pytest -q \

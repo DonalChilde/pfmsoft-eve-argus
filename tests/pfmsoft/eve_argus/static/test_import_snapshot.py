@@ -5,6 +5,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from unittest.mock import Mock
+from uuid import UUID, uuid4
 
 import pytest
 from pfmsoft.eve_sd.errors import SdeError
@@ -631,6 +632,28 @@ def test_failed_import_preserves_active_and_retains_report(tmp_path: Path) -> No
     assert failed.error_message and "types" in failed.error_message
 
 
+def test_import_does_not_replace_existing_generation_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A generation-ID collision must not overwrite an immutable release."""
+    from pfmsoft.eve_argus.static import importer
+
+    settings = get_settings(tmp_path)
+    first = import_release(settings, source=Source())
+    before = first.database.read_bytes()
+    identifiers = iter((uuid4(), UUID(first.generation_id)))
+    monkeypatch.setattr(importer, "uuid4", lambda: next(identifiers))
+    changed = Source()
+    changed.data["types"][0]["name"] = {"en": "Replacement"}
+
+    with pytest.raises(FileExistsError):
+        import_release(settings, source=changed)
+    assert first.database.read_bytes() == before
+    with open_static_snapshot(settings) as snapshot:
+        assert snapshot.generation_id == first.generation_id
+        assert snapshot.type(34).name == "Mineral"
+
+
 @pytest.mark.parametrize(
     "statement",
     [
@@ -817,10 +840,10 @@ def test_file_publication_failure_keeps_staging_and_active(
     settings = get_settings(tmp_path)
     first = import_release(settings, source=Source())
 
-    def fail_rename(self: Path, target: Path) -> Path:
+    def fail_link(self: Path, target: Path) -> None:
         raise OSError("injected file publication failure")
 
-    monkeypatch.setattr(Path, "rename", fail_rename)
+    monkeypatch.setattr(Path, "hardlink_to", fail_link)
     with pytest.raises(OSError, match="injected file publication failure"):
         import_release(settings, source=Source())
     with open_static_snapshot(settings) as snapshot:
@@ -832,6 +855,32 @@ def test_file_publication_failure_keeps_staging_and_active(
     )
     assert failed.generation_id is None
     assert len(failed.fallbacks) == 48
+
+
+def test_staging_unlink_failure_preserves_both_entries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep both unregistered links visible when staging cleanup fails."""
+    from pfmsoft.eve_argus.static import recover_imports
+
+    settings = get_settings(tmp_path)
+    first = import_release(settings, source=Source())
+    paths = StaticSettings.from_application(settings)
+    original_unlink = Path.unlink
+
+    def fail_staging_unlink(self: Path, missing_ok: bool = False) -> None:
+        if self.parent == paths.staging:
+            raise OSError("injected staging unlink failure")
+        original_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", fail_staging_unlink)
+    with pytest.raises(OSError, match="injected staging unlink failure"):
+        import_release(settings, source=Source())
+    report = recover_imports(settings)
+    assert len(report.staging_entries) == 1
+    assert len(report.unregistered_entries) == 1
+    with open_static_snapshot(settings) as snapshot:
+        assert snapshot.generation_id == first.generation_id
 
 
 def test_source_read_failure_retains_partial_diagnostics(
