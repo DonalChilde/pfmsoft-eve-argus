@@ -14,6 +14,7 @@ Recent completed steps include:
 
 | Commit | Completed step |
 | --- | --- |
+| `75aca95` | Constrain source progress asset types |
 | `4165332` | Expose release source protocol from legacy adapter |
 | `2105e5c` | Share static source progress callback type |
 | `fff8118` | Test neutral progress in legacy static operations |
@@ -133,10 +134,11 @@ with the same dataset, asset type and completed/total fields for manifest
 downloads and Eve-SD-backed sources. The legacy SDK event is translated only
 inside the compatibility adapter. The CLI renders both source kinds through
 one progress handler, and `SourceProgressCallback` is defined once in the source
-contract. Source context managers are annotated with `ReleaseSource`, not their
-legacy implementation. Missing schema and record datasets from Eve-SD adapters
-are translated to `SourceDatasetNotFoundError`; direct Eve-SD errors from
-external/custom sources remain supported for compatibility.
+contract, with asset types restricted to `schema` and `jsonl`. Source context
+managers are annotated with `ReleaseSource`, not their legacy implementation.
+Missing schema and record datasets from Eve-SD adapters are translated to
+`SourceDatasetNotFoundError`; direct Eve-SD errors from external/custom sources
+remain supported for compatibility.
 
 Next, review legacy lifecycle command consolidation and the remaining direct
 legacy snapshot dependencies in application adapters. Preserve explicit
