@@ -164,6 +164,14 @@ class ArgusSnapshot:
         group_id = self.type(type_id, language=selected).market_group_id
         if group_id is None:
             return None
+        return self.market_group_path(group_id, language=selected)
+
+    def market_group_path(
+        self, group_id: int, *, language: Language | None = None
+    ) -> tuple[tuple[int, ...], tuple[str, ...]]:
+        """Read a group's precomputed root-to-leaf IDs and localized names."""
+        selected = self._resolve_language(language)
+        self.market_group(group_id, language=selected)
         rows = tuple(
             self._connection.execute(
                 "SELECT p.ancestor_group_id, l.name FROM market_group_paths p "
@@ -174,8 +182,29 @@ class ArgusSnapshot:
             )
         )
         if not rows:
-            raise ValueError(f"Missing derived market path for type {type_id}")
+            raise ValueError(f"Missing derived market path for group {group_id}")
         return tuple(row[0] for row in rows), tuple(row[1] for row in rows)
+
+    def market_group_type_ids(
+        self, group_id: int, *, descendants: bool = False
+    ) -> tuple[int, ...]:
+        """Read sorted published IDs for a group, optionally including descendants."""
+        self._check()
+        if type(descendants) is not bool:
+            raise ValueError("descendants must be bool")
+        self.market_group(group_id)
+        if descendants:
+            query = (
+                "SELECT t.type_id FROM types t JOIN market_group_paths p "
+                "ON p.market_group_id=t.market_group_id "
+                "WHERE p.ancestor_group_id=? AND t.published=1 ORDER BY t.type_id"
+            )
+        else:
+            query = (
+                "SELECT type_id FROM types WHERE market_group_id=? "
+                "AND published=1 ORDER BY type_id"
+            )
+        return tuple(row[0] for row in self._connection.execute(query, (group_id,)))
 
 
 @contextmanager

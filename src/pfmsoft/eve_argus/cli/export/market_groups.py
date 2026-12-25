@@ -21,7 +21,9 @@ from pfmsoft.eve_argus.cli.export._helpers import (
 from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
 from pfmsoft.eve_argus.eve_sde_msgspec import converters
 from pfmsoft.eve_argus.eve_sde_msgspec.models import Localized
+from pfmsoft.eve_argus.models.types import Language
 from pfmsoft.eve_argus.settings import EveArgusSettings
+from pfmsoft.eve_argus.static.read_snapshot import open_static_snapshot
 from pfmsoft.eve_argus.static.snapshot import open_snapshot
 
 logger = logging.getLogger(__name__)
@@ -53,6 +55,20 @@ def market_groups(
     quiet: Annotated[
         bool, typer.Option("--quiet", help="Suppress success messages, not errors.")
     ] = False,
+    argus_static: Annotated[
+        bool,
+        typer.Option(
+            "--argus-static",
+            help="Read the active Argus-owned generation; never fall back to Eve-SD.",
+        ),
+    ] = False,
+    language: Annotated[
+        Language | None,
+        typer.Option(
+            "--language",
+            help="Language for --argus-static; defaults to the captured application setting.",
+        ),
+    ] = None,
 ) -> None:
     """Export all market groups from the configured Argus static database, offline."""
     settings = get_eve_argus_settings_from_context(ctx)
@@ -62,8 +78,17 @@ def market_groups(
             destination=to,
             overwrite=overwrite,
             messenger=Console(stderr=True, quiet=quiet),
+            argus_static=argus_static,
+            language=language,
         )
-    except (OSError, sqlite3.Error, SdeError, ValueError) as error:
+    except (
+        OSError,
+        sqlite3.Error,
+        SdeError,
+        ValueError,
+        LookupError,
+        RuntimeError,
+    ) as error:
         logger.error("Market-group export failed: %s", error)
         Console(stderr=True).print(f"Error: {error}", markup=False)
         raise typer.Exit(code=1) from error
@@ -75,40 +100,40 @@ def _export_market_groups(
     destination: Path,
     overwrite: bool,
     messenger: Console,
+    argus_static: bool = False,
+    language: Language | None = None,
 ) -> None:
     """Read and render the whole dataset before writing either output file."""
     check_destination(destination)
-    with open_snapshot(settings) as snapshot:
-        release_id = snapshot.release_id
-        derived = snapshot.market_groups()
-        groups = snapshot.records("marketGroups", converter=converters.marketGroups)
-        if {record.marketGroupID for _, record in groups} != derived.keys():
-            raise ValueError(
-                f"Derived market groups do not match release {release_id}. "
-                "Fix the derived data or roll back to a compatible retained release."
-            )
-        dataset = {
-            record.marketGroupID: _ExportMarketGroup(
-                market_group_id=record.marketGroupID,
-                description=(
-                    record.description.en
-                    if isinstance(record.description, Localized)
-                    else "NOT_DEFINED"
-                ),
-                has_types=record.hasTypes,
-                icon_id=record.iconID if isinstance(record.iconID, int) else None,
-                int_path=derived[record.marketGroupID].path_ids,
-                name=record.name.en,
-                parent_group_id=(
-                    record.parentGroupID
-                    if isinstance(record.parentGroupID, int)
-                    else None
-                ),
-                str_path=derived[record.marketGroupID].path_names,
-                types=derived[record.marketGroupID].type_ids,
-            )
-            for _, record in groups
-        }
+    if argus_static:
+        with open_static_snapshot(settings) as argus_snapshot:
+            release_id = argus_snapshot.release_id
+            dataset: dict[int, _ExportMarketGroup] = {}
+            for group_id, record in argus_snapshot.market_groups(
+                language=language
+            ).items():
+                path_ids, path_names = argus_snapshot.market_group_path(
+                    group_id, language=language
+                )
+                dataset[group_id] = _ExportMarketGroup(
+                    market_group_id=group_id,
+                    description=(
+                        "NOT_DEFINED"
+                        if record.description is None
+                        else record.description
+                    ),
+                    has_types=record.has_types,
+                    icon_id=record.icon_id,
+                    int_path=path_ids,
+                    name=record.name,
+                    parent_group_id=record.parent_group_id,
+                    str_path=path_names,
+                    types=argus_snapshot.market_group_type_ids(group_id),
+                )
+    else:
+        if language is not None:
+            raise ValueError("--language requires --argus-static")
+        release_id, dataset = _load_legacy_market_groups(settings)
     paths = [
         destination / f"market-groups-release-{release_id}.{suffix}"
         for suffix in ("json", "csv")
@@ -143,3 +168,40 @@ def _export_market_groups(
         overwrite=overwrite,
         messenger=messenger,
     )
+
+
+def _load_legacy_market_groups(
+    settings: EveArgusSettings,
+) -> tuple[str, dict[int, _ExportMarketGroup]]:
+    with open_snapshot(settings) as snapshot:
+        release_id = snapshot.release_id
+        derived = snapshot.market_groups()
+        groups = snapshot.records("marketGroups", converter=converters.marketGroups)
+        if {record.marketGroupID for _, record in groups} != derived.keys():
+            raise ValueError(
+                f"Derived market groups do not match release {release_id}. "
+                "Fix the derived data or roll back to a compatible retained release."
+            )
+        dataset = {
+            record.marketGroupID: _ExportMarketGroup(
+                market_group_id=record.marketGroupID,
+                description=(
+                    record.description.en
+                    if isinstance(record.description, Localized)
+                    else "NOT_DEFINED"
+                ),
+                has_types=record.hasTypes,
+                icon_id=record.iconID if isinstance(record.iconID, int) else None,
+                int_path=derived[record.marketGroupID].path_ids,
+                name=record.name.en,
+                parent_group_id=(
+                    record.parentGroupID
+                    if isinstance(record.parentGroupID, int)
+                    else None
+                ),
+                str_path=derived[record.marketGroupID].path_names,
+                types=derived[record.marketGroupID].type_ids,
+            )
+            for _, record in groups
+        }
+        return release_id, dataset

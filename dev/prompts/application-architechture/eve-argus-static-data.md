@@ -70,9 +70,20 @@ in the new import command.
 CLI validation: 72 targeted tests passed, including the new commands, old
 static CLI, bootstrap and importer tests. Targeted lint and type checks passed.
 
-Next: migrate a bounded caller group to Argus-owned queries. Independent
-changelog-first schema preflight, remaining lifecycle operations, retention,
-recovery and removal of the old snapshot remain pending.
+**2026-12-25: first caller migration implemented.** Market-group export now
+offers `--argus-static` and an optional `--language` override. It reads only the
+active Argus generation, keeps existing JSON/CSV shapes and never falls back
+to Eve-SD. Legacy export remains the default during this bounded migration.
+Remove the migration flag when the remaining callers have migrated.
+
+The snapshot now exposes `market_group_path()` and
+`market_group_type_ids(descendants=False)`. Both use stored relationships.
+Published memberships can include descendants without loading type records.
+Type-path lookup delegates to the group-path query.
+
+Next: implement independent changelog-first schema preflight, then continue
+caller migration. Remaining lifecycle operations, retention, recovery and
+removal of the old snapshot remain pending.
 
 This prompt defines the first implementation slice from the architecture work
 in

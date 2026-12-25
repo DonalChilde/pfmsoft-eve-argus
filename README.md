@@ -86,7 +86,20 @@ source database. Read commands do not initialize a missing catalog.
 
 **Migration in progress:** the old `static create`, `sync`, `rollback`, `reset`
 and `releases` commands still manage the legacy Eve-SD-backed workflow.
-Existing CLI commands and reports still use the Eve-SD-backed snapshot.
+Most callers still use the Eve-SD-backed snapshot. Market-group export offers
+an explicit Argus-only path:
+
+```bash
+uv run eve-argus export market-groups --argus-static --to ./dev/tmp/market-groups
+uv run eve-argus export market-groups --argus-static --language de --to ./dev/tmp/market-groups-de
+```
+
+This path preserves JSON/CSV fields and uses imported translations, stored
+market paths and direct published-type memberships. Omit `--language` to use
+the application setting. Missing Argus storage is an error, not a request to
+fall back to Eve-SD. Without `--argus-static`, export retains its old behavior;
+the migration flag is temporary until all callers use Argus storage.
+
 See the [static implementation plan](dev/prompts/application-architechture/eve-argus-static-data.md)
 for the current boundary and next steps.
 

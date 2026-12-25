@@ -12,11 +12,174 @@ from typer.testing import CliRunner
 
 from pfmsoft.eve_argus.cli import app
 from pfmsoft.eve_argus.eve_sde_msgspec.models import Localized, MarketGroupsRecord
-from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings
+from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings, get_settings
 from pfmsoft.eve_argus.static.derived_market_groups import DerivedMarketGroup
+from pfmsoft.eve_argus.static.importer import import_release
+from pfmsoft.eve_argus.static.metadata import supported_schemas
+from pfmsoft.eve_argus.static.read_snapshot import open_static_snapshot
 from pfmsoft.eve_argus.static.snapshot import StaticSnapshot
+from pfmsoft.eve_argus.static.source import SdeReleaseSource
 
 RELEASE = "20260102T000000Z"
+
+
+@pytest.fixture
+def argus_settings(tmp_path: Path) -> EveArgusSettings:
+    """Import a controlled source into isolated Argus-owned release storage."""
+    settings = get_settings(tmp_path)
+    source = Mock(spec=SdeReleaseSource)
+    source.release_id = RELEASE
+    source.build_number = 5
+    source.tenant = "tranquility"
+    source.schema.side_effect = supported_schemas().__getitem__
+    source.records.side_effect = {
+        "marketGroups": [
+            {
+                "marketGroupID": 4,
+                "hasTypes": False,
+                "name": {"en": "Ships", "de": "Schiffe"},
+            },
+            {
+                "marketGroupID": 9,
+                "parentGroupID": 4,
+                "hasTypes": True,
+                "name": {"en": 'Frigates, "café"', "de": "Fregatten"},
+                "description": {"en": "Description"},
+            },
+        ],
+        "types": [
+            {
+                "typeID": 587,
+                "groupID": 1,
+                "marketGroupID": 9,
+                "published": True,
+                "name": {"en": "A"},
+            },
+            {
+                "typeID": 588,
+                "groupID": 1,
+                "marketGroupID": 9,
+                "published": False,
+                "name": {"en": "B"},
+            },
+            {"typeID": 589, "groupID": 1, "published": True, "name": {"en": "C"}},
+        ],
+    }.__getitem__
+    import_release(settings, source=source)
+    return settings
+
+
+def test_argus_export_preserves_shape_and_localizes_paths(
+    argus_settings: EveArgusSettings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Read only Argus storage and retain the established JSON/CSV contracts."""
+    legacy = Mock(side_effect=AssertionError("Legacy source must not be opened"))
+    monkeypatch.setattr(
+        "pfmsoft.eve_argus.cli.export.market_groups.open_snapshot", legacy
+    )
+    destination = tmp_path / "output"
+    result = CliRunner().invoke(
+        app,
+        [
+            "export",
+            "market-groups",
+            "--argus-static",
+            "--language",
+            "de",
+            "--to",
+            str(destination),
+            "--quiet",
+        ],
+        obj={SETTINGS_KEY: argus_settings},
+    )
+    assert result.exit_code == 0, result.output
+    assert result.output == ""
+    legacy.assert_not_called()
+    dataset = json.loads(
+        (destination / f"market-groups-release-{RELEASE}.json").read_text("utf-8")
+    )
+    assert dataset["4"]["name"] == "Schiffe"
+    assert dataset["4"]["description"] == "NOT_DEFINED"
+    assert dataset["4"]["types"] == []
+    assert dataset["9"]["str_path"] == ["Schiffe", "Fregatten"]
+    assert dataset["9"]["int_path"] == [4, 9]
+    assert dataset["9"]["description"] == "Description"
+    assert dataset["9"]["types"] == [587]
+    with (destination / f"market-groups-release-{RELEASE}.csv").open(
+        encoding="utf-8", newline=""
+    ) as stream:
+        rows = list(csv.DictReader(stream))
+    assert rows[1]["str_path"] == "Schiffe/Fregatten"
+    assert json.loads(rows[1]["types"]) == [587]
+    assert not argus_settings.argus_dynamic_database.exists()
+    assert (
+        not argus_settings.eve_link_settings.eve_sd_settings.sde_database_file.exists()
+    )
+
+
+def test_argus_market_group_queries_include_descendants(
+    argus_settings: EveArgusSettings,
+) -> None:
+    """Return published direct/descendant memberships, not unpublished or ungrouped IDs."""
+    with open_static_snapshot(argus_settings) as snapshot:
+        assert snapshot.market_group_path(9, language="de") == (
+            (4, 9),
+            ("Schiffe", "Fregatten"),
+        )
+        assert snapshot.market_group_type_ids(4) == ()
+        assert snapshot.market_group_type_ids(4, descendants=True) == (587,)
+        assert snapshot.market_group_type_ids(9) == (587,)
+        assert snapshot.published_type_ids() == (587, 589)
+        with pytest.raises(LookupError, match="999"):
+            snapshot.market_group_path(999)
+        with pytest.raises(LookupError, match="999"):
+            snapshot.market_group_type_ids(999)
+
+
+def test_argus_export_does_not_fall_back_when_catalog_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Never query Eve-SD or create output after selecting unavailable Argus storage."""
+    settings = get_settings(tmp_path)
+    legacy = Mock(side_effect=AssertionError("No legacy fallback"))
+    monkeypatch.setattr(
+        "pfmsoft.eve_argus.cli.export.market_groups.open_snapshot", legacy
+    )
+    destination = tmp_path / "output"
+    result = CliRunner().invoke(
+        app,
+        ["export", "market-groups", "--argus-static", "--to", str(destination)],
+        obj={SETTINGS_KEY: settings},
+    )
+    assert result.exit_code == 1
+    assert "Static catalog" in result.stderr
+    assert not destination.exists()
+    legacy.assert_not_called()
+
+
+def test_language_option_requires_argus_storage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Do not accept a language override that the legacy source cannot honor."""
+    snapshot = Mock()
+    monkeypatch.setattr(
+        "pfmsoft.eve_argus.cli.export.market_groups.open_snapshot", snapshot
+    )
+    result = CliRunner().invoke(
+        app,
+        [
+            "export",
+            "market-groups",
+            "--language",
+            "de",
+            "--to",
+            str(tmp_path / "output"),
+        ],
+        obj={SETTINGS_KEY: get_settings(tmp_path)},
+    )
+    assert result.exit_code == 1
+    assert "--language requires --argus-static" in result.stderr
+    snapshot.assert_not_called()
 
 
 @pytest.fixture
