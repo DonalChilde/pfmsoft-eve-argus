@@ -52,11 +52,13 @@ prices = importlib.import_module("pfmsoft.eve_argus.reports.price_summaries")
 station = importlib.import_module("pfmsoft.eve_argus.reports.station_trades")
 hub = importlib.import_module("pfmsoft.eve_argus.reports.hub_trades")
 blueprints = importlib.import_module("pfmsoft.eve_argus.reports.corp_blueprints")
+jobs = importlib.import_module("pfmsoft.eve_argus.reports.corp_industry_jobs")
 get_type_hints(history.collect_history_summary_report)
 get_type_hints(prices.collect_price_summaries)
 get_type_hints(station.collect_station_trades)
 get_type_hints(hub.collect_hub_trades)
 get_type_hints(blueprints.collect_corporation_blueprints_report)
+get_type_hints(jobs.collect_corporation_jobs_report)
 """
     result = subprocess.run(
         [sys.executable, "-c", script], capture_output=True, text=True, check=False

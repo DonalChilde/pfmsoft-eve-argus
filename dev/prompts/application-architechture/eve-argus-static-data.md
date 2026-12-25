@@ -55,8 +55,8 @@ batch `market_group_paths()` query for all or selected groups.
 Shared path resolution no longer imports the legacy generated-model adapter;
 the legacy module re-exports it for compatibility.
 History and price summary, station and hub trade, and corporation blueprint
-collectors no longer import generated Eve-SD models. They accept legacy records
-through structural protocols until the cutover.
+and jobs collectors no longer import generated Eve-SD models. They accept
+legacy records through structural protocols until the cutover.
 History summaries, price summaries, planetary operations, corporation jobs,
 corporation blueprints, station trades, hub trades, scrapmetal, industry inputs
 and market-history selection pass native market paths directly on the Argus

@@ -4,6 +4,7 @@ import logging
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from math import ceil
+from typing import Protocol
 
 from pfmsoft.eve_link import EsiFailure, EsiResult, EveLink
 from whenever import Instant
@@ -18,13 +19,10 @@ from pfmsoft.eve_argus.esi.models import (
     PostUniverseNamesCategory,
     PostUniverseNamesDetail,
 )
-from pfmsoft.eve_argus.eve_sde_msgspec.models import (
-    IndustryActivitiesRecord,
-    TypesRecord,
-)
 from pfmsoft.eve_argus.models.types import Language
 from pfmsoft.eve_argus.static.market_paths import (
     DerivedMarketGroup,
+    LegacyNamedMarketType,
     resolve_market_path,
 )
 from pfmsoft.eve_argus.static.models import (
@@ -32,6 +30,21 @@ from pfmsoft.eve_argus.static.models import (
     MarketGroupPath,
     TypeRecord,
 )
+
+
+class LegacyIndustryActivity(Protocol):
+    """Fields used from a legacy industry activity."""
+
+    @property
+    def activityID(self) -> int:
+        """Activity ID."""
+        ...
+
+    @property
+    def name(self) -> str:
+        """Activity name."""
+        ...
+
 
 logger = logging.getLogger(__name__)
 
@@ -140,11 +153,9 @@ def _location_name(
 async def collect_corporation_jobs_report(
     *,
     jobs: CorporationIndustryJobsDataset,
-    types: Mapping[int, TypesRecord | TypeRecord],
+    types: Mapping[int, LegacyNamedMarketType | TypeRecord],
     market_groups: Mapping[int, DerivedMarketGroup | MarketGroupPath],
-    industry_activities: Mapping[
-        int, IndustryActivitiesRecord | IndustryActivityRecord
-    ],
+    industry_activities: Mapping[int, LegacyIndustryActivity | IndustryActivityRecord],
     static_release_id: str,
     esi_link: EveLink,
     generated_at: Instant,
