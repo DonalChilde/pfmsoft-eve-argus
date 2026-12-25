@@ -15,6 +15,7 @@ from pfmsoft.eve_link import initialize_settings as initialize_eve_link_settings
 from typer import get_app_dir
 
 from pfmsoft.eve_argus import __app_name__, __url__, __version__
+from pfmsoft.eve_argus.models.types import Language
 from pfmsoft.eve_argus.snippets.toml_config import initialize_config, load_config
 from pfmsoft.eve_argus.snippets.user_agent import HostIdentity, build_user_agent
 
@@ -50,6 +51,7 @@ class ApplicationConfig(
     """User-editable Argus configuration; eve-link owns its scheduler settings."""
 
     log_level: LogLevel = "INFO"
+    language: Language = "en"
     compatibility_date: str | None = None
     default_ids: DefaultIdsConfig = msgspec.field(default_factory=DefaultIdsConfig)
 
@@ -65,6 +67,7 @@ class EveArgusSettings:
     market_history_database: Path
     eve_link_settings: EveLinkSettings
     log_level: LogLevel = "INFO"
+    language: Language = "en"
     compatibility_date: str | None = None
     character_id: int | None = None
     corporation_id: int | None = None
@@ -125,6 +128,7 @@ def get_settings(application_directory: str | Path | None = None) -> EveArgusSet
         market_history_database=directory / "market-history-db.sqlite",
         eve_link_settings=get_eve_link_settings(directory / "eve_link"),
         log_level=config.log_level,
+        language=config.language,
         compatibility_date=config.compatibility_date,
         character_id=config.default_ids.character_id,
         corporation_id=config.default_ids.corporation_id,

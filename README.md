@@ -9,6 +9,11 @@ process environment, `.env.dev`, `.env`, then the platform default. Empty or
 bare directory values are rejected. Other settings belong in `config.toml`
 inside the selected directory.
 
+The application language is configured with `language = "en"` and defaults to
+English. Supported values are `en`, `de`, `fr`, `ja`, `ru`, `zh`, `es`, and `ko`.
+The Argus-owned static package uses this setting for localized queries; the
+existing report and Eve-Link request paths are not yet migrated to it.
+
 Settings resolution does not create files. CLI startup initializes missing
 configuration and logging directories without replacing existing config or
 opening data databases. `--help` and `--version` bypass initialization.

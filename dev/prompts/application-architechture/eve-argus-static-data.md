@@ -4,6 +4,20 @@
 
 **Active implementation plan.**
 
+### Implementation progress
+
+**2026-12-25: foundations implemented.** The first slice now has Argus record
+models, application language configuration, side-effect-free static paths,
+typed release/catalog SQL, packaged official baseline schemas, structural
+schema comparison and import-time translation preparation.
+
+The existing Eve-SD-backed snapshot and CLI remain in place. The new database
+foundation does not change their storage or automatically import local data.
+
+Foundation validation: 11 focused/static-bootstrap tests passed. Targeted
+lint and type checks passed, and packaged schemas match the local official
+release `20261217T111834Z`, build `3857798`.
+
 This prompt defines the first implementation slice from the architecture work
 in
 [`application-architecture.md`](application-architecture.md).

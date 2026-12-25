@@ -1,4 +1,5 @@
 log_level = "INFO"
+language = "en"
 
 # Optional default_ids: character_id, corporation_id, and credential_name.
 # ESI scheduling is configured in eve_link/config.toml.

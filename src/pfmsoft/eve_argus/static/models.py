@@ -1,0 +1,76 @@
+"""Argus static records and import diagnostics."""
+
+from dataclasses import dataclass
+from typing import Literal
+
+from pfmsoft.eve_argus.models.types import Language
+
+LANGUAGES: tuple[Language, ...] = ("en", "de", "fr", "ja", "ru", "zh", "es", "ko")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class MarketGroupRecord:
+    """One localized market-group source record."""
+
+    market_group_id: int
+    name: str
+    has_types: bool
+    description: str | None = None
+    icon_id: int | None = None
+    parent_group_id: int | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TypeRecord:
+    """One localized type source record, preserving absent optional values."""
+
+    type_id: int
+    group_id: int
+    name: str
+    base_price: float | None = None
+    capacity: float | None = None
+    description: str | None = None
+    faction_id: int | None = None
+    graphic_id: int | None = None
+    icon_id: int | None = None
+    is_dynamic_type: bool | None = None
+    is_repackable: bool | None = None
+    market_group_id: int | None = None
+    mass: float | None = None
+    meta_group_id: int | None = None
+    meta_level: int | None = None
+    packaged_volume: float | None = None
+    portion_size: int | None = None
+    published: bool | None = None
+    race_id: int | None = None
+    radius: float | None = None
+    ship_tree_group_id: int | None = None
+    sound_id: int | None = None
+    tech_level: int | None = None
+    variation_parent_type_id: int | None = None
+    volume: float | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TranslationFallback:
+    """One import-time replacement of a missing requested translation."""
+
+    dataset: str
+    record_key: str
+    field_path: str
+    requested_language: Language
+    outcome: Literal["english", "undefined"]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SchemaComparison:
+    """Structural schema comparison against the packaged application baseline."""
+
+    matched: tuple[str, ...]
+    changed: tuple[str, ...]
+    missing: tuple[str, ...]
+
+    @property
+    def compatible(self) -> bool:
+        """Indicate whether every supported schema matches."""
+        return not self.changed and not self.missing

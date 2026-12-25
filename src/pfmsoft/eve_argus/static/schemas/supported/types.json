@@ -1,0 +1,51 @@
+{
+  "$defs": {
+    "Localized": {
+      "additionalProperties": false,
+      "properties": {
+        "de": {"type": "string"},
+        "en": {"type": "string"},
+        "es": {"type": "string"},
+        "fr": {"type": "string"},
+        "ja": {"type": "string"},
+        "ko": {"type": "string"},
+        "ru": {"type": "string"},
+        "zh": {"type": "string"}
+      },
+      "required": ["en"],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "basePrice": {"format": "double", "type": "number"},
+    "capacity": {"format": "double", "type": "number"},
+    "description": {"$ref": "#/$defs/Localized"},
+    "factionID": {"format": "int32", "type": "integer"},
+    "graphicID": {"format": "int32", "type": "integer"},
+    "groupID": {"format": "int32", "type": "integer"},
+    "iconID": {"format": "int32", "type": "integer"},
+    "isDynamicType": {"type": "boolean"},
+    "isRepackable": {"type": "boolean"},
+    "marketGroupID": {"format": "int32", "type": "integer"},
+    "mass": {"format": "double", "type": "number"},
+    "metaGroupID": {"format": "int32", "type": "integer"},
+    "metaLevel": {"format": "int32", "type": "integer"},
+    "name": {"$ref": "#/$defs/Localized"},
+    "packagedVolume": {"format": "double", "type": "number"},
+    "portionSize": {"format": "int32", "type": "integer"},
+    "published": {"type": "boolean"},
+    "raceID": {"format": "int32", "type": "integer"},
+    "radius": {"format": "double", "type": "number"},
+    "shipTreeGroupID": {"format": "int32", "type": "integer"},
+    "soundID": {"format": "int32", "type": "integer"},
+    "techLevel": {"format": "int32", "type": "integer"},
+    "typeID": {"format": "int32", "type": "integer"},
+    "variationParentTypeID": {"format": "int32", "type": "integer"},
+    "volume": {"format": "double", "type": "number"}
+  },
+  "required": ["typeID", "groupID", "name"],
+  "type": "object",
+  "x-sde-key": "typeID"
+}

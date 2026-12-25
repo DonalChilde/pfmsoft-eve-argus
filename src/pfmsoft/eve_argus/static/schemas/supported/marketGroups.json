@@ -1,0 +1,32 @@
+{
+  "$defs": {
+    "Localized": {
+      "additionalProperties": false,
+      "properties": {
+        "de": {"type": "string"},
+        "en": {"type": "string"},
+        "es": {"type": "string"},
+        "fr": {"type": "string"},
+        "ja": {"type": "string"},
+        "ko": {"type": "string"},
+        "ru": {"type": "string"},
+        "zh": {"type": "string"}
+      },
+      "required": ["en"],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "description": {"$ref": "#/$defs/Localized"},
+    "hasTypes": {"type": "boolean"},
+    "iconID": {"format": "int32", "type": "integer"},
+    "marketGroupID": {"format": "int32", "type": "integer"},
+    "name": {"$ref": "#/$defs/Localized"},
+    "parentGroupID": {"format": "int32", "type": "integer"}
+  },
+  "required": ["marketGroupID", "hasTypes", "name"],
+  "type": "object",
+  "x-sde-key": "marketGroupID"
+}
