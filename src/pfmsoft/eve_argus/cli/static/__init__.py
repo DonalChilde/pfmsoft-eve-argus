@@ -17,10 +17,10 @@ from pfmsoft.eve_argus.static import (
     SUPPORTED_DATASETS,
     SUPPORTED_SDE_BUILD_NUMBER,
     SUPPORTED_SDE_RELEASE_ID,
-    ReleaseSource,
     active_generation,
     check_active_schema,
     check_source_schema,
+    download_release_source,
     import_from_source,
     import_report,
     import_report_summary,
@@ -33,7 +33,6 @@ from pfmsoft.eve_argus.static import (
     prune_generation,
     recover_imports,
     select_release,
-    temporary_release_source,
     validate_generation,
 )
 
@@ -312,15 +311,10 @@ def _require_offline(offline: bool) -> None:
     )
 
 
-@contextmanager
-def _download_import_source(tenant: str) -> Generator[ReleaseSource]:
-    with (
-        release_source(tenant, directory=None) as downloaded,
-        temporary_release_source(
-            tenant=tenant, source=downloaded, progress=show_download_progress
-        ) as selected,
-    ):
-        yield selected
+def _show_import_download_progress(
+    dataset: str, asset: str, completed: int, total: int
+) -> None:
+    typer.echo(f"[{completed}/{total}] {dataset} ({asset})", err=True)
 
 
 @app.command("import")
@@ -332,7 +326,7 @@ def import_static(
         bool,
         typer.Option(
             "--download",
-            help="Download the latest release to a temporary source database.",
+            help="Download required schemas and datasets from the latest release.",
         ),
     ] = False,
     offline: OfflineOption = False,
@@ -352,7 +346,9 @@ def import_static(
         settings = get_eve_argus_settings_from_context(ctx)
         if download:
             tenant = settings.eve_link_settings.eve_sd_settings.default_tenant
-            selected = _download_import_source(tenant)
+            selected = download_release_source(
+                tenant=tenant, progress=_show_import_download_progress
+            )
         else:
             database = (
                 settings.eve_link_settings.eve_sd_settings.sde_database_file

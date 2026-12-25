@@ -1,9 +1,11 @@
 """Tests for explicit offline commands over Argus-owned static databases."""
 
+import gzip
 import json
 from collections.abc import Callable
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
@@ -11,11 +13,11 @@ from unittest.mock import Mock, patch
 import pytest
 from pfmsoft.eve_sd import SdeDatabase
 from pfmsoft.eve_sd.errors import DatasetNotFoundError
-from pfmsoft.eve_sd.models import DownloadProgress
 from typer.testing import CliRunner
 
 from pfmsoft.eve_argus.cli import app
 from pfmsoft.eve_argus.settings import SETTINGS_KEY, get_settings
+from pfmsoft.eve_argus.static.download import DownloadProgress
 from pfmsoft.eve_argus.static.metadata import SUPPORTED_DATASETS, supported_schemas
 from pfmsoft.eve_argus.static.models import LANGUAGES
 from pfmsoft.eve_argus.static.settings import StaticSettings
@@ -118,6 +120,44 @@ def _local_release(
     return directory
 
 
+def _mock_downloads(
+    monkeypatch: pytest.MonkeyPatch,
+    releases: tuple[Path, ...],
+    *,
+    compressed: bool = True,
+) -> list[str]:
+    from urllib.request import Request
+
+    pending = iter(releases)
+    selected = releases[0]
+    requests: list[str] = []
+
+    class Response(BytesIO):
+        def __init__(self, content: bytes, url: str) -> None:
+            super().__init__(gzip.compress(content) if compressed else content)
+            self.url = url
+            self.headers = {"Content-Encoding": "gzip"} if compressed else {}
+
+        def geturl(self) -> str:
+            return self.url
+
+    def open_url(request: Request, *, timeout: float) -> Response:
+        nonlocal selected
+        url = request.full_url
+        requests.append(url)
+        if url.endswith("/latest/"):
+            selected = next(pending)
+            path = selected / f"{selected.name}-manifest.json"
+        elif url.endswith(".schema.json"):
+            path = selected / "schemas" / url.rsplit("/", 1)[-1]
+        else:
+            path = selected / "data" / url.rsplit("/", 1)[-1]
+        return Response(path.read_bytes(), url)
+
+    monkeypatch.setattr("pfmsoft.eve_argus.static.download.urlopen", open_url)
+    return requests
+
+
 def test_real_source_upgrade_preserves_active_generation_on_schema_mismatch(
     tmp_path: Path,
 ) -> None:
@@ -181,6 +221,253 @@ def test_real_source_upgrade_preserves_active_generation_on_schema_mismatch(
     assert not settings.argus_dynamic_database.exists()
 
 
+def test_direct_download_checks_schemas_before_downloading_datasets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Use one manifest, reject incompatible schemas, and retain the prior release."""
+    from pfmsoft.eve_argus.static import list_import_reports, open_static_snapshot
+
+    settings = get_settings(tmp_path / "application")
+    first = _local_release(
+        tmp_path, release="20261217T111834Z", build=3857798, name="Original"
+    )
+    manifest_path = first / f"{first.name}-manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["tables"]["unusedDataset"] = {"otherFormat": {}}
+    manifest_path.write_text(json.dumps(manifest))
+    incompatible = _local_release(
+        tmp_path,
+        release="20261218T111834Z",
+        build=3857799,
+        name="Unsupported",
+        incompatible=True,
+    )
+    requests = _mock_downloads(monkeypatch, (first, incompatible))
+    monkeypatch.setattr(
+        "pfmsoft.eve_argus.static.source.SdeDatabase.create",
+        Mock(side_effect=AssertionError("Eve-SD database created")),
+    )
+    runner = CliRunner()
+    args = ["static", "import", "--download", "--offline"]
+    imported = runner.invoke(app, args, obj={SETTINGS_KEY: settings})
+    assert imported.exit_code == 0, (imported.output, imported.exception)
+    generation_id = json.loads(imported.stdout)["generation_id"]
+    assert requests[0].endswith("/tranquility/latest/")
+    assert all(url.endswith(".schema.json") for url in requests[1:11])
+    assert len(requests) == 21
+    requests.clear()
+    rejected = runner.invoke(app, args, obj={SETTINGS_KEY: settings})
+    assert rejected.exit_code == 1
+    assert "types" in rejected.stderr
+    assert "update Eve Argus" in rejected.stderr
+    assert len(requests) == 11
+    assert all(url.endswith(".schema.json") for url in requests[1:])
+    with open_static_snapshot(settings) as snapshot:
+        assert snapshot.generation_id == generation_id
+        assert snapshot.type(34).name == "Original"
+    assert len(list_import_reports(settings)) == 2
+    assert not settings.eve_link_settings.eve_sd_settings.sde_database_file.exists()
+    assert not settings.argus_dynamic_database.exists()
+
+
+def test_direct_download_invalid_record_keeps_active_generation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Report a malformed JSONL record and remove the temporary source."""
+    from pfmsoft.eve_argus.static import (
+        active_generation,
+        import_release,
+        list_import_reports,
+    )
+
+    settings = get_settings(tmp_path / "application")
+    previous = import_release(settings, source=_source())
+    release = _local_release(
+        tmp_path, release="20261217T111834Z", build=3857798, name="Original"
+    )
+    (release / "data" / "types.jsonl").write_text('{"typeID":\n')
+    _mock_downloads(monkeypatch, (release,))
+    temporary_paths: list[Path] = []
+
+    def temporary_directory(*, prefix: str) -> TemporaryDirectory[str]:
+        directory = TemporaryDirectory(prefix=prefix, dir=tmp_path)
+        temporary_paths.append(Path(directory.name))
+        return directory
+
+    monkeypatch.setattr(
+        "pfmsoft.eve_argus.static.download.TemporaryDirectory", temporary_directory
+    )
+    result = CliRunner().invoke(
+        app,
+        ["static", "import", "--download", "--offline"],
+        obj={SETTINGS_KEY: settings},
+    )
+    assert result.exit_code == 1
+    assert "types record at line 1" in result.stderr
+    assert active_generation(settings).generation_id == previous.generation_id
+    assert len(temporary_paths) == 1
+    assert not temporary_paths[0].exists()
+    assert any(report.status == "failed" for report in list_import_reports(settings))
+
+
+def test_direct_download_retries_failed_dataset_and_preserves_generation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed data transfer leaves a failed report and no partial generation."""
+    from urllib.error import URLError
+    from urllib.request import Request
+
+    from pfmsoft.eve_argus.static import (
+        active_generation,
+        download,
+        import_release,
+        list_import_reports,
+    )
+
+    settings = get_settings(tmp_path / "application")
+    previous = import_release(settings, source=_source())
+    release = _local_release(
+        tmp_path, release="20261217T111834Z", build=3857798, name="Original"
+    )
+    _mock_downloads(monkeypatch, (release,))
+    original = download.urlopen
+    attempts: list[str] = []
+
+    def interrupted(request: Request, *, timeout: float) -> object:
+        if request.full_url.endswith("/types.jsonl"):
+            attempts.append(request.full_url)
+            raise URLError("network interrupted")
+        return original(request, timeout=timeout)
+
+    monkeypatch.setattr(download, "urlopen", interrupted)
+    monkeypatch.setattr(download, "sleep", Mock())
+    result = CliRunner().invoke(
+        app,
+        ["static", "import", "--download", "--offline"],
+        obj={SETTINGS_KEY: settings},
+    )
+    assert result.exit_code == 1
+    assert "network interrupted" in result.stderr
+    assert len(attempts) == 3
+    assert active_generation(settings).generation_id == previous.generation_id
+    assert any(report.status == "failed" for report in list_import_reports(settings))
+
+
+def test_direct_download_rejects_missing_manifest_dataset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reject an incomplete manifest before opening an import."""
+    settings = get_settings(tmp_path / "application")
+    release = _local_release(
+        tmp_path, release="20261217T111834Z", build=3857798, name="Original"
+    )
+    path = release / f"{release.name}-manifest.json"
+    manifest = json.loads(path.read_text())
+    del manifest["tables"]["types"]
+    path.write_text(json.dumps(manifest))
+    requests = _mock_downloads(monkeypatch, (release,), compressed=False)
+    result = CliRunner().invoke(
+        app,
+        ["static", "import", "--download", "--offline"],
+        obj={SETTINGS_KEY: settings},
+    )
+    assert result.exit_code == 1
+    assert "missing required datasets" in result.stderr
+    assert "types" in result.stderr
+    assert len(requests) == 1
+    assert not StaticSettings.from_application(settings).catalog.exists()
+
+
+def test_direct_source_closes_and_removes_temporary_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep downloaded files scoped to the source context."""
+    from pfmsoft.eve_argus.static import download_release_source
+
+    release = _local_release(
+        tmp_path, release="20261217T111834Z", build=3857798, name="Original"
+    )
+    _mock_downloads(monkeypatch, (release,))
+    paths: list[Path] = []
+
+    def temporary_directory(*, prefix: str) -> TemporaryDirectory[str]:
+        directory = TemporaryDirectory(prefix=prefix, dir=tmp_path)
+        paths.append(Path(directory.name))
+        return directory
+
+    monkeypatch.setattr(
+        "pfmsoft.eve_argus.static.download.TemporaryDirectory", temporary_directory
+    )
+    with download_release_source(tenant="tranquility") as source:
+        assert source.schema("types") == supported_schemas()["types"]
+        assert list(source.records("types"))[0]["typeID"] == 34
+        assert paths[0].is_dir()
+    assert not paths[0].exists()
+    with pytest.raises(RuntimeError, match="closed"):
+        source.schema("types")
+    with pytest.raises(RuntimeError, match="closed"):
+        list(source.records("types"))
+
+
+def test_direct_download_rejects_non_https_asset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Do not follow an unsafe asset URL from the manifest."""
+    settings = get_settings(tmp_path / "application")
+    release = _local_release(
+        tmp_path, release="20261217T111834Z", build=3857798, name="Original"
+    )
+    path = release / f"{release.name}-manifest.json"
+    manifest = json.loads(path.read_text())
+    manifest["tables"]["marketGroups"]["jsonl"]["recordSchemaUrl"] = (
+        "file:///etc/passwd"
+    )
+    path.write_text(json.dumps(manifest))
+    requests = _mock_downloads(monkeypatch, (release,))
+    result = CliRunner().invoke(
+        app,
+        ["static", "import", "--download", "--offline"],
+        obj={SETTINGS_KEY: settings},
+    )
+    assert result.exit_code == 1
+    assert "Invalid HTTPS SDE URL" in result.stderr
+    assert len(requests) == 1
+
+
+def test_direct_download_rejects_corrupt_gzip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Report a corrupt compressed schema as a failed import."""
+    from urllib.request import Request
+
+    from pfmsoft.eve_argus.static import download, list_import_reports
+
+    settings = get_settings(tmp_path / "application")
+    release = _local_release(
+        tmp_path, release="20261217T111834Z", build=3857798, name="Original"
+    )
+    _mock_downloads(monkeypatch, (release,))
+    original = download.urlopen
+
+    def corrupt(request: Request, *, timeout: float) -> object:
+        response = original(request, timeout=timeout)
+        if request.full_url.endswith("/marketGroups.schema.json"):
+            assert isinstance(response, BytesIO)
+            response.seek(0)
+            response.truncate(3)
+        return response
+
+    monkeypatch.setattr(download, "urlopen", corrupt)
+    result = CliRunner().invoke(
+        app,
+        ["static", "import", "--download", "--offline"],
+        obj={SETTINGS_KEY: settings},
+    )
+    assert result.exit_code == 1
+    assert "Invalid compressed SDE asset" in result.stderr
+    assert list_import_reports(settings)[0].status == "failed"
+
+
 def test_download_import_keeps_active_generation_on_incompatible_source(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -197,7 +484,6 @@ def test_download_import_keeps_active_generation_on_incompatible_source(
         """
 import json
 import sys
-from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import patch
 from typer.testing import CliRunner
@@ -205,8 +491,16 @@ from pfmsoft.eve_argus.cli import app
 from pfmsoft.eve_argus.settings import SETTINGS_KEY, get_settings
 
 settings = get_settings(Path(sys.argv[1]))
-with patch("pfmsoft.eve_argus.cli.static.release_source",
-           return_value=nullcontext(Path(sys.argv[2]))):
+directory = Path(sys.argv[2])
+def download(url, destination):
+    if url.endswith("/latest/"):
+        source = directory / f"{directory.name}-manifest.json"
+    elif url.endswith(".schema.json"):
+        source = directory / "schemas" / url.rsplit("/", 1)[-1]
+    else:
+        source = directory / "data" / url.rsplit("/", 1)[-1]
+    destination.write_bytes(source.read_bytes())
+with patch("pfmsoft.eve_argus.static.download._download", side_effect=download):
     result = CliRunner().invoke(
         app, ["static", "import", "--download", "--offline"],
         obj={SETTINGS_KEY: settings},
@@ -229,14 +523,7 @@ assert not settings.eve_link_settings.eve_sd_settings.sde_database_file.exists()
     compatible = _local_release(
         tmp_path, release="20261219T111834Z", build=3857800, name="Updated"
     )
-    source = Mock(
-        side_effect=[
-            nullcontext(first),
-            nullcontext(incompatible),
-            nullcontext(compatible),
-        ]
-    )
-    monkeypatch.setattr("pfmsoft.eve_argus.cli.static.release_source", source)
+    _mock_downloads(monkeypatch, (first, incompatible, compatible, first))
     temporary_paths: list[Path] = []
 
     def temporary_directory(*, prefix: str) -> TemporaryDirectory[str]:
@@ -245,7 +532,7 @@ assert not settings.eve_link_settings.eve_sd_settings.sde_database_file.exists()
         return directory
 
     monkeypatch.setattr(
-        "pfmsoft.eve_argus.static.source.TemporaryDirectory", temporary_directory
+        "pfmsoft.eve_argus.static.download.TemporaryDirectory", temporary_directory
     )
     args = ["static", "import", "--download", "--offline"]
 
@@ -259,8 +546,6 @@ assert not settings.eve_link_settings.eve_sd_settings.sde_database_file.exists()
     assert rejected.exit_code == 1
     assert "types" in rejected.stderr
     assert "update Eve Argus" in rejected.stderr
-    assert source.call_count == 2
-    source.assert_called_with("tranquility", directory=None)
     assert len(temporary_paths) == 2
     assert all(not path.exists() for path in temporary_paths)
     from pfmsoft.eve_argus.static import list_import_reports, open_static_snapshot
@@ -278,9 +563,8 @@ assert not settings.eve_link_settings.eve_sd_settings.sde_database_file.exists()
     assert all(not path.exists() for path in temporary_paths)
     assert len(list_import_reports(settings)) == 3
 
-    source.side_effect = [nullcontext(first)]
     monkeypatch.setattr(
-        "pfmsoft.eve_argus.static.source.SdeDatabase.create",
+        "pfmsoft.eve_argus.static.download.urlopen",
         Mock(side_effect=OSError("download interrupted")),
     )
     interrupted = runner.invoke(app, args, obj=context)
@@ -313,15 +597,14 @@ def test_download_import_uses_configured_tenant(
     release = _local_release(
         tmp_path, release="20261217T111834Z", build=3857798, name="Original"
     )
-    source = Mock(return_value=nullcontext(release))
-    monkeypatch.setattr("pfmsoft.eve_argus.cli.static.release_source", source)
+    requests = _mock_downloads(monkeypatch, (release,), compressed=False)
     result = CliRunner().invoke(
         app,
         ["static", "import", "--download", "--offline"],
         obj={SETTINGS_KEY: settings},
     )
     assert result.exit_code == 0, (result.output, result.exception)
-    source.assert_called_once_with("singularity", directory=None)
+    assert requests[0].endswith("/singularity/latest/")
     from pfmsoft.eve_argus.static import list_generations, open_static_snapshot
 
     assert list_generations(settings)[0].tenant == "singularity"
@@ -335,32 +618,23 @@ def test_download_import_reports_activation_if_source_cleanup_fails(
     """Do not imply that publication was rolled back after a cleanup failure."""
     from collections.abc import Generator
 
-    from pfmsoft.eve_argus.static import (
-        active_generation,
-        temporary_release_source,
-    )
+    from pfmsoft.eve_argus.static import active_generation
+    from pfmsoft.eve_argus.static.download import download_release_source
 
     settings = get_settings(tmp_path / "application")
     release = _local_release(
         tmp_path, release="20261217T111834Z", build=3857798, name="Original"
     )
-    monkeypatch.setattr(
-        "pfmsoft.eve_argus.cli.static.release_source",
-        Mock(return_value=nullcontext(release)),
-    )
+    _mock_downloads(monkeypatch, (release,))
 
     @contextmanager
-    def failed_cleanup(
-        *, tenant: str, source: Path, progress: Callable[[DownloadProgress], None]
-    ) -> Generator[SdeReleaseSource]:
-        with temporary_release_source(
-            tenant=tenant, source=source, progress=progress
-        ) as selected:
+    def failed_cleanup(*, tenant: str, progress: DownloadProgress) -> Generator[object]:
+        with download_release_source(tenant=tenant, progress=progress) as selected:
             yield selected
         raise OSError("source cleanup failed")
 
     monkeypatch.setattr(
-        "pfmsoft.eve_argus.cli.static.temporary_release_source", failed_cleanup
+        "pfmsoft.eve_argus.cli.static.download_release_source", failed_cleanup
     )
     result = CliRunner().invoke(
         app,
@@ -414,11 +688,8 @@ def test_download_import_reports_import_and_cleanup_failures(
     """Keep the original schema error visible when cleanup also fails."""
     from collections.abc import Generator
 
-    from pfmsoft.eve_argus.static import (
-        active_generation,
-        import_release,
-        temporary_release_source,
-    )
+    from pfmsoft.eve_argus.static import active_generation, import_release
+    from pfmsoft.eve_argus.static.download import download_release_source
 
     settings = get_settings(tmp_path / "application")
     previous = import_release(settings, source=_source())
@@ -429,25 +700,18 @@ def test_download_import_reports_import_and_cleanup_failures(
         name="Unsupported",
         incompatible=True,
     )
-    monkeypatch.setattr(
-        "pfmsoft.eve_argus.cli.static.release_source",
-        Mock(return_value=nullcontext(release)),
-    )
+    _mock_downloads(monkeypatch, (release,))
 
     @contextmanager
-    def failed_cleanup(
-        *, tenant: str, source: Path, progress: Callable[[DownloadProgress], None]
-    ) -> Generator[SdeReleaseSource]:
-        with temporary_release_source(
-            tenant=tenant, source=source, progress=progress
-        ) as selected:
+    def failed_cleanup(*, tenant: str, progress: DownloadProgress) -> Generator[object]:
+        with download_release_source(tenant=tenant, progress=progress) as selected:
             try:
                 yield selected
             finally:
                 raise OSError("source cleanup failed")
 
     monkeypatch.setattr(
-        "pfmsoft.eve_argus.cli.static.temporary_release_source", failed_cleanup
+        "pfmsoft.eve_argus.cli.static.download_release_source", failed_cleanup
     )
     result = CliRunner().invoke(
         app,
@@ -470,27 +734,7 @@ def test_download_import_keeps_progress_out_of_json(
     release = _local_release(
         tmp_path, release="20261217T111834Z", build=3857798, name="Original"
     )
-    monkeypatch.setattr(
-        "pfmsoft.eve_argus.cli.static.release_source",
-        Mock(return_value=nullcontext(release)),
-    )
-    create_source = SdeDatabase.create
-
-    def create_with_progress(
-        path: Path,
-        *,
-        tenant: str,
-        source: Path,
-        progress: Callable[[DownloadProgress], None],
-    ) -> SdeDatabase:
-        progress(
-            DownloadProgress(dataset="types", asset_type="schema", completed=1, total=2)
-        )
-        return create_source(path, tenant=tenant, source=source, progress=progress)
-
-    monkeypatch.setattr(
-        "pfmsoft.eve_argus.static.source.SdeDatabase.create", create_with_progress
-    )
+    _mock_downloads(monkeypatch, (release,))
     result = CliRunner().invoke(
         app,
         ["static", "import", "--download", "--offline"],
@@ -498,7 +742,8 @@ def test_download_import_keeps_progress_out_of_json(
     )
     assert result.exit_code == 0, (result.output, result.exception)
     assert json.loads(result.stdout)["source_release_id"] == "20261217T111834Z"
-    assert "[1/2] types (schema)" in result.stderr
+    assert "[1/20] marketGroups (schema)" in result.stderr
+    assert "[20/20] blueprints (jsonl)" in result.stderr
 
 
 @pytest.mark.parametrize(
@@ -519,7 +764,9 @@ def test_download_import_rejects_ambiguous_options(
         source.touch()
         options = [*options, str(source)]
     download = Mock(side_effect=AssertionError("unexpected download"))
-    monkeypatch.setattr("pfmsoft.eve_argus.cli.static.release_source", download)
+    monkeypatch.setattr(
+        "pfmsoft.eve_argus.cli.static.download_release_source", download
+    )
     result = CliRunner().invoke(
         app, ["static", "import", *options], obj={SETTINGS_KEY: settings}
     )

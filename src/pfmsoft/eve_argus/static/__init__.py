@@ -19,6 +19,7 @@ from pfmsoft.eve_argus.static.catalog import (
     rollback_release,
     select_release,
 )
+from pfmsoft.eve_argus.static.download import download_release_source
 from pfmsoft.eve_argus.static.importer import (
     ReleaseSource,
     import_from_source,
@@ -117,6 +118,7 @@ __all__ = [
     "active_generation",
     "check_active_schema",
     "check_source_schema",
+    "download_release_source",
     "import_from_source",
     "import_release",
     "import_report",

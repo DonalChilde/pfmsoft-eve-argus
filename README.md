@@ -69,6 +69,10 @@ for every market group. Groups without published types have empty tuples. Pass
 `pfmsoft.eve_argus.static.source` reads raw records from an existing Eve-SD
 database in bounded pages. It pins every schema and record read to one release
 and owns the source connection. It performs no download or release switch.
+`download_release_source(tenant=...)` reads one official manifest and downloads
+only the requested supported schemas and datasets into temporary files. It
+streams JSONL records without creating an Eve-SD database. Use it with
+`import_from_source()` to validate all required schemas before data downloads.
 `temporary_release_source(tenant=..., source=...)` prepares an isolated source
 from a caller-owned Eve-SD client or local release directory. It closes the
 source and removes its temporary database when its context exits. The caller
@@ -98,7 +102,7 @@ uv run eve-argus static supported
 uv run eve-argus static check-schema
 uv run eve-argus static check-schema --against-active
 uv run eve-argus static init --argus-static --offline
-# Download and import the latest release into an isolated temporary source:
+# Download required files and import the latest release:
 uv run eve-argus static import --download --offline
 # Or import from the configured Eve-SD database:
 uv run eve-argus static import --offline
@@ -122,11 +126,13 @@ creates an empty catalog without replacing an existing one; import also
 initializes a missing catalog automatically. Without `--argus-static`, `init`
 continues to initialize the legacy database. Configure the application tenant
 before importing an Argus generation. These commands do not synchronize or
-mutate an existing Eve-SD source database. `--download` creates a temporary
-source for the configured tenant. It removes that source after success or a
+mutate an existing Eve-SD source database. `--download` fetches one manifest
+for the configured tenant and checks all required schemas before downloading
+the required JSONL datasets. It removes temporary files after success or a
 handled failure. An interrupted process may leave files in the system
-temporary directory. Source download failures occur before an Argus import
-report is created. Read commands do not initialize a missing catalog.
+temporary directory. Manifest acquisition failures occur before an Argus
+import report is created; later failures are recorded in an import report.
+Read commands do not initialize a missing catalog.
 Recovery marks interrupted imports as failed and lists staged and unregistered
 entries for inspection. It does not remove, register or activate files.
 Validation checks a retained generation's identity, SQLite integrity and
