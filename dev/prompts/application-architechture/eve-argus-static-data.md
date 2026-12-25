@@ -10,16 +10,18 @@ Start the next development session here. This plan controls the static-data
 work; the broader architecture prompt supplies context. Verify the current
 source and worktree before implementing. Do not restart completed slices.
 
-The completed work is committed through `a325a3b`. The worktree was clean before
-this handoff update. The latest five step commits are:
+Recent completed steps include:
 
 | Commit | Completed step |
 | --- | --- |
-| `45c030a` | Explicit offline Argus static CLI commands |
-| `c5b619f` | Opt-in market-group export and membership queries |
-| `2567077` | Changelog-first schema preflight |
-| `0832a37` | Import, activation and read tenant guards |
-| `a325a3b` | Public static package API and validation record |
+| `adb9d6d` | Opt-in scrapmetal reports |
+| `2e714fa` | Complete blueprint dataset, release format 6 |
+| `2ab883a` | Opt-in market-history selection |
+| `4397972` | Opt-in industry reports |
+| `67447cc` | Correct format-6 model-version metadata |
+| `7de6e04` | Explicit offline import recovery |
+| `95211fe` | Read-only retained-generation validation |
+| `0f95575` | Explicit offline inactive-generation pruning |
 
 Atomic publication and persistent failure reports were completed earlier in
 `af83d5b`. Do not replace that implementation with the earlier importer draft.
@@ -95,7 +97,7 @@ installing or synchronizing dependencies. `PROJECT-OVERVIEW.md` was absent in
 this session; use the repository instructions, manifest and maintained source.
 Keep temporary files in `dev/tmp`. Do not push.
 
-The last maintained regression run passed **1,367 tests**:
+The last maintained regression run passed **1,463 tests**:
 
 ```bash
 uv run --no-sync pytest -q \
@@ -111,8 +113,16 @@ experiments, not maintained implementation guidance.
 Start validation with the affected static and export tests. Use the full
 command above after targeted tests pass. Run `uv run --no-sync ruff check`,
 `uv run --no-sync ruff format --check` and `uv run --no-sync ty check` on the
-changed files. Previous static/CLI/export checks passed; Pylance also found no
-syntax errors and no ambiguous public types in the explicit package surface.
+changed files. Relevant changed files passed Ruff, `ty` and Pylance syntax checks.
+
+The official baseline release `20261217T111834Z`, build `3857798`, was
+converted in an in-memory SQLite database. All 81,414 records in the ten
+supported datasets passed retained-schema, translation, derived-market-path,
+foreign-key and integrity checks. All 5,164 blueprint records round-tripped
+exactly. Some blueprint child type IDs are absent from the source types
+dataset, so the import preserves those references without child type foreign
+keys. None of the published manufacturing blueprints with a single product
+referenced a missing product type in that baseline.
 
 #### Previous session completion issue
 
