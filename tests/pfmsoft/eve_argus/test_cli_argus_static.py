@@ -1,0 +1,183 @@
+"""Tests for explicit offline commands over Argus-owned static databases."""
+
+import json
+from contextlib import nullcontext
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import pytest
+from typer.testing import CliRunner
+
+from pfmsoft.eve_argus.cli import app
+from pfmsoft.eve_argus.settings import SETTINGS_KEY, get_settings
+from pfmsoft.eve_argus.static.metadata import supported_schemas
+from pfmsoft.eve_argus.static.settings import StaticSettings
+from pfmsoft.eve_argus.static.source import SdeReleaseSource
+
+
+def _source(*, name: str = "Mineral") -> Mock:
+    source = Mock(spec=SdeReleaseSource)
+    source.release_id = "20261217T111834Z"
+    source.build_number = 3857798
+    source.tenant = "tranquility"
+    source.schema.side_effect = supported_schemas().__getitem__
+    source.records.side_effect = {
+        "marketGroups": [
+            {"marketGroupID": 10, "hasTypes": True, "name": {"en": "Root"}}
+        ],
+        "types": [
+            {
+                "typeID": 34,
+                "groupID": 1,
+                "published": True,
+                "marketGroupID": 10,
+                "name": {"en": name},
+            }
+        ],
+    }.__getitem__
+    return source
+
+
+def test_import_inspect_and_activate_argus_generations(tmp_path: Path) -> None:
+    """Operate on retained Argus generations without changing legacy source storage."""
+    settings = get_settings(tmp_path)
+    runner = CliRunner()
+    context = {SETTINGS_KEY: settings}
+    source_path = settings.eve_link_settings.eve_sd_settings.sde_database_file
+    with patch(
+        "pfmsoft.eve_argus.cli.static.open_release_source",
+        return_value=nullcontext(_source()),
+    ) as opened:
+        first = runner.invoke(
+            app,
+            ["static", "import", "--offline", "--release", "20261217T111834Z"],
+            obj=context,
+        )
+    assert first.exit_code == 0, first.output
+    first_generation = json.loads(first.stdout)
+    opened.assert_called_once_with(source_path, release="20261217T111834Z")
+    assert "restart" in first.stderr.lower()
+    assert not source_path.exists()
+    assert not settings.argus_dynamic_database.exists()
+    with patch(
+        "pfmsoft.eve_argus.cli.static.open_release_source",
+        return_value=nullcontext(_source(name="Changed")),
+    ):
+        second = runner.invoke(app, ["static", "import", "--offline"], obj=context)
+    assert second.exit_code == 0, second.output
+    second_generation = json.loads(second.stdout)
+
+    listed = runner.invoke(
+        app, ["static", "generations", "--indent", "-1"], obj=context
+    )
+    assert listed.exit_code == 0, listed.output
+    generations = json.loads(listed.stdout)
+    assert len(generations) == 2
+    assert generations[0]["generation_id"] == second_generation["generation_id"]
+    assert [entry["is_active"] for entry in generations] == [True, False]
+
+    reports = runner.invoke(app, ["static", "import-reports"], obj=context)
+    assert reports.exit_code == 0, reports.output
+    assert len(json.loads(reports.stdout)) == 2
+    report = runner.invoke(
+        app,
+        ["static", "import-reports", "--import-id", first_generation["import_id"]],
+        obj=context,
+    )
+    assert report.exit_code == 0, report.output
+    assert json.loads(report.stdout)["dataset_counts"] == {
+        "marketGroups": 1,
+        "types": 1,
+    }
+    assert len(json.loads(report.stdout)["fallbacks"]) == 14
+
+    activated = runner.invoke(
+        app,
+        [
+            "static",
+            "activate",
+            "--generation",
+            first_generation["generation_id"],
+            "--offline",
+        ],
+        obj=context,
+    )
+    assert activated.exit_code == 0, activated.output
+    assert (
+        json.loads(activated.stdout)["generation_id"]
+        == first_generation["generation_id"]
+    )
+    state = runner.invoke(app, ["static", "state"], obj=context)
+    assert state.exit_code == 0, state.output
+    assert (
+        json.loads(state.stdout)["generation_id"] == first_generation["generation_id"]
+    )
+
+
+@pytest.mark.parametrize("command", ["import", "activate"])
+def test_mutation_requires_explicit_offline_confirmation(
+    tmp_path: Path, command: str
+) -> None:
+    """Do not open sources or initialize storage without downtime confirmation."""
+    settings = get_settings(tmp_path)
+    args = ["static", command]
+    if command == "activate":
+        args.extend(["--generation", "unknown"])
+    with patch("pfmsoft.eve_argus.cli.static.open_release_source") as source:
+        result = CliRunner().invoke(app, args, obj={SETTINGS_KEY: settings})
+    assert result.exit_code != 0
+    assert result.stdout == ""
+    assert "--offline" in result.stderr
+    source.assert_not_called()
+    assert not StaticSettings.from_application(settings).root.exists()
+
+
+@pytest.mark.parametrize("command", ["generations", "state", "import-reports"])
+def test_missing_catalog_reads_never_initialize(tmp_path: Path, command: str) -> None:
+    """Report missing catalog storage on stderr with no success-shaped output."""
+    settings = get_settings(tmp_path)
+    result = CliRunner().invoke(app, ["static", command], obj={SETTINGS_KEY: settings})
+    assert result.exit_code != 0
+    assert result.stdout == ""
+    assert "Error:" in result.stderr
+    assert not StaticSettings.from_application(settings).root.exists()
+
+
+def test_supported_metadata_and_help_need_no_database(tmp_path: Path) -> None:
+    """Expose packaged support metadata independently of source/catalog initialization."""
+    settings = get_settings(tmp_path)
+    runner = CliRunner()
+    result = runner.invoke(app, ["static", "supported"], obj={SETTINGS_KEY: settings})
+    assert result.exit_code == 0, result.output
+    metadata = json.loads(result.stdout)
+    assert metadata["release_id"] == "20261217T111834Z"
+    assert metadata["build_number"] == 3857798
+    assert metadata["datasets"] == ["marketGroups", "types"]
+    help_result = runner.invoke(app, ["static", "import", "--help"])
+    assert help_result.exit_code == 0, help_result.output
+    assert "--offline" in help_result.stdout
+    assert "--from" in help_result.stdout
+    assert "restart" in help_result.stdout.lower()
+    assert not StaticSettings.from_application(settings).root.exists()
+
+
+def test_failed_import_preserves_report_and_reports_error(tmp_path: Path) -> None:
+    """Retain failed import diagnostics while emitting no successful result."""
+    settings = get_settings(tmp_path)
+    source = _source()
+    source.schema.side_effect = ValueError("Source schema is corrupt")
+    with patch(
+        "pfmsoft.eve_argus.cli.static.open_release_source",
+        return_value=nullcontext(source),
+    ):
+        result = CliRunner().invoke(
+            app, ["static", "import", "--offline"], obj={SETTINGS_KEY: settings}
+        )
+    assert result.exit_code != 0
+    assert result.stdout == ""
+    assert "Source schema is corrupt" in result.stderr
+    reports = CliRunner().invoke(
+        app, ["static", "import-reports"], obj={SETTINGS_KEY: settings}
+    )
+    assert reports.exit_code == 0, reports.output
+    assert json.loads(reports.stdout)[0]["status"] == "failed"

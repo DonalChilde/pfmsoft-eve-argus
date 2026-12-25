@@ -56,8 +56,23 @@ Files can remain in staging, or as unregistered immutable releases, after a
 failure. Process interruption can leave an in-progress report. Do not infer
 automatic recovery, pruning or cleanup from the publication guarantees.
 
-Next: add explicit offline CLI operations, then migrate existing callers.
-Retention, recovery and removal of the old snapshot remain pending.
+**2026-12-25: explicit offline CLI implemented.** `static import` imports an
+existing Eve-SD source database into Argus storage. `static activate` selects a
+retained generation, including an explicit rollback target. Both require
+`--offline` confirmation and tell the operator to restart applications.
+
+`static generations`, `state` and `import-reports` inspect catalog state without
+initializing missing storage. `static supported` exposes packaged release/build
+metadata without a database. These commands preserve the old static lifecycle
+commands until caller migration is complete. No source download or sync occurs
+in the new import command.
+
+CLI validation: 72 targeted tests passed, including the new commands, old
+static CLI, bootstrap and importer tests. Targeted lint and type checks passed.
+
+Next: migrate a bounded caller group to Argus-owned queries. Independent
+changelog-first schema preflight, remaining lifecycle operations, retention,
+recovery and removal of the old snapshot remain pending.
 
 This prompt defines the first implementation slice from the architecture work
 in

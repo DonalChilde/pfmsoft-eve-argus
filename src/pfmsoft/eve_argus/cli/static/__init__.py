@@ -1,5 +1,6 @@
 """Commands for working with the Argus static data database."""
 
+import sqlite3
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
@@ -20,6 +21,20 @@ from pfmsoft.eve_argus.application.static import (
     sync_static,
 )
 from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
+from pfmsoft.eve_argus.static.catalog import (
+    active_generation,
+    import_report,
+    list_generations,
+    list_import_reports,
+    select_release,
+)
+from pfmsoft.eve_argus.static.importer import import_release
+from pfmsoft.eve_argus.static.metadata import (
+    SUPPORTED_DATASETS,
+    SUPPORTED_SDE_BUILD_NUMBER,
+    SUPPORTED_SDE_RELEASE_ID,
+)
+from pfmsoft.eve_argus.static.source import open_release_source
 
 app = typer.Typer(
     no_args_is_help=True,
@@ -40,6 +55,13 @@ SourceOption = Annotated[
     ),
 ]
 DEFAULT_INDENT = 2
+OfflineOption = Annotated[
+    bool,
+    typer.Option(
+        "--offline",
+        help="Confirm all database users are stopped; restart applications afterwards.",
+    ),
+]
 
 
 @contextmanager
@@ -47,7 +69,14 @@ def report_errors() -> Generator[None]:
     """Report expected static lifecycle failures as CLI errors."""
     try:
         yield
-    except (SdeError, OSError, ValueError) as error:
+    except (
+        SdeError,
+        OSError,
+        sqlite3.Error,
+        ValueError,
+        LookupError,
+        RuntimeError,
+    ) as error:
         typer.echo(f"Error: {error}", err=True)
         raise typer.Exit(code=1) from error
 
@@ -62,10 +91,16 @@ def show_download_progress(progress: DownloadProgress) -> None:
 
 def write_json(value: object, *, indent: int) -> None:
     """Render a result as JSON on stdout."""
-    encoded = msgspec.json.encode(value)
+    encoded = msgspec.json.encode(value, enc_hook=_encode_path)
     if indent >= 0:
         encoded = msgspec.json.format(encoded, indent=indent)
     typer.echo(encoded.decode("utf-8"))
+
+
+def _encode_path(value: object) -> str:
+    if isinstance(value, Path):
+        return str(value)
+    raise TypeError(f"Unsupported static CLI output type: {type(value).__name__}")
 
 
 @contextmanager
@@ -200,3 +235,124 @@ def reset(
             progress=show_download_progress,
         )
         write_json(result, indent=indent)
+
+
+def _require_offline(offline: bool) -> None:
+    if not offline:
+        raise ValueError(
+            "Stop all applications using these databases, then pass --offline. "
+            "Restart applications after maintenance."
+        )
+    typer.echo(
+        "Offline maintenance: database users must be stopped. Restart applications afterwards.",
+        err=True,
+    )
+
+
+@app.command("import")
+def import_static(
+    ctx: typer.Context,
+    source: Annotated[
+        Path | None,
+        typer.Option(
+            "--from",
+            dir_okay=False,
+            exists=True,
+            help="Existing Eve-SD database; defaults to the embedded source database.",
+        ),
+    ] = None,
+    release: Annotated[
+        str | None,
+        typer.Option("--release", help="Retained source release; defaults to current."),
+    ] = None,
+    offline: OfflineOption = False,
+    indent: IndentOption = DEFAULT_INDENT,
+) -> None:
+    """Import and activate an Argus-owned generation offline; restart afterwards.
+
+    Retain older generations and complete import reports. Existing report and
+    export commands still use the legacy source until their callers migrate.
+    """
+    with report_errors():
+        _require_offline(offline)
+        settings = get_eve_argus_settings_from_context(ctx)
+        database = (
+            settings.eve_link_settings.eve_sd_settings.sde_database_file
+            if source is None
+            else source
+        )
+        with open_release_source(database, release=release) as selected:
+            result = import_release(settings, source=selected)
+        write_json(result, indent=indent)
+
+
+@app.command()
+def generations(ctx: typer.Context, indent: IndentOption = DEFAULT_INDENT) -> None:
+    """List retained Argus-owned generations without initializing a catalog."""
+    with report_errors():
+        write_json(
+            list_generations(get_eve_argus_settings_from_context(ctx)), indent=indent
+        )
+
+
+@app.command()
+def state(ctx: typer.Context, indent: IndentOption = DEFAULT_INDENT) -> None:
+    """Inspect the active Argus-owned generation without changing storage."""
+    with report_errors():
+        write_json(
+            active_generation(get_eve_argus_settings_from_context(ctx)), indent=indent
+        )
+
+
+@app.command("import-reports")
+def import_reports(
+    ctx: typer.Context,
+    import_id: Annotated[
+        str | None,
+        typer.Option("--import-id", help="Inspect one attempt, including fallbacks."),
+    ] = None,
+    indent: IndentOption = DEFAULT_INDENT,
+) -> None:
+    """Inspect persisted Argus import attempts and their localization diagnostics."""
+    with report_errors():
+        settings = get_eve_argus_settings_from_context(ctx)
+        result = (
+            list_import_reports(settings)
+            if import_id is None
+            else import_report(settings, import_id=import_id)
+        )
+        write_json(result, indent=indent)
+
+
+@app.command()
+def activate(
+    ctx: typer.Context,
+    generation: Annotated[
+        str,
+        typer.Option(
+            "--generation", help="Verified retained Argus generation to select."
+        ),
+    ],
+    offline: OfflineOption = False,
+    indent: IndentOption = DEFAULT_INDENT,
+) -> None:
+    """Select or roll back an Argus-owned generation offline; restart afterwards."""
+    with report_errors():
+        _require_offline(offline)
+        select_release(
+            get_eve_argus_settings_from_context(ctx), generation_id=generation
+        )
+        write_json({"generation_id": generation}, indent=indent)
+
+
+@app.command()
+def supported(indent: IndentOption = DEFAULT_INDENT) -> None:
+    """Show packaged release/build support without opening any database."""
+    write_json(
+        {
+            "release_id": SUPPORTED_SDE_RELEASE_ID,
+            "build_number": SUPPORTED_SDE_BUILD_NUMBER,
+            "datasets": SUPPORTED_DATASETS,
+        },
+        indent=indent,
+    )

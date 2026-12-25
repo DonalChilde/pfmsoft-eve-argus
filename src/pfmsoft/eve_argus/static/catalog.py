@@ -38,6 +38,51 @@ class ImportedRelease:
     database: Path
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RetainedGeneration:
+    """Catalog identity and location of one retained Argus release database."""
+
+    generation_id: str
+    release_id: str
+    build_number: int
+    tenant: str
+    database: Path
+    source_content_hash: str
+    imported_at: str
+    is_active: bool
+
+
+def list_generations(settings: EveArgusSettings) -> tuple[RetainedGeneration, ...]:
+    """Read retained generations, newest first, without initializing storage."""
+    paths = StaticSettings.from_application(settings)
+    with open_database(paths.catalog) as catalog:
+        return tuple(
+            RetainedGeneration(
+                generation_id=row["generation_id"],
+                release_id=row["release_id"],
+                build_number=row["build_number"],
+                tenant=row["tenant"],
+                database=paths.releases / row["database_path"],
+                source_content_hash=row["source_content_hash"],
+                imported_at=row["imported_at"],
+                is_active=bool(row["is_active"]),
+            )
+            for row in catalog.execute(
+                "SELECT r.*, a.generation_id IS NOT NULL AS is_active FROM releases r "
+                "LEFT JOIN active_release a USING (generation_id) "
+                "ORDER BY r.imported_at DESC, r.generation_id"
+            )
+        )
+
+
+def active_generation(settings: EveArgusSettings) -> RetainedGeneration:
+    """Inspect the active catalog entry, or raise LookupError when none is selected."""
+    for generation in list_generations(settings):
+        if generation.is_active:
+            return generation
+    raise LookupError("No active Argus static generation")
+
+
 @contextmanager
 def maintenance(settings: EveArgusSettings) -> Generator[StaticSettings]:
     """Serialize user-requested offline maintenance, without waiting or recovery."""

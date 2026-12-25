@@ -66,7 +66,26 @@ translation fallback. Failed publication preserves the previous active
 generation. Staging files or unregistered release files may remain after
 failure; recovery and retention are explicit future maintenance work.
 
-**Migration in progress:** no new import command is registered.
+Use the explicit Argus-owned commands during offline maintenance:
+
+```bash
+uv run eve-argus static supported
+uv run eve-argus static import --offline
+# Or import a retained release from another existing Eve-SD database:
+uv run eve-argus static import --from /path/to/source.sqlite --release RELEASE_ID --offline
+uv run eve-argus static generations
+uv run eve-argus static state
+uv run eve-argus static import-reports
+uv run eve-argus static import-reports --import-id IMPORT_ID
+uv run eve-argus static activate --generation GENERATION_ID --offline
+```
+
+`--offline` confirms that all database users are stopped. Restart them after
+import or activation. These commands do not synchronize or mutate the Eve-SD
+source database. Read commands do not initialize a missing catalog.
+
+**Migration in progress:** the old `static create`, `sync`, `rollback`, `reset`
+and `releases` commands still manage the legacy Eve-SD-backed workflow.
 Existing CLI commands and reports still use the Eve-SD-backed snapshot.
 See the [static implementation plan](dev/prompts/application-architechture/eve-argus-static-data.md)
 for the current boundary and next steps.
