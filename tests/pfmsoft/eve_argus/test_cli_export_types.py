@@ -3,6 +3,7 @@
 import csv
 from collections.abc import Callable
 from contextlib import nullcontext
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -18,11 +19,238 @@ from pfmsoft.eve_argus.eve_sde_msgspec.models import (
     MetaGroupsRecord,
     TypesRecord,
 )
-from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings
+from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings, get_settings
 from pfmsoft.eve_argus.static.derived_market_groups import DerivedMarketGroup
+from pfmsoft.eve_argus.static.importer import import_release
+from pfmsoft.eve_argus.static.metadata import supported_schemas
 from pfmsoft.eve_argus.static.snapshot import StaticSnapshot
+from pfmsoft.eve_argus.static.source import SdeReleaseSource
 
 RELEASE = "20260102T000000Z"
+
+
+@pytest.fixture
+def argus_settings(tmp_path: Path) -> EveArgusSettings:
+    """Prepare a linked Argus generation without accessing external storage."""
+    settings = get_settings(tmp_path)
+    source = Mock(spec=SdeReleaseSource)
+    source.release_id = RELEASE
+    source.build_number = 5
+    source.tenant = "tranquility"
+    source.schema.side_effect = supported_schemas().__getitem__
+    source.records.side_effect = {
+        "categories": [
+            {
+                "categoryID": 6,
+                "name": {"en": "Ships", "de": "Schiffe"},
+                "published": False,
+            }
+        ],
+        "groups": [
+            {"groupID": 5, "categoryID": 6, "name": {"en": "Frigate", "de": "Fregatte"}}
+        ],
+        "metaGroups": [
+            {"metaGroupID": 2, "name": {"en": "Tech II", "de": "Technik II"}}
+        ],
+        "marketGroups": [
+            {
+                "marketGroupID": 10,
+                "hasTypes": False,
+                "name": {"en": "Ships", "de": "Schiffe"},
+            },
+            {
+                "marketGroupID": 11,
+                "parentGroupID": 10,
+                "hasTypes": True,
+                "name": {"en": "Frigates", "de": "Fregatten"},
+            },
+        ],
+        "types": [
+            {
+                "typeID": 11,
+                "groupID": 5,
+                "name": {"en": "Linked", "de": "Verbunden"},
+                "description": {"en": 'Quoted, "description"\nwith café'},
+                "marketGroupID": 11,
+                "metaGroupID": 2,
+                "portionSize": 1,
+                "published": True,
+                "isDynamicType": False,
+                "isRepackable": True,
+                "basePrice": 1.5,
+                "capacity": 2.5,
+                "factionID": 3,
+                "graphicID": 4,
+                "iconID": 7,
+                "mass": 8.5,
+                "metaLevel": 9,
+                "packagedVolume": 10.5,
+                "raceID": 12,
+                "radius": 13.5,
+                "shipTreeGroupID": 14,
+                "soundID": 15,
+                "techLevel": 16,
+                "variationParentTypeID": 17,
+                "volume": 18.5,
+            },
+            {"typeID": 12, "groupID": 5, "name": {"en": "Hidden"}, "published": False},
+            {"typeID": 13, "groupID": 5, "name": {"en": "Unknown"}},
+        ],
+    }.__getitem__
+    import_release(settings, source=source)
+    return settings
+
+
+def test_argus_types_export_localizes_and_preserves_contract(
+    argus_settings: EveArgusSettings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep the CSV shape and language behavior without opening the legacy source."""
+    legacy = Mock(side_effect=AssertionError("No legacy fallback"))
+    monkeypatch.setattr("pfmsoft.eve_argus.cli.export.types.open_snapshot", legacy)
+    destination = tmp_path / "output"
+    args = [
+        "export",
+        "types",
+        "--argus-static",
+        "--language",
+        "de",
+        "--to",
+        str(destination),
+    ]
+    result = CliRunner().invoke(
+        app, [*args, "--quiet"], obj={SETTINGS_KEY: argus_settings}
+    )
+    assert result.exit_code == 0, result.output
+    assert result.output == ""
+    output = destination / f"types-release-{RELEASE}.csv"
+    with output.open(encoding="utf-8", newline="") as stream:
+        reader = csv.DictReader(stream)
+        assert reader.fieldnames is not None
+        assert reader.fieldnames[0] == "typeID"
+        assert reader.fieldnames[-2:] == ["market_group_path", "description"]
+        rows = list(reader)
+    assert [row["typeID"] for row in rows] == ["11"]
+    assert rows[0] == {
+        "typeID": "11",
+        "basePrice": "1.5",
+        "capacity": "2.5",
+        "factionID": "3",
+        "graphicID": "4",
+        "groupID": "5",
+        "group_name": "Fregatte",
+        "categoryID": "6",
+        "category_name": "Schiffe",
+        "iconID": "7",
+        "isDynamicType": "False",
+        "isRepackable": "True",
+        "marketGroupID": "11",
+        "market_group_name": "Fregatten",
+        "mass": "8.5",
+        "metaGroupID": "2",
+        "meta_group_name": "Technik II",
+        "metaLevel": "9",
+        "name": "Verbunden",
+        "packagedVolume": "10.5",
+        "portionSize": "1",
+        "published": "True",
+        "raceID": "12",
+        "radius": "13.5",
+        "shipTreeGroupID": "14",
+        "soundID": "15",
+        "techLevel": "16",
+        "variationParentTypeID": "17",
+        "volume": "18.5",
+        "market_group_path": "Schiffe/Fregatten",
+        "description": 'Quoted, "description"\nwith café',
+    }
+    refused = CliRunner().invoke(app, args, obj={SETTINGS_KEY: argus_settings})
+    assert refused.exit_code == 1
+    assert "--overwrite" in refused.output
+    replaced = CliRunner().invoke(
+        app,
+        [*args, "--overwrite", "--include-unpublished", "--quiet"],
+        obj={SETTINGS_KEY: argus_settings},
+    )
+    assert replaced.exit_code == 0, replaced.output
+    assert replaced.output == ""
+    with output.open(encoding="utf-8", newline="") as stream:
+        assert [row["typeID"] for row in csv.DictReader(stream)] == ["11", "12", "13"]
+    legacy.assert_not_called()
+
+
+def test_argus_types_uses_captured_application_language(
+    argus_settings: EveArgusSettings, tmp_path: Path
+) -> None:
+    """Use the application language when no override is given."""
+    destination = tmp_path / "captured"
+    result = CliRunner().invoke(
+        app,
+        ["export", "types", "--argus-static", "--to", str(destination)],
+        obj={SETTINGS_KEY: replace(argus_settings, language="de")},
+    )
+    assert result.exit_code == 0, result.output
+    with (destination / f"types-release-{RELEASE}.csv").open(
+        encoding="utf-8", newline=""
+    ) as stream:
+        assert next(csv.DictReader(stream))["name"] == "Verbunden"
+
+
+def test_types_language_requires_argus_static(
+    settings: EveArgusSettings, snapshot: Mock, tmp_path: Path
+) -> None:
+    """Reject a language override rather than silently ignoring it."""
+    result = CliRunner().invoke(
+        app,
+        ["export", "types", "--language", "de", "--to", str(tmp_path / "output")],
+        obj={SETTINGS_KEY: settings},
+    )
+    assert result.exit_code == 1
+    assert "--language requires --argus-static" in result.output
+    snapshot.records.assert_not_called()
+
+
+def test_argus_types_never_falls_back_on_missing_storage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A missing Argus catalog produces an error without a legacy read or file."""
+    legacy = Mock(side_effect=AssertionError("No legacy fallback"))
+    monkeypatch.setattr("pfmsoft.eve_argus.cli.export.types.open_snapshot", legacy)
+    destination = tmp_path / "output"
+    result = CliRunner().invoke(
+        app,
+        ["export", "types", "--argus-static", "--to", str(destination), "--quiet"],
+        obj={SETTINGS_KEY: get_settings(tmp_path)},
+    )
+    assert result.exit_code == 1
+    assert "Static catalog" in result.output
+    assert not destination.exists()
+    legacy.assert_not_called()
+
+
+def test_argus_types_missing_dataset_does_not_fall_back(
+    argus_settings: EveArgusSettings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Report a retained generation that predates the new datasets."""
+    legacy = Mock(side_effect=AssertionError("No legacy fallback"))
+    old = Mock()
+    old.release_id = RELEASE
+    old.types.return_value = {}
+    old.groups.side_effect = LookupError("groups unavailable in generation old")
+    monkeypatch.setattr("pfmsoft.eve_argus.cli.export.types.open_snapshot", legacy)
+    monkeypatch.setattr(
+        "pfmsoft.eve_argus.cli.export.types.open_static_snapshot",
+        lambda settings: nullcontext(old),
+    )
+    destination = tmp_path / "output"
+    result = CliRunner().invoke(
+        app,
+        ["export", "types", "--argus-static", "--to", str(destination)],
+        obj={SETTINGS_KEY: argus_settings},
+    )
+    assert result.exit_code == 1
+    assert "groups unavailable in generation old" in result.output
+    assert not destination.exists()
+    legacy.assert_not_called()
 
 
 @pytest.fixture

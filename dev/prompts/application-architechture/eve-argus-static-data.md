@@ -24,30 +24,15 @@ this handoff update. The latest five step commits are:
 Atomic publication and persistent failure reports were completed earlier in
 `af83d5b`. Do not replace that implementation with the earlier importer draft.
 
-#### Start with this slice
+#### Next slice
 
-Add the datasets needed by types export: `groups`, `categories` and
-`metaGroups`. Then migrate types export through the public static package.
-Keep this slice separate from price-report migration.
+The types-export slice is complete; see the implementation progress below.
+Inspect the price-report callers and maintained tests, then add complete
+`mapRegions` and `mapSolarSystems` datasets before migrating those callers.
+Verify official schemas and records, retain old generation compatibility, and
+keep the legacy path available during migration. Commit verified steps and
+update this record.
 
-1. Read the current types exporter and its maintained tests. Identify its
-   record, localization and relationship requirements.
-2. Verify the complete official schemas and source records for these three
-   datasets. Add complete Argus models, stored relationships, translations and
-   ID-keyed query results. Do not copy only the fields used by the exporter.
-3. Extend packaged support metadata and the importer together. Review existing
-   source fixtures before expanding `SUPPORTED_DATASETS`; do not hide missing
-   datasets behind defaults.
-4. Define how existing retained generations remain readable and selectable
-   before changing the release database format. Do not mutate immutable release
-   files or assume they contain the new tables.
-5. Add failing tests for the new behavior, implement it, and verify the export
-   fields, filenames, localization, overwrite and quiet behavior.
-6. Preserve legacy caller behavior during the bounded migration. The new path
-   must never fall back to Eve-SD. Commit each verified step and update this
-   progress record.
-
-After that slice, add `mapRegions` and `mapSolarSystems` for price reports.
 Inspect each remaining caller before choosing its dataset scope. Do not remove
 the old snapshot or its dynamic-resource coordination while callers still
 depend on it.
@@ -139,6 +124,18 @@ This handoff requests continued development, not another investigation of that
 completion issue.
 
 ### Implementation progress
+
+**2026-12-25: types export migrated behind an opt-in flag.** `export types
+--argus-static` reads only the active Argus generation. It preserves the CSV
+columns, release filename, publication filter, overwrite protection and quiet
+behavior. `--language` selects prepared translations; without it, the captured
+application language applies. The legacy path remains the default. Missing
+storage or format-1 datasets fail without falling back to Eve-SD.
+Validation: 110 focused tests and 1,379 maintained regression tests passed.
+Changed files passed lint, format, type and Pylance syntax checks.
+
+The next slice is the price-report migration. First inspect its maintained
+callers and add the complete `mapRegions` and `mapSolarSystems` datasets.
 
 **2026-12-25: type relationship datasets implemented.** Imports now include
 complete groups, categories and meta groups. The importer prepares translations

@@ -120,19 +120,22 @@ the source or dynamic database.
 
 **Migration in progress:** the old `static create`, `sync`, `rollback`, `reset`
 and `releases` commands still manage the legacy Eve-SD-backed workflow.
-Most callers still use the Eve-SD-backed snapshot. Market-group export offers
-an explicit Argus-only path:
+Most callers still use the Eve-SD-backed snapshot. Market-group and type exports
+offer an explicit Argus-only path:
 
 ```bash
 uv run eve-argus export market-groups --argus-static --to ./dev/tmp/market-groups
 uv run eve-argus export market-groups --argus-static --language de --to ./dev/tmp/market-groups-de
+uv run eve-argus export types --argus-static --to ./dev/tmp/types
+uv run eve-argus export types --argus-static --language de --to ./dev/tmp/types-de
 ```
 
-This path preserves JSON/CSV fields and uses imported translations, stored
-market paths and direct published-type memberships. Omit `--language` to use
-the application setting. Missing Argus storage is an error, not a request to
-fall back to Eve-SD. Without `--argus-static`, export retains its old behavior;
-the migration flag is temporary until all callers use Argus storage.
+These paths preserve the existing export fields and use imported translations
+and stored market paths. Market-group export includes direct published-type
+memberships. Omit `--language` to use the application setting. Missing Argus
+storage or datasets are errors, not requests to fall back to Eve-SD. Without
+`--argus-static`, exports retain their old behavior; the migration flag is
+temporary until all callers use Argus storage.
 
 See the [static implementation plan](dev/prompts/application-architechture/eve-argus-static-data.md)
 for the current boundary and next steps.
