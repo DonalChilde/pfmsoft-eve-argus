@@ -2,8 +2,10 @@
 
 import msgspec
 
+from pfmsoft.eve_argus.eve_sde_msgspec import converters
 from pfmsoft.eve_argus.eve_sde_msgspec.models import TypesRecord
 from pfmsoft.eve_argus.static import TypeRecord
+from pfmsoft.eve_argus.static.snapshot import StaticSnapshot
 
 
 def _optional[T](value: T | msgspec.UnsetType) -> T | None:
@@ -40,3 +42,11 @@ def legacy_type(record: TypesRecord) -> TypeRecord:
         variation_parent_type_id=_optional(record.variationParentTypeID),
         volume=_optional(record.volume),
     )
+
+
+def legacy_types(snapshot: StaticSnapshot) -> dict[int, TypeRecord]:
+    """Convert all types from a pinned legacy snapshot."""
+    return {
+        record.typeID: legacy_type(record)
+        for _, record in snapshot.records("types", converter=converters.types)
+    }

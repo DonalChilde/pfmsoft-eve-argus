@@ -92,6 +92,31 @@ def test_legacy_type_conversion_preserves_optional_fields() -> None:
     ) == (TypeRecord(type_id=34, group_id=1, name="Mineral"))
 
 
+def test_legacy_types_read_and_convert_snapshot_records() -> None:
+    """Convert all snapshot types to records keyed by their type IDs."""
+    from pfmsoft.eve_argus.application._legacy_types import legacy_types
+    from pfmsoft.eve_argus.eve_sde_msgspec import converters
+    from pfmsoft.eve_argus.eve_sde_msgspec.models import Localized, TypesRecord
+    from pfmsoft.eve_argus.static import TypeRecord
+    from pfmsoft.eve_argus.static.snapshot import StaticSnapshot
+
+    snapshot = Mock(spec=StaticSnapshot)
+    snapshot.records.return_value = [
+        (34, TypesRecord(typeID=34, groupID=1, name=Localized(en="Mineral"))),
+        (
+            35,
+            TypesRecord(
+                typeID=35, groupID=1, name=Localized(en="Hidden"), published=False
+            ),
+        ),
+    ]
+    assert legacy_types(snapshot) == {
+        34: TypeRecord(type_id=34, group_id=1, name="Mineral"),
+        35: TypeRecord(type_id=35, group_id=1, name="Hidden", published=False),
+    }
+    snapshot.records.assert_called_once_with("types", converter=converters.types)
+
+
 @dataclass
 class DatabasePaths:
     """Mutable synthetic datasets and paths for a single SDE release."""

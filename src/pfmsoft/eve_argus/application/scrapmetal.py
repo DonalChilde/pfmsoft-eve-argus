@@ -172,14 +172,11 @@ def collect_scrapmetal_reports(
             )
         else:
             from pfmsoft.eve_argus.application._legacy_materials import legacy_materials
-            from pfmsoft.eve_argus.application._legacy_types import legacy_type
+            from pfmsoft.eve_argus.application._legacy_types import legacy_types
             from pfmsoft.eve_argus.eve_sde_msgspec import converters
 
             assert legacy is not None
-            types = {
-                record.typeID: legacy_type(record)
-                for _, record in legacy.records("types", converter=converters.types)
-            }
+            types = legacy_types(legacy)
             type_materials = {
                 record.typeID: legacy_materials(record)
                 for _, record in legacy.records(
