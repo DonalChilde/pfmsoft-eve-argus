@@ -12,6 +12,7 @@ from pfmsoft.eve_argus.models.types import Language
 from pfmsoft.eve_argus.settings import EveArgusSettings
 from pfmsoft.eve_argus.static.database import open_database, validate_release_identity
 from pfmsoft.eve_argus.static.market_paths import validate_market_group_paths
+from pfmsoft.eve_argus.static.metadata import _compare_schemas
 from pfmsoft.eve_argus.static.models import (
     LANGUAGES,
     Blueprint_Activity,
@@ -181,19 +182,7 @@ class ArgusSnapshot:
                 "SELECT dataset, schema_json FROM dataset_schemas"
             )
         }
-        return SchemaComparison(
-            matched=tuple(
-                dataset
-                for dataset in datasets
-                if dataset in candidate and candidate[dataset] == retained[dataset]
-            ),
-            changed=tuple(
-                dataset
-                for dataset in datasets
-                if dataset in candidate and candidate[dataset] != retained[dataset]
-            ),
-            missing=tuple(dataset for dataset in datasets if dataset not in candidate),
-        )
+        return _compare_schemas(candidate, baseline=retained, datasets=datasets)
 
     def categories(
         self, *, language: Language | None = None

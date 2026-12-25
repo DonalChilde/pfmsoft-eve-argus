@@ -724,6 +724,29 @@ def test_snapshot_compares_retained_and_candidate_schemas(tmp_path: Path) -> Non
         assert snapshot.generation_id == newer.generation_id
 
 
+def test_numeric_schema_value_is_rejected_and_active_generation_remains(
+    tmp_path: Path,
+) -> None:
+    """Treat False and 0 as different schema values in preflight and import."""
+    settings = get_settings(tmp_path)
+    first = import_release(settings, source=Source())
+    candidate = Source(release_id="invalid")
+    candidate.schemas["types"]["additionalProperties"] = 0
+    with open_static_snapshot(settings) as snapshot:
+        assert snapshot.schema_compatibility(candidate.schemas).changed == ("types",)
+    with pytest.raises(ValueError, match="Unsupported static schemas.*types"):
+        import_release(settings, source=candidate)
+    report = next(
+        entry
+        for entry in list_import_reports(settings)
+        if entry.source_release_id == "invalid"
+    )
+    assert report.status == "failed"
+    with open_static_snapshot(settings) as snapshot:
+        assert snapshot.generation_id == first.generation_id
+        assert snapshot.type(34).name == "Mineral"
+
+
 def test_import_accepts_new_supported_schema_and_retains_previous_generation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

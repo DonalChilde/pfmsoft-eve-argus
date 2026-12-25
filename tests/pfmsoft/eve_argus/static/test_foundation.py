@@ -1,6 +1,7 @@
 """Tests for the Argus-owned static database foundations."""
 
 import sqlite3
+from copy import deepcopy
 from pathlib import Path
 
 import pytest
@@ -67,6 +68,34 @@ def test_schema_comparison_is_structural() -> None:
         "typeMaterials",
         "blueprints",
     )
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_schema_comparison_distinguishes_boolean_and_number(nested: bool) -> None:
+    """Reject numeric values where the supported schema contains a Boolean."""
+    candidate = supported_schemas()
+    schema = candidate["types"]
+    if nested:
+        definitions = schema["$defs"]
+        assert isinstance(definitions, dict)
+        schema = definitions["Localized"]
+        assert isinstance(schema, dict)
+    schema["additionalProperties"] = 0
+    assert check_schemas(candidate).changed == ("types",)
+
+
+def test_schema_comparison_checks_values_inside_arrays(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Distinguish Booleans from numbers inside nested schema arrays."""
+    from pfmsoft.eve_argus.static import metadata
+
+    baseline = supported_schemas()
+    baseline["types"]["examples"] = [True, {"example": False}]
+    candidate = deepcopy(baseline)
+    candidate["types"]["examples"] = [1, {"example": 0}]
+    monkeypatch.setattr(metadata, "supported_schemas", lambda: baseline)
+    assert check_schemas(candidate).changed == ("types",)
 
 
 def test_release_database_constraints_and_read_only(tmp_path: Path) -> None:

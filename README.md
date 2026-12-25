@@ -166,6 +166,8 @@ Missing, incomplete or out-of-range history causes a full supported-schema
 comparison. No relevant entries means "no schema changes recorded", not that
 all schemas were compared. A confirmed difference returns a nonzero exit.
 Import always checks its actual source against the packaged baseline again.
+Schema comparison distinguishes JSON Booleans from numbers, including in
+nested values.
 When an app update changes a supported schema, download a compatible Eve-SD
 release and import it. Import uses an existing Eve-SD database; it does not
 download the source automatically. A successful import retains the old Argus
