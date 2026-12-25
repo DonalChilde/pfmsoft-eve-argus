@@ -24,12 +24,10 @@ from pfmsoft.eve_argus.cli.fetch._selection_file import (
 )
 from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
 from pfmsoft.eve_argus.eve_argus import EveArgusResources
-from pfmsoft.eve_argus.eve_sde_msgspec import converters
 from pfmsoft.eve_argus.fetch_esi.update import UpdateStatus
 from pfmsoft.eve_argus.models.market_hubs import MARKET_HUBS
 from pfmsoft.eve_argus.settings import EveArgusSettings
 from pfmsoft.eve_argus.static import open_static_snapshot
-from pfmsoft.eve_argus.static.snapshot import open_snapshot
 
 logger = logging.getLogger(__name__)
 app = typer.Typer(no_args_is_help=True)
@@ -101,6 +99,9 @@ def fetch_market_orders(
                 with open_static_snapshot(settings) as snapshot:
                     regions = set(snapshot.regions())
             else:
+                from pfmsoft.eve_argus.eve_sde_msgspec import converters
+                from pfmsoft.eve_argus.static.snapshot import open_snapshot
+
                 with open_snapshot(settings) as snapshot:
                     regions = {
                         region.regionID

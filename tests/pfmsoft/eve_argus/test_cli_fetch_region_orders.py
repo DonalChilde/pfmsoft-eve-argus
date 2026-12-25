@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
@@ -333,6 +334,51 @@ def _selection_file(tmp_path: Path, content: object) -> Path:
     return path
 
 
+def test_native_region_selection_without_legacy_imports(
+    tmp_path: Path, run_without_legacy_static: Callable[..., None]
+) -> None:
+    """Validate Argus regions without importing the legacy static adapter."""
+    path = _selection_file(tmp_path, {"region_ids": [42]})
+    run_without_legacy_static(
+        """
+import sys
+from contextlib import nullcontext
+from pathlib import Path
+from types import ModuleType
+from unittest.mock import AsyncMock, Mock
+
+import pfmsoft.eve_argus
+import typer
+
+root = Path(pfmsoft.eve_argus.__file__).parent
+for name, path in (
+    ("pfmsoft.eve_argus.cli", root / "cli"),
+    ("pfmsoft.eve_argus.cli.fetch", root / "cli" / "fetch"),
+):
+    package = ModuleType(name)
+    package.__path__ = [str(path)]
+    sys.modules[name] = package
+
+from pfmsoft.eve_argus.cli.fetch import region_orders
+from pfmsoft.eve_argus.settings import SETTINGS_KEY, get_settings
+
+snapshot = Mock()
+snapshot.regions.return_value = {42: object()}
+region_orders.open_static_snapshot = Mock(return_value=nullcontext(snapshot))
+region_orders._fetch_region_orders = AsyncMock()
+ctx = typer.Context(typer.main.get_command(region_orders.app))
+ctx.obj = {SETTINGS_KEY: get_settings(Path(sys.argv[1]).parent)}
+region_orders.fetch_market_orders(
+    ctx, region_id=[43], from_file=Path(sys.argv[1]), hubs=False,
+    argus_static=True, quiet=True,
+)
+snapshot.regions.assert_called_once()
+assert region_orders._fetch_region_orders.await_args.kwargs["region_ids"] == [43, 42]
+""",
+        str(path),
+    )
+
+
 def test_from_file_regions_follow_explicit_and_precede_hubs(
     environment: CommandEnvironment,
     monkeypatch: pytest.MonkeyPatch,
@@ -345,10 +391,8 @@ def test_from_file_regions_follow_explicit_and_precede_hubs(
         (region_id, Mock(regionID=region_id)) for region_id in [42, 43, 44, *hub_ids]
     ]
     monkeypatch.setattr(
-        command,
-        "open_snapshot",
+        "pfmsoft.eve_argus.static.snapshot.open_snapshot",
         Mock(return_value=nullcontext(snapshot)),
-        raising=False,
     )
     path = _selection_file(tmp_path, {"region_ids": [44, 42, 43]})
     result = CliRunner().invoke(
@@ -375,10 +419,8 @@ def test_from_file_alone(
     snapshot = Mock()
     snapshot.records.return_value = [(42, Mock(regionID=42))]
     monkeypatch.setattr(
-        command,
-        "open_snapshot",
+        "pfmsoft.eve_argus.static.snapshot.open_snapshot",
         Mock(return_value=nullcontext(snapshot)),
-        raising=False,
     )
     path = _selection_file(tmp_path, {"region_ids": [42], "type_ids": [1]})
     result = CliRunner().invoke(
@@ -402,10 +444,8 @@ def test_from_file_unknown_regions_fail_before_fetching(
     snapshot = Mock()
     snapshot.records.return_value = [(42, Mock(regionID=42))]
     monkeypatch.setattr(
-        command,
-        "open_snapshot",
+        "pfmsoft.eve_argus.static.snapshot.open_snapshot",
         Mock(return_value=nullcontext(snapshot)),
-        raising=False,
     )
     path = _selection_file(tmp_path, {"region_ids": [42, 7]})
     result = CliRunner().invoke(
@@ -466,7 +506,7 @@ def test_from_file_argus_regions_use_active_generation(
     }.__getitem__
     import_release(environment.settings, source=source)
     legacy = Mock(side_effect=AssertionError("Legacy source must not be opened"))
-    monkeypatch.setattr(command, "open_snapshot", legacy)
+    monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", legacy)
     path = _selection_file(tmp_path, {"region_ids": [selected_id]})
     result = CliRunner().invoke(
         app,
@@ -491,7 +531,7 @@ def test_from_file_missing_argus_never_falls_back(
 
     environment.settings = get_settings(tmp_path)
     legacy = Mock(side_effect=AssertionError("Legacy source must not be opened"))
-    monkeypatch.setattr(command, "open_snapshot", legacy)
+    monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", legacy)
     path = _selection_file(tmp_path, {"region_ids": [42]})
     result = CliRunner().invoke(
         app,
@@ -514,7 +554,7 @@ def test_from_file_old_argus_generation_reports_missing_regions(
         command, "open_static_snapshot", Mock(return_value=nullcontext(snapshot))
     )
     legacy = Mock(side_effect=AssertionError("Legacy source must not be opened"))
-    monkeypatch.setattr(command, "open_snapshot", legacy)
+    monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", legacy)
     path = _selection_file(tmp_path, {"region_ids": [42]})
     result = CliRunner().invoke(
         app,
@@ -536,10 +576,8 @@ def test_from_file_incompatible_static_data_is_reported(
         "Cannot validate mapRegions for release broken. Roll back."
     )
     monkeypatch.setattr(
-        command,
-        "open_snapshot",
+        "pfmsoft.eve_argus.static.snapshot.open_snapshot",
         Mock(return_value=nullcontext(snapshot)),
-        raising=False,
     )
     path = _selection_file(tmp_path, {"region_ids": [42]})
     result = CliRunner().invoke(
