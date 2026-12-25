@@ -9,7 +9,6 @@ from typing import Literal
 
 from whenever import Instant
 
-from pfmsoft.eve_argus.eve_sde_msgspec import converters
 from pfmsoft.eve_argus.helpers.connection_helpers import db_connection_manager
 from pfmsoft.eve_argus.market_history import read as history_read
 from pfmsoft.eve_argus.market_history.helpers import first_possible_date
@@ -21,7 +20,6 @@ from pfmsoft.eve_argus.reports.history_summary import (
 )
 from pfmsoft.eve_argus.settings import EveArgusSettings
 from pfmsoft.eve_argus.static import open_static_snapshot
-from pfmsoft.eve_argus.static.snapshot import open_snapshot
 
 
 class InvalidHistoryRegionError(ValueError):
@@ -132,6 +130,9 @@ def collect_history_summaries(
             regions = {key: record.name for key, record in argus.regions().items()}
             release_id = argus.release_id
         else:
+            from pfmsoft.eve_argus.eve_sde_msgspec import converters
+            from pfmsoft.eve_argus.static.snapshot import open_snapshot
+
             legacy = stack.enter_context(open_snapshot(settings))
             argus = None
             regions = {

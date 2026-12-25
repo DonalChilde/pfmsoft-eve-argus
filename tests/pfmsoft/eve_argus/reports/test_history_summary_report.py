@@ -282,6 +282,55 @@ def argus_environment(environment: ReportEnvironment) -> ReportEnvironment:
     return environment
 
 
+def test_argus_history_application_without_legacy_imports(
+    argus_environment: ReportEnvironment,
+) -> None:
+    """Collect a native report without importing the legacy static adapter."""
+    script = """
+import builtins
+import sys
+from pathlib import Path
+from unittest.mock import Mock
+
+original_import = builtins.__import__
+
+def guarded_import(name, *args, **kwargs):
+    if name.startswith("pfmsoft.eve_argus.eve_sde_msgspec") or name in (
+        "pfmsoft.eve_argus.static.snapshot",
+        "pfmsoft.eve_argus.static.derived_market_groups",
+    ):
+        raise ImportError(f"Unexpected legacy dependency: {name}")
+    return original_import(name, *args, **kwargs)
+
+builtins.__import__ = guarded_import
+from pfmsoft.eve_argus.application.history_summary import collect_history_summaries
+from pfmsoft.eve_argus.settings import EveArgusSettings, get_settings
+
+settings = Mock(spec=EveArgusSettings, language="de")
+settings.application_directory = Path(sys.argv[1])
+settings.market_history_database = Path(sys.argv[2])
+settings.eve_link_settings = get_settings(settings.application_directory).eve_link_settings
+reports = collect_history_summaries(settings, region_ids=(int(sys.argv[3]),), argus_static=True)
+assert reports[0].region_name == "Region DE"
+assert reports[0].static_release_id == "argus-release"
+assert next(row for row in reports[0].records if row.type_id == 34).type_name == "Tritanium DE"
+"""
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            script,
+            str(argus_environment.settings.application_directory),
+            str(argus_environment.history_path),
+            str(REGION_ID),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
 def test_argus_history_summary_localizes_without_legacy_snapshot(
     argus_environment: ReportEnvironment,
     tmp_path: Path,
@@ -289,9 +338,7 @@ def test_argus_history_summary_localizes_without_legacy_snapshot(
 ) -> None:
     """Keep report fields and localized paths without falling back to Eve-SD."""
     legacy = Mock(side_effect=AssertionError("Legacy source must not be opened"))
-    monkeypatch.setattr(
-        "pfmsoft.eve_argus.application.history_summary.open_snapshot", legacy
-    )
+    monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", legacy)
     destination = tmp_path / "argus-history"
     result = invoke(
         argus_environment,
@@ -322,9 +369,7 @@ def test_argus_history_missing_catalog_never_falls_back(
 ) -> None:
     """A missing Argus catalog cannot trigger a legacy read or output."""
     legacy = Mock(side_effect=AssertionError("Legacy source must not be opened"))
-    monkeypatch.setattr(
-        "pfmsoft.eve_argus.application.history_summary.open_snapshot", legacy
-    )
+    monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", legacy)
     destination = tmp_path / "missing-argus"
     result = invoke(
         environment,
