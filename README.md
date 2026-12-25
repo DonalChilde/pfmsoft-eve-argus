@@ -116,12 +116,15 @@ with open_static_snapshot(settings) as snapshot:
     types_by_id: dict[int, TypeRecord] = snapshot.types(published=True)
     activities_by_id = snapshot.industry_activities()
     materials_by_type_id = snapshot.type_materials()
+    blueprints_by_type_id = snapshot.blueprints()
 ```
 
 Do not use the snapshot after its context closes. Argus queries do not open
 the source or dynamic database. Industry activity names and descriptions are
 unlocalized in the official data. Older generations remain readable, but
-activity and material queries require generations that contain those datasets.
+activity, material and blueprint queries require generations that contain those
+datasets. Blueprint material and product IDs preserve official references,
+including IDs absent from the source types dataset.
 
 **Migration in progress:** the old `static create`, `sync`, `rollback`, `reset`
 and `releases` commands still manage the legacy Eve-SD-backed workflow.

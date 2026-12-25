@@ -17,6 +17,11 @@ from pfmsoft.eve_argus.static.metadata import (
     SUPPORTED_SDE_RELEASE_ID,
 )
 from pfmsoft.eve_argus.static.models import (
+    BlueprintActivityRecord,
+    BlueprintMaterialRecord,
+    BlueprintProductRecord,
+    BlueprintRecord,
+    BlueprintSkillRecord,
     CategoryRecord,
     GroupRecord,
     IndustryActivityRecord,
@@ -50,6 +55,11 @@ __all__ = [
     "SUPPORTED_SDE_BUILD_NUMBER",
     "SUPPORTED_SDE_RELEASE_ID",
     "ArgusSnapshot",
+    "BlueprintActivityRecord",
+    "BlueprintMaterialRecord",
+    "BlueprintProductRecord",
+    "BlueprintRecord",
+    "BlueprintSkillRecord",
     "CategoryRecord",
     "GroupRecord",
     "ImportReport",

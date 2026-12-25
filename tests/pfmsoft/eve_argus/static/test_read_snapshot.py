@@ -225,3 +225,24 @@ def test_version_four_generation_keeps_activities_without_type_materials(
         with pytest.raises(LookupError, match="typeMaterials.*unavailable"):
             snapshot.type_materials()
     assert hashlib.sha256(database.read_bytes()).digest() == before
+
+
+def test_version_five_generation_keeps_materials_without_blueprints(
+    settings: EveArgusSettings,
+) -> None:
+    """Keep retained format-5 generations immutable and report missing blueprints."""
+    database = StaticSettings.from_application(settings).releases / "fixture.sqlite"
+    with sqlite3.connect(database) as connection:
+        connection.executescript(
+            "DROP TABLE blueprint_materials; DROP TABLE blueprint_products;"
+            "DROP TABLE blueprint_skills; DROP TABLE blueprint_activities;"
+            "DROP TABLE blueprints; PRAGMA user_version=5;"
+        )
+    before = hashlib.sha256(database.read_bytes()).digest()
+    select_release(settings, generation_id="fixture")
+    with open_static_snapshot(settings) as snapshot:
+        assert snapshot.type_materials() == {}
+        assert snapshot.type(34).name == "34 en"
+        with pytest.raises(LookupError, match="blueprints.*unavailable"):
+            snapshot.blueprints()
+    assert hashlib.sha256(database.read_bytes()).digest() == before

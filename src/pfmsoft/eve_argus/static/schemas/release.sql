@@ -1,5 +1,5 @@
 PRAGMA foreign_keys = ON;
-PRAGMA user_version = 5;
+PRAGMA user_version = 6;
 
 CREATE TABLE release_metadata (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -214,6 +214,52 @@ CREATE TABLE type_material_randomized (
     quantity_min INTEGER NOT NULL,
     quantity_max INTEGER NOT NULL,
     PRIMARY KEY (type_id, position)
+) STRICT;
+
+CREATE TABLE blueprints (
+    blueprint_type_id INTEGER PRIMARY KEY REFERENCES types(type_id) DEFERRABLE INITIALLY DEFERRED,
+    max_production_limit INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE blueprint_activities (
+    blueprint_type_id INTEGER NOT NULL REFERENCES blueprints(blueprint_type_id),
+    activity TEXT NOT NULL CHECK (activity IN ('copying', 'invention', 'manufacturing', 'reaction', 'research_material', 'research_time')),
+    time INTEGER NOT NULL,
+    materials_present INTEGER NOT NULL CHECK (materials_present IN (0, 1)),
+    products_present INTEGER NOT NULL CHECK (products_present IN (0, 1)),
+    skills_present INTEGER NOT NULL CHECK (skills_present IN (0, 1)),
+    PRIMARY KEY (blueprint_type_id, activity)
+) STRICT;
+
+CREATE TABLE blueprint_materials (
+    blueprint_type_id INTEGER NOT NULL,
+    activity TEXT NOT NULL,
+    position INTEGER NOT NULL CHECK (position >= 0),
+    type_id INTEGER NOT NULL,
+    quantity INTEGER NOT NULL,
+    PRIMARY KEY (blueprint_type_id, activity, position),
+    FOREIGN KEY (blueprint_type_id, activity) REFERENCES blueprint_activities(blueprint_type_id, activity)
+) STRICT;
+
+CREATE TABLE blueprint_products (
+    blueprint_type_id INTEGER NOT NULL,
+    activity TEXT NOT NULL,
+    position INTEGER NOT NULL CHECK (position >= 0),
+    type_id INTEGER NOT NULL,
+    quantity INTEGER NOT NULL,
+    probability REAL,
+    PRIMARY KEY (blueprint_type_id, activity, position),
+    FOREIGN KEY (blueprint_type_id, activity) REFERENCES blueprint_activities(blueprint_type_id, activity)
+) STRICT;
+
+CREATE TABLE blueprint_skills (
+    blueprint_type_id INTEGER NOT NULL,
+    activity TEXT NOT NULL,
+    position INTEGER NOT NULL CHECK (position >= 0),
+    type_id INTEGER NOT NULL,
+    level INTEGER NOT NULL,
+    PRIMARY KEY (blueprint_type_id, activity, position),
+    FOREIGN KEY (blueprint_type_id, activity) REFERENCES blueprint_activities(blueprint_type_id, activity)
 ) STRICT;
 
 CREATE TABLE type_translations (

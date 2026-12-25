@@ -234,6 +234,7 @@ def argus_environment(environment: ReportEnvironment) -> ReportEnvironment:
         "mapSolarSystems": [],
         "industryActivities": [],
         "typeMaterials": [],
+        "blueprints": [],
     }.__getitem__
     assert isinstance(environment.settings, Mock)
     environment.settings.configure_mock(language="de")

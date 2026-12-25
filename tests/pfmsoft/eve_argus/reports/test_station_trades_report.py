@@ -908,6 +908,7 @@ def test_argus_station_trades_match_legacy_without_write_lock(
         "mapSolarSystems": [],
         "industryActivities": [],
         "typeMaterials": [],
+        "blueprints": [],
     }.__getitem__
     import_release(environment.settings, source=source)
     legacy_open = Mock(side_effect=AssertionError("Legacy source must not be opened"))

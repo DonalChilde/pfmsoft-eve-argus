@@ -459,6 +459,7 @@ def test_from_file_argus_regions_use_active_generation(
         "mapSolarSystems": [],
         "industryActivities": [],
         "typeMaterials": [],
+        "blueprints": [],
     }.__getitem__
     import_release(environment.settings, source=source)
     legacy = Mock(side_effect=AssertionError("Legacy source must not be opened"))

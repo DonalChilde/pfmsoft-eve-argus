@@ -911,6 +911,7 @@ def test_argus_scrapmetal_matches_legacy_without_write_lock(
         "types": datasets["types"][1],
         "typeMaterials": datasets["typeMaterials"][1],
         "industryActivities": [],
+        "blueprints": [],
         "mapRegions": [],
         "mapSolarSystems": [],
     }.__getitem__

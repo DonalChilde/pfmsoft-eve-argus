@@ -100,6 +100,7 @@ def argus_settings(tmp_path: Path) -> EveArgusSettings:
         "mapSolarSystems": [],
         "industryActivities": [],
         "typeMaterials": [],
+        "blueprints": [],
     }.__getitem__
     import_release(settings, source=source)
     return settings

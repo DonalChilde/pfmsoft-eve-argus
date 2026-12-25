@@ -778,6 +778,7 @@ def test_argus_blueprints_match_legacy_and_keep_full_comparison_universe(
         "mapSolarSystems": [],
         "industryActivities": [],
         "typeMaterials": [],
+        "blueprints": [],
     }.__getitem__
     import_release(settings, source=source)
     legacy_open = Mock(side_effect=AssertionError("Legacy source must not be opened"))

@@ -86,6 +86,7 @@ class Source:
             "mapSolarSystems": [],
             "industryActivities": [],
             "typeMaterials": [],
+            "blueprints": [],
         }
     )
 
@@ -172,6 +173,7 @@ def test_imports_linked_type_datasets_and_localized_fields(tmp_path: Path) -> No
         "mapSolarSystems": 0,
         "industryActivities": 0,
         "typeMaterials": 0,
+        "blueprints": 0,
     }
 
 
@@ -372,6 +374,115 @@ def test_imports_fixed_and_randomized_type_materials(tmp_path: Path) -> None:
     )
 
 
+def test_imports_complete_blueprints(tmp_path: Path) -> None:
+    """Preserve all activities, ordered children and optional collection presence."""
+    settings = get_settings(tmp_path)
+    source = Source()
+    source.data["blueprints"] = [
+        {
+            "blueprintTypeID": 34,
+            "maxProductionLimit": 300,
+            "activities": {
+                "copying": {"time": 10},
+                "invention": {
+                    "time": 20,
+                    "materials": [],
+                    "products": [
+                        {"typeID": 999, "quantity": 2, "probability": 0.4},
+                        {"typeID": 35, "quantity": 1},
+                    ],
+                    "skills": [{"typeID": 36, "level": 4}],
+                },
+                "manufacturing": {
+                    "time": 30,
+                    "materials": [
+                        {"typeID": 35, "quantity": 3},
+                        {"typeID": 35, "quantity": 4},
+                    ],
+                    "products": [],
+                },
+                "reaction": {"time": 40},
+                "research_material": {"time": 50},
+                "research_time": {"time": 60},
+            },
+        },
+        {"blueprintTypeID": 35, "maxProductionLimit": 1, "activities": {}},
+    ]
+    result = import_release(settings, source=source)
+    with open_static_snapshot(settings) as snapshot:
+        records = snapshot.blueprints()
+        assert tuple(records) == (34, 35)
+        blueprint = records[34]
+        assert blueprint.blueprint_type_id == 34
+        assert blueprint.max_production_limit == 300
+        assert set(blueprint.activities) == {
+            "copying",
+            "invention",
+            "manufacturing",
+            "reaction",
+            "research_material",
+            "research_time",
+        }
+        assert blueprint.activities["copying"].materials is None
+        invention = blueprint.activities["invention"]
+        assert invention.materials == ()
+        assert invention.products is not None
+        assert [(p.type_id, p.quantity, p.probability) for p in invention.products] == [
+            (999, 2, 0.4),
+            (35, 1, None),
+        ]
+        assert invention.skills is not None
+        assert [(s.type_id, s.level) for s in invention.skills] == [(36, 4)]
+        manufacturing = blueprint.activities["manufacturing"]
+        assert manufacturing.materials is not None
+        assert [(m.type_id, m.quantity) for m in manufacturing.materials] == [
+            (35, 3),
+            (35, 4),
+        ]
+        assert manufacturing.products == ()
+        assert manufacturing.skills is None
+        assert records[35].activities == {}
+    assert (
+        import_report(settings, import_id=result.import_id).dataset_counts["blueprints"]
+        == 2
+    )
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        {"blueprintTypeID": 34, "maxProductionLimit": 1, "activities": []},
+        {"blueprintTypeID": 34, "maxProductionLimit": 1, "activities": {"bad": {}}},
+        {
+            "blueprintTypeID": 34,
+            "maxProductionLimit": 1,
+            "activities": {"copying": {"time": True}},
+        },
+        {
+            "blueprintTypeID": 34,
+            "maxProductionLimit": 1,
+            "activities": {"copying": {"time": 1, "products": []}},
+        },
+        {
+            "blueprintTypeID": 34,
+            "maxProductionLimit": 1,
+            "activities": {"invention": {"time": 1, "products": [{"typeID": 35}]}},
+        },
+        {"blueprintTypeID": 999, "maxProductionLimit": 1, "activities": {}},
+    ],
+)
+def test_invalid_blueprints_fail_import(
+    tmp_path: Path, record: dict[str, object]
+) -> None:
+    """Reject malformed activities and blueprint IDs absent from types."""
+    settings = get_settings(tmp_path)
+    source = Source()
+    source.data["blueprints"] = [record]
+    with pytest.raises(ValueError):
+        import_release(settings, source=source)
+    assert list_import_reports(settings)[0].status == "failed"
+
+
 @pytest.mark.parametrize(
     "record",
     [
@@ -458,6 +569,7 @@ def test_import_localization_publication_and_report(tmp_path: Path) -> None:
         "mapSolarSystems": 0,
         "industryActivities": 0,
         "typeMaterials": 0,
+        "blueprints": 0,
     }
     assert len(report.fallbacks) == 48
     paths = StaticSettings.from_application(settings)
@@ -622,6 +734,7 @@ def test_publication_failure_is_atomic(tmp_path: Path, stage: str) -> None:
         "mapSolarSystems": 0,
         "industryActivities": 0,
         "typeMaterials": 0,
+        "blueprints": 0,
     }
     assert len(failed.fallbacks) == 48
     assert failed.error_message == "injected publication failure"
@@ -681,6 +794,7 @@ def test_source_read_failure_retains_partial_diagnostics(
         "mapSolarSystems": 0,
         "industryActivities": 0,
         "typeMaterials": 0,
+        "blueprints": 0,
     }
     assert len(failed.fallbacks) == 20
     with open_static_snapshot(settings) as snapshot:
@@ -734,6 +848,7 @@ def test_import_rejects_a_different_tenant(tmp_path: Path) -> None:
         "mapSolarSystems": 0,
         "industryActivities": 0,
         "typeMaterials": 0,
+        "blueprints": 0,
     }
     assert failed.fallbacks == ()
 

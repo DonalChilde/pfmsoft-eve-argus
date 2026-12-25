@@ -65,6 +65,7 @@ def test_schema_comparison_is_structural() -> None:
         "mapSolarSystems",
         "industryActivities",
         "typeMaterials",
+        "blueprints",
     )
 
 

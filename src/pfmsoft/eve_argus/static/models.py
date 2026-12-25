@@ -9,6 +9,50 @@ LANGUAGES: tuple[Language, ...] = ("en", "de", "fr", "ja", "ru", "zh", "es", "ko
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class BlueprintMaterialRecord:
+    """One material consumed by an activity."""
+
+    type_id: int
+    quantity: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class BlueprintProductRecord:
+    """One activity product and its optional invention probability."""
+
+    type_id: int
+    quantity: int
+    probability: float | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class BlueprintSkillRecord:
+    """One required skill and its level."""
+
+    type_id: int
+    level: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class BlueprintActivityRecord:
+    """Activity time and ordered optional material, product and skill lists."""
+
+    time: int
+    materials: tuple[BlueprintMaterialRecord, ...] | None
+    products: tuple[BlueprintProductRecord, ...] | None
+    skills: tuple[BlueprintSkillRecord, ...] | None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class BlueprintRecord:
+    """One blueprint and its named activities."""
+
+    blueprint_type_id: int
+    max_production_limit: int
+    activities: dict[str, BlueprintActivityRecord]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class IndustryActivityRecord:
     """One official industry activity with its unlocalized name and description."""
 

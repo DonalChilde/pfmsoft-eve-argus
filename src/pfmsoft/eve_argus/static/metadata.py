@@ -18,6 +18,7 @@ SUPPORTED_DATASETS = (
     "mapSolarSystems",
     "industryActivities",
     "typeMaterials",
+    "blueprints",
 )
 
 

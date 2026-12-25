@@ -51,6 +51,7 @@ def _source(*, name: str = "Mineral") -> Mock:
         "mapSolarSystems": [],
         "industryActivities": [],
         "typeMaterials": [],
+        "blueprints": [],
     }.__getitem__
     return source
 
@@ -112,6 +113,7 @@ def test_import_inspect_and_activate_argus_generations(tmp_path: Path) -> None:
         "mapSolarSystems": 0,
         "industryActivities": 0,
         "typeMaterials": 0,
+        "blueprints": 0,
     }
     assert len(json.loads(report.stdout)["fallbacks"]) == 14
 

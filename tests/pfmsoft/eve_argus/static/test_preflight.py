@@ -66,7 +66,7 @@ def test_no_relevant_entries_do_not_claim_schema_comparison(unrelated: bool) -> 
     source = Source()
     if unrelated:
         assert source.changelog is not None
-        source.changelog.append(_change(dataset="blueprints"))
+        source.changelog.append(_change(dataset="certificates"))
     report = check_source_schema(source)
     assert report.changelog_coverage == "complete"
     assert report.datasets_compared == ()

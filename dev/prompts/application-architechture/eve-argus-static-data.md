@@ -29,9 +29,10 @@ Atomic publication and persistent failure reports were completed earlier in
 The types-export, map-dataset, price-summary, history-summary, planetary
 operations, market-order file-selection, hub-trades, station-trades,
 corporation-blueprint, corporation-jobs and scrapmetal slices are complete.
-Format-5 imports also include industry activities and type materials. Inspect
-the remaining callers and select the next bounded migration. Keep the legacy
-path available during migration. Commit verified steps and update this record.
+Format-6 imports also include industry activities, type materials and blueprints.
+Next migrate market-history selection, including every selection mode. Keep the
+legacy path available during migration. Commit verified steps and update this
+record.
 
 Inspect each remaining caller before choosing its dataset scope. Do not remove
 the old snapshot or its dynamic-resource coordination while callers still
@@ -124,6 +125,15 @@ This handoff requests continued development, not another investigation of that
 completion issue.
 
 ### Implementation progress
+
+**2026-12-25: blueprint dataset implemented.** Format-6 generations store the
+complete blueprint record, all six activity kinds, ordered materials, products,
+skills, optional probabilities, and absent versus empty collections. Official
+material and product IDs may refer to types absent from the same source release;
+the importer preserves those IDs rather than rejecting them. The baseline schema
+matches, and all 5,164 official blueprint records round-tripped in memory.
+Formats 1 through 5 remain readable and require a new import for blueprint
+queries. Validation: 1,429 maintained regression tests passed.
 
 **2026-12-25: scrapmetal reports migrated behind an opt-in flag.** The CLI
 `reports scrapmetal --argus-static` and Python

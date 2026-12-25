@@ -206,6 +206,17 @@ _DATASETS = {
         {"type_id"},
         False,
     ),
+    "blueprints": (
+        "blueprints",
+        "",
+        {
+            "blueprint_type_id": "blueprintTypeID",
+            "max_production_limit": "maxProductionLimit",
+        },
+        "blueprint_type_id",
+        {"blueprint_type_id", "max_production_limit"},
+        False,
+    ),
 }
 _BOOLEANS = {
     "has_types",
@@ -356,6 +367,83 @@ def _insert_type_materials(
             )
 
 
+def _insert_blueprint_activities(
+    connection: sqlite3.Connection, *, record: Mapping[str, object], blueprint_id: int
+) -> None:
+    activities = record.get("activities")
+    kinds = {
+        "copying",
+        "invention",
+        "manufacturing",
+        "reaction",
+        "research_material",
+        "research_time",
+    }
+    if not isinstance(activities, dict) or not activities.keys() <= kinds:
+        raise ValueError(f"Invalid blueprints.activities: {activities!r}")
+    for kind, activity in activities.items():
+        fields = {"time", "materials", "skills"}
+        if kind in {"invention", "manufacturing", "reaction"}:
+            fields.add("products")
+        if (
+            not isinstance(activity, dict)
+            or not activity.keys() <= fields
+            or type(activity.get("time")) is not int
+        ):
+            raise ValueError(f"Invalid blueprints.{kind}: {activity!r}")
+        connection.execute(
+            "INSERT INTO blueprint_activities VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                blueprint_id,
+                kind,
+                activity["time"],
+                "materials" in activity,
+                "products" in activity,
+                "skills" in activity,
+            ),
+        )
+        for field in ("materials", "products", "skills"):
+            if field not in activity:
+                continue
+            items = activity[field]
+            if not isinstance(items, list):
+                raise ValueError(f"Invalid blueprints.{kind}.{field}: {items!r}")
+            for position, item in enumerate(items):
+                required = {"typeID", "level" if field == "skills" else "quantity"}
+                optional = (
+                    {"probability"}
+                    if field == "products" and kind == "invention"
+                    else set()
+                )
+                if (
+                    not isinstance(item, dict)
+                    or not required <= item.keys()
+                    or not item.keys() <= required | optional
+                    or any(type(item[key]) is not int for key in required)
+                ):
+                    raise ValueError(
+                        f"Invalid blueprints.{kind}.{field} item: {item!r}"
+                    )
+                probability = item.get("probability")
+                if "probability" in item and (
+                    type(probability) not in (int, float)
+                    or not math.isfinite(probability)
+                ):
+                    raise ValueError(f"Invalid blueprints probability: {probability!r}")
+                values = (blueprint_id, kind, position, item["typeID"])
+                if field == "products":
+                    connection.execute(
+                        "INSERT INTO blueprint_products VALUES (?, ?, ?, ?, ?, ?)",
+                        (*values, item["quantity"], probability),
+                    )
+                else:
+                    value = item["level" if field == "skills" else "quantity"]
+                    connection.execute(
+                        f"INSERT INTO blueprint_{field} VALUES (?, ?, ?, ?, ?)",
+                        (*values, value),
+                    )
+
+
 def _insert_dataset(
     connection: sqlite3.Connection,
     *,
@@ -416,7 +504,13 @@ def _insert_dataset(
             if not isinstance(record_id, int):
                 raise ValueError(f"Invalid typeMaterials.typeID: {record_id!r}")
             _insert_type_materials(connection, record=record, type_id=record_id)
-        if dataset not in {"industryActivities", "typeMaterials"}:
+        if dataset == "blueprints":
+            if not isinstance(record_id, int):
+                raise ValueError(f"Invalid blueprints.blueprintTypeID: {record_id!r}")
+            _insert_blueprint_activities(
+                connection, record=record, blueprint_id=record_id
+            )
+        if dataset not in {"industryActivities", "typeMaterials", "blueprints"}:
             names = _translations(
                 record,
                 dataset=dataset,
