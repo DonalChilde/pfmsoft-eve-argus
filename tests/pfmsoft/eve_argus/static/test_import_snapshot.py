@@ -2,7 +2,7 @@
 
 import logging
 import sqlite3
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from unittest.mock import Mock
@@ -108,6 +108,51 @@ class Source:
     def records(self, dataset: str) -> Iterable[Mapping[str, object]]:
         """Iterate raw test records."""
         return iter(self.data[dataset])
+
+
+def test_native_market_paths_do_not_use_legacy_cache(
+    tmp_path: Path, run_without_legacy_static: Callable[..., None]
+) -> None:
+    """Import and read derived market data without loading the legacy cache."""
+    run_without_legacy_static(
+        """
+import sys
+from pathlib import Path
+from unittest.mock import Mock
+
+from pfmsoft.eve_argus.settings import get_settings
+from pfmsoft.eve_argus.static import import_release, open_static_snapshot
+from pfmsoft.eve_argus.static.metadata import supported_schemas
+
+settings = get_settings(Path(sys.argv[1]))
+schemas = supported_schemas()
+records = dict.fromkeys(schemas, [])
+records["marketGroups"] = [
+    {"marketGroupID": 10, "hasTypes": True, "name": {"en": "Root"}}
+]
+records["types"] = [
+    {"typeID": 34, "groupID": 1, "marketGroupID": 10,
+     "name": {"en": "Mineral"}, "published": True}
+]
+records["groups"] = [{"groupID": 1, "categoryID": 1, "name": {"en": "Group"}}]
+records["categories"] = [
+    {"categoryID": 1, "name": {"en": "Category"}, "published": True}
+]
+source = Mock()
+source.release_id = "20261217T111834Z"
+source.build_number = 3857798
+source.tenant = "tranquility"
+source.schema.side_effect = schemas.__getitem__
+source.records.side_effect = records.__getitem__
+imported = import_release(settings, source=source)
+assert imported.database.is_file()
+with open_static_snapshot(settings) as snapshot:
+    assert snapshot.market_group_paths() == {10: ((10,), ("Root",))}
+    assert snapshot.market_group_memberships() == {10: (34,)}
+assert not (settings.argus_dynamic_database.parent / "cache").exists()
+""",
+        str(tmp_path),
+    )
 
 
 def test_imports_linked_type_datasets_and_localized_fields(tmp_path: Path) -> None:

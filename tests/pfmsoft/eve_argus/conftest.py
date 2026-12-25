@@ -22,6 +22,7 @@ def guarded_import(name, *args, **kwargs):
     if name.startswith("pfmsoft.eve_argus.eve_sde_msgspec") or name in (
         "pfmsoft.eve_argus.static.snapshot",
         "pfmsoft.eve_argus.static.derived_market_groups",
+        "pfmsoft.eve_argus.static.market_group_cache",
     ):
         raise ImportError(f"Unexpected legacy dependency: {name}")
     return original_import(name, *args, **kwargs)
