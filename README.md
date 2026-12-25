@@ -791,13 +791,17 @@ uv run eve-argus fetch market-orders --region-id 10000002
 uv run eve-argus fetch market-orders --hubs
 uv run eve-argus fetch market-orders --region-id 10000002 --region-id 10000043 --hubs
 uv run eve-argus fetch market-orders --from ./selection.json
+uv run eve-argus fetch market-orders --from ./selection.json --argus-static
 ```
 
 Provide at least one `--region-id`, a `--from` [selection file](#selection-files),
 or `--hubs` to select all configured hub regions. Explicit regions are processed
 first, then file regions, then hub regions, with duplicates removed in first-seen
-order. File regions must exist in the static map-regions dataset. Each selected region's full order book
-is fetched, not just the orders within the hub system. Current cached responses
+order. File regions must exist in the static map-regions dataset. Use
+`--argus-static` to validate them against the active Argus generation instead
+of Eve-SD; missing Argus data is an error. This flag only affects file-region
+validation. Each selected region's full order book is fetched, not just the
+orders within the hub system. Current cached responses
 are reused; a failed update stops the command with a nonzero exit status.
 Each region reports its stored order count (buy and sell orders combined) for
 the fetched or cached snapshot without loading the order records into memory.

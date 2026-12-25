@@ -26,8 +26,9 @@ Atomic publication and persistent failure reports were completed earlier in
 
 #### Next slice
 
-The types-export, map-dataset, price-summary, history-summary and planetary
-operations slices are complete; see the implementation progress below.
+The types-export, map-dataset, price-summary, history-summary, planetary
+operations and market-order file-selection slices are complete; see the
+implementation progress below.
 Inspect the remaining callers and select the next bounded migration. Keep the
 legacy path available during migration. Commit verified steps and update this
 record.
@@ -123,6 +124,14 @@ This handoff requests continued development, not another investigation of that
 completion issue.
 
 ### Implementation progress
+
+**2026-12-25: market-order file selection migrated behind an opt-in flag.**
+`fetch market-orders --from ... --argus-static` validates file-region IDs
+against the active Argus generation before starting fetch resources. Missing
+Argus map data is an error; it never falls back to Eve-SD. Explicit IDs and
+hub selection retain their existing behavior.
+Validation: 50 focused tests and 1,397 maintained regression tests passed.
+Changed files passed lint, format, type and Pylance syntax checks.
 
 **2026-12-25: planetary operations migrated behind an opt-in flag.** The CLI
 `reports planetary-operations --argus-static` and Python

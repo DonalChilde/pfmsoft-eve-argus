@@ -28,6 +28,7 @@ from pfmsoft.eve_argus.eve_sde_msgspec import converters
 from pfmsoft.eve_argus.fetch_esi.update import UpdateStatus
 from pfmsoft.eve_argus.models.market_hubs import MARKET_HUBS
 from pfmsoft.eve_argus.settings import EveArgusSettings
+from pfmsoft.eve_argus.static import open_static_snapshot
 from pfmsoft.eve_argus.static.snapshot import open_snapshot
 
 logger = logging.getLogger(__name__)
@@ -54,6 +55,13 @@ def fetch_market_orders(
     ] = None,
     hubs: Annotated[
         bool, typer.Option("--hubs", help="Append all defined market hub regions.")
+    ] = False,
+    argus_static: Annotated[
+        bool,
+        typer.Option(
+            "--argus-static",
+            help="Validate file regions against the active Argus generation.",
+        ),
     ] = False,
     quiet: Annotated[
         bool,
@@ -89,14 +97,25 @@ def fetch_market_orders(
     settings = get_eve_argus_settings_from_context(ctx)
     if file_region_ids:
         try:
-            with open_snapshot(settings) as snapshot:
-                regions = {
-                    region.regionID
-                    for _, region in snapshot.records(
-                        "mapRegions", converter=converters.mapRegions
-                    )
-                }
-        except (OSError, sqlite3.Error, SdeError, ValueError) as error:
+            if argus_static:
+                with open_static_snapshot(settings) as snapshot:
+                    regions = set(snapshot.regions())
+            else:
+                with open_snapshot(settings) as snapshot:
+                    regions = {
+                        region.regionID
+                        for _, region in snapshot.records(
+                            "mapRegions", converter=converters.mapRegions
+                        )
+                    }
+        except (
+            OSError,
+            sqlite3.Error,
+            SdeError,
+            ValueError,
+            LookupError,
+            RuntimeError,
+        ) as error:
             logger.error("Market-order region selection failed: %s", error)
             Console(stderr=True).print(f"Error: {error}", markup=False)
             raise typer.Exit(code=1) from error

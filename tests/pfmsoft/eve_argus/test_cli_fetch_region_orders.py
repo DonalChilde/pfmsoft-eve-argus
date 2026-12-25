@@ -418,6 +418,109 @@ def test_from_file_unknown_regions_fail_before_fetching(
     environment.updater.assert_not_awaited()
 
 
+@pytest.mark.parametrize(
+    ("selected_id", "expected_exit"),
+    [(42, 0), (43, 2)],
+)
+def test_from_file_argus_regions_use_active_generation(
+    environment: CommandEnvironment,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    selected_id: int,
+    expected_exit: int,
+) -> None:
+    """Validate regions against Argus before starting network work."""
+    from pfmsoft.eve_argus.settings import get_settings
+    from pfmsoft.eve_argus.static import import_release
+    from pfmsoft.eve_argus.static.metadata import supported_schemas
+    from pfmsoft.eve_argus.static.source import SdeReleaseSource
+
+    environment.settings = get_settings(tmp_path)
+    source = Mock(spec=SdeReleaseSource)
+    source.release_id = "argus-release"
+    source.build_number = 1
+    source.tenant = "tranquility"
+    source.schema.side_effect = supported_schemas().__getitem__
+    source.records.side_effect = {
+        "categories": [],
+        "groups": [],
+        "metaGroups": [],
+        "marketGroups": [],
+        "types": [],
+        "mapRegions": [
+            {
+                "regionID": 42,
+                "name": {"en": "Example"},
+                "constellationIDs": [],
+                "nebulaID": 1,
+                "position": {"x": 0, "y": 0, "z": 0},
+            }
+        ],
+        "mapSolarSystems": [],
+    }.__getitem__
+    import_release(environment.settings, source=source)
+    legacy = Mock(side_effect=AssertionError("Legacy source must not be opened"))
+    monkeypatch.setattr(command, "open_snapshot", legacy)
+    path = _selection_file(tmp_path, {"region_ids": [selected_id]})
+    result = CliRunner().invoke(
+        app,
+        ["fetch", "market-orders", "--from", str(path), "--argus-static", "--quiet"],
+        obj={SETTINGS_KEY: environment.settings},
+    )
+
+    assert result.exit_code == expected_exit, (result.output, result.exception)
+    if expected_exit == 0:
+        environment.updater.assert_awaited_once()
+    else:
+        assert "Unknown region IDs" in result.output
+        environment.factory.assert_not_called()
+    legacy.assert_not_called()
+
+
+def test_from_file_missing_argus_never_falls_back(
+    environment: CommandEnvironment, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A missing Argus catalog fails visibly before accessing fetch resources."""
+    from pfmsoft.eve_argus.settings import get_settings
+
+    environment.settings = get_settings(tmp_path)
+    legacy = Mock(side_effect=AssertionError("Legacy source must not be opened"))
+    monkeypatch.setattr(command, "open_snapshot", legacy)
+    path = _selection_file(tmp_path, {"region_ids": [42]})
+    result = CliRunner().invoke(
+        app,
+        ["fetch", "market-orders", "--from", str(path), "--argus-static", "--quiet"],
+        obj={SETTINGS_KEY: environment.settings},
+    )
+    assert result.exit_code == 1
+    assert "Static catalog" in result.output
+    environment.factory.assert_not_called()
+    legacy.assert_not_called()
+
+
+def test_from_file_old_argus_generation_reports_missing_regions(
+    environment: CommandEnvironment, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A retained generation without map data must not start fetching."""
+    snapshot = Mock()
+    snapshot.regions.side_effect = LookupError("mapRegions requires a new import")
+    monkeypatch.setattr(
+        command, "open_static_snapshot", Mock(return_value=nullcontext(snapshot))
+    )
+    legacy = Mock(side_effect=AssertionError("Legacy source must not be opened"))
+    monkeypatch.setattr(command, "open_snapshot", legacy)
+    path = _selection_file(tmp_path, {"region_ids": [42]})
+    result = CliRunner().invoke(
+        app,
+        ["fetch", "market-orders", "--from", str(path), "--argus-static", "--quiet"],
+        obj={SETTINGS_KEY: environment.settings},
+    )
+    assert result.exit_code == 1
+    assert "mapRegions requires a new import" in result.output
+    environment.factory.assert_not_called()
+    legacy.assert_not_called()
+
+
 def test_from_file_incompatible_static_data_is_reported(
     environment: CommandEnvironment, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
