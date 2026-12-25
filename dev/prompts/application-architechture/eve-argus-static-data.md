@@ -31,6 +31,8 @@ Recent completed steps include:
 
 Atomic publication and persistent failure reports were completed earlier in
 `af83d5b`. Do not replace that implementation with the earlier importer draft.
+Historical progress entries below describe behavior at the time of each step;
+the current decisions in this handoff supersede them.
 
 #### Next slice
 
@@ -45,10 +47,10 @@ and consolidating legacy lifecycle commands. Keep the legacy path available
 until its callers and dynamic-resource coordination have migrated. Commit
 verified steps and update this record.
 
-An active schema difference stops import, even when the candidate matches the
-packaged baseline. This follows the current comparison policy but can block an
-application-supported schema upgrade. Decide a reviewed migration procedure
-before changing that policy or removing the old generation.
+When an app update changes a supported schema, download and import a compatible
+Eve-SD release. The packaged baseline determines import compatibility; an older
+active schema does not block the new import. Keep prior generations. Automatic
+downgrade, versioned directories and cross-version data migration are deferred.
 
 Inspect each remaining caller before choosing its dataset scope. Do not remove
 the old snapshot or its dynamic-resource coordination while callers still
@@ -131,12 +133,14 @@ depend on it.
 - Preflight is advisory. It checks official `afterBuildNumber` thresholds and
   falls back explicitly when history is insufficient. Import always checks its
   actual schemas again.
-- Import also compares candidate schemas with the active generation. Retained
-  differences or invalid retained schemas stop the import. Older formats are
-  compared only for datasets they contain.
+- Import checks candidate schemas against the packaged baseline without
+  depending on the active generation's schemas. Record reads and activation
+  reject retained schemas that differ from or are missing from the current
+  baseline. Older formats remain available for validation and comparison.
 - `static check-schema --against-active` also compares all source schemas with
   the active generation without importing. Its opt-in JSON output separates
   baseline and active results; either confirmed difference exits nonzero.
+  An active-only difference is diagnostic, not an import blocker.
 - `static init --argus-static --offline` initializes an empty Argus catalog
   without replacement. The existing `static init` remains the legacy default.
 - The `--argus-static` migration flags are temporary. Legacy callers remain the
@@ -149,7 +153,7 @@ installing or synchronizing dependencies. `PROJECT-OVERVIEW.md` was absent in
 this session; use the repository instructions, manifest and maintained source.
 Keep temporary files in `dev/tmp`. Do not push.
 
-The last maintained regression run passed **1,536 tests**:
+The last maintained regression run passed **1,538 tests**:
 
 ```bash
 uv run --no-sync pytest -q \
@@ -1241,24 +1245,26 @@ Retain the official schemas for every supported dataset in each Eve-Argus
 static database. Package a supported schema baseline with Eve Argus so that
 the first import can also be checked.
 
-Compare candidate schemas with the application-supported baseline. When an
-active database exists, compare its retained schemas with the candidate too.
-An old database alone must not define what an updated application supports.
+Compare candidate schemas with the application-supported baseline. An old
+database must not define what an updated application supports or block a new
+supported import. An optional check compares the active database's retained
+schemas with a candidate for diagnosis.
 
 Start with structural equality of parsed JSON schemas. Ignore JSON whitespace
 and object-key order; do not implement semantic compatibility analysis.
 
-If a supported dataset schema differs or is missing:
+If a candidate schema differs from the packaged baseline or is missing:
 
 1. Notify the user and identify the dataset, candidate release and build.
 2. Report the application's supported release and build.
 3. Stop import before publication and retain the active database.
 4. Explain that an Eve-Argus code update may be required.
 
-A difference does not prove incompatibility. The initial policy treats any
-difference as requiring review rather than guessing that it is safe.
-Record-only updates with matching schemas remain importable, even when the
-release ID or build number differs.
+A difference does not prove incompatibility. Treat a baseline difference as
+requiring review rather than guessing that it is safe. When an application
+update changes the supported baseline, download and import a compatible source.
+Retain the previous generation. Record-only updates with matching schemas
+remain importable, even when the release ID or build number differs.
 
 ### Application-supported release and build
 

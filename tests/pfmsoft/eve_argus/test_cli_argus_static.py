@@ -549,6 +549,46 @@ def test_schema_preflight_can_compare_active_generation(
     assert active_generation(settings).generation_id == active.generation_id
 
 
+def test_active_schema_difference_is_diagnostic_not_an_import_blocker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Allow a baseline-supported import even when the optional comparison differs."""
+    from pfmsoft.eve_argus.static import import_release, metadata
+
+    settings = get_settings(tmp_path)
+    old = import_release(settings, source=_source())
+    source = _source()
+    schemas = supported_schemas()
+    schemas["types"]["$comment"] = "Updated supported schema"
+    source.schema.side_effect = schemas.__getitem__
+    records = source.records.side_effect
+
+    def source_records(dataset: str) -> object:
+        if dataset == "_schemaChangelog":
+            return [{"afterBuildNumber": 2960198, "date": "2025-09-16", "tables": []}]
+        return records(dataset)
+
+    source.records.side_effect = source_records
+    monkeypatch.setattr(metadata, "supported_schemas", lambda: schemas)
+    runner = CliRunner()
+    context = {SETTINGS_KEY: settings}
+    with patch(
+        "pfmsoft.eve_argus.cli.static.open_release_source",
+        return_value=nullcontext(source),
+    ):
+        comparison = runner.invoke(
+            app, ["static", "check-schema", "--against-active"], obj=context
+        )
+        imported = runner.invoke(app, ["static", "import", "--offline"], obj=context)
+    assert comparison.exit_code == 1
+    result = json.loads(comparison.stdout)
+    assert result["active"]["generation_id"] == old.generation_id
+    assert result["active"]["comparison"]["changed"] == ["types"]
+    assert imported.exit_code == 0, imported.output
+    assert json.loads(imported.stdout)["generation_id"] != old.generation_id
+    assert old.database.is_file()
+
+
 def test_schema_preflight_active_requires_existing_generation(tmp_path: Path) -> None:
     """Do not initialize storage when an active comparison cannot be made."""
     settings = get_settings(tmp_path)

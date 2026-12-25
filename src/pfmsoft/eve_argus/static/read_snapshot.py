@@ -36,7 +36,10 @@ from pfmsoft.eve_argus.static.models import (
     TypeRecord,
 )
 from pfmsoft.eve_argus.static.settings import StaticSettings, validate_tenant
-from pfmsoft.eve_argus.static.validation import _validate_schemas
+from pfmsoft.eve_argus.static.validation import (
+    _validate_schemas,
+    _validate_supported_schemas,
+)
 
 
 def _optional_bool(value: int | None) -> bool | None:
@@ -116,7 +119,9 @@ class ArgusSnapshot:
     """One immutable generation and one captured application language.
 
     Instances are owned by ``open_static_snapshot``. They must not be used
-    after its context closes. No dynamic database or source handle is exposed.
+    after its context closes. Record reads require the packaged schema baseline;
+    schema comparison remains available for incompatible retained generations.
+    No dynamic database or source handle is exposed.
     """
 
     generation_id: str
@@ -126,10 +131,18 @@ class ArgusSnapshot:
     _connection: sqlite3.Connection
     _closed: bool = False
     _paths_validated: bool = False
+    _schemas_checked: bool = False
 
-    def _check(self) -> None:
+    def _check_open(self) -> None:
         if self._closed:
             raise RuntimeError("Static snapshot is closed")
+
+    def _check(self) -> None:
+        self._check_open()
+        if not self._schemas_checked:
+            version = self._connection.execute("PRAGMA user_version").fetchone()[0]
+            _validate_supported_schemas(self._connection, version=version)
+            self._schemas_checked = True
 
     def _resolve_language(self, language: Language | None) -> Language:
         self._check()
@@ -158,7 +171,7 @@ class ArgusSnapshot:
         Older generations can contain fewer datasets. This method compares only
         their retained datasets; it does not check the application baseline.
         """
-        self._check()
+        self._check_open()
         version = self._connection.execute("PRAGMA user_version").fetchone()[0]
         datasets = _validate_schemas(self._connection, version=version)
         retained = {

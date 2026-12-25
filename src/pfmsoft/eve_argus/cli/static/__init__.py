@@ -466,9 +466,10 @@ def check_schema(
 
     Scan the official changelog first. Compare all supported schemas when its
     coverage is missing or incomplete, or when the candidate is older.
-    Output an advisory JSON report; exit nonzero for confirmed incompatibility.
+    Output an advisory JSON report; exit nonzero for a confirmed difference.
     With --against-active, return baseline and active results in separate JSON
-    objects. Import still compares its actual source before publication.
+    objects. Active differences do not by themselves prevent import. Import
+    still compares its actual source with the baseline before publication.
     """
     with report_errors():
         settings = get_eve_argus_settings_from_context(ctx)

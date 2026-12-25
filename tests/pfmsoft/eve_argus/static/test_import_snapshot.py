@@ -722,35 +722,36 @@ def test_snapshot_compares_retained_and_candidate_schemas(tmp_path: Path) -> Non
         assert snapshot.generation_id == newer.generation_id
 
 
-def test_import_rejects_active_schema_difference(
+def test_import_accepts_new_supported_schema_and_retains_previous_generation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Keep the active generation when its schema differs from the candidate."""
+    """A supported new schema does not require the old schema to match."""
     from pfmsoft.eve_argus.static import metadata
 
     settings = get_settings(tmp_path)
     first = import_release(settings, source=Source())
+    old_contents = first.database.read_bytes()
     newer = Source(release_id="newer", build_number=3857799)
     newer.schemas["types"]["$comment"] = "Updated supported schema"
     monkeypatch.setattr(metadata, "supported_schemas", lambda: newer.schemas)
-    with pytest.raises(ValueError) as error:
-        import_release(settings, source=newer)
-    message = str(error.value)
-    assert "types" in message
-    assert first.generation_id in message
-    assert newer.release_id in message
-    assert str(newer.build_number) in message
-    assert str(metadata.SUPPORTED_SDE_BUILD_NUMBER) in message
     with open_static_snapshot(settings) as snapshot:
-        assert snapshot.generation_id == first.generation_id
-    failed = next(
-        report for report in list_import_reports(settings) if report.status == "failed"
-    )
-    assert failed.error_message and "types" in failed.error_message
+        assert snapshot.schema_compatibility(newer.schemas).changed == ("types",)
+        with pytest.raises(ValueError, match="types.*import"):
+            snapshot.type(34)
+    imported = import_release(settings, source=newer)
+    assert imported.generation_id != first.generation_id
+    assert first.database.read_bytes() == old_contents
+    with open_static_snapshot(settings) as snapshot:
+        assert snapshot.generation_id == imported.generation_id
+        assert snapshot.release_id == newer.release_id
+    with pytest.raises(ValueError, match="types.*import"):
+        select_release(settings, generation_id=first.generation_id)
+    with open_static_snapshot(settings) as snapshot:
+        assert snapshot.generation_id == imported.generation_id
 
 
-def test_import_rejects_corrupt_retained_schemas(tmp_path: Path) -> None:
-    """Do not compare against an invalid active schema or change activation."""
+def test_import_does_not_depend_on_validity_of_previous_schema(tmp_path: Path) -> None:
+    """A new supported import does not read or overwrite the old schema."""
     settings = get_settings(tmp_path)
     first = import_release(settings, source=Source())
     first.database.chmod(0o644)
@@ -758,14 +759,31 @@ def test_import_rejects_corrupt_retained_schemas(tmp_path: Path) -> None:
         connection.execute(
             "UPDATE dataset_schemas SET schema_hash='invalid' WHERE dataset='types'"
         )
-    with pytest.raises(ValueError, match="schema hash mismatch.*types"):
-        import_release(settings, source=Source(release_id="newer"))
+    old_contents = first.database.read_bytes()
+    imported = import_release(settings, source=Source(release_id="newer"))
+    assert first.database.read_bytes() == old_contents
     with open_static_snapshot(settings) as snapshot:
-        assert snapshot.generation_id == first.generation_id
-    failed = next(
-        report for report in list_import_reports(settings) if report.status == "failed"
-    )
-    assert failed.error_message and "types" in failed.error_message
+        assert snapshot.generation_id == imported.generation_id
+
+
+def test_failed_supported_schema_upgrade_preserves_previous_generation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep the old generation selected when the new import fails validation."""
+    from pfmsoft.eve_argus.static import active_generation, metadata
+
+    settings = get_settings(tmp_path)
+    first = import_release(settings, source=Source())
+    old_contents = first.database.read_bytes()
+    newer = Source(release_id="newer")
+    newer.schemas["types"]["$comment"] = "Updated supported schema"
+    newer.data["types"][0]["groupID"] = 99999
+    monkeypatch.setattr(metadata, "supported_schemas", lambda: newer.schemas)
+    with pytest.raises(ValueError, match="unresolved record relationships"):
+        import_release(settings, source=newer)
+    assert active_generation(settings).generation_id == first.generation_id
+    assert first.database.read_bytes() == old_contents
+    assert any(report.status == "failed" for report in list_import_reports(settings))
 
 
 def test_missing_source_schema_reports_release_and_preserves_active(
@@ -1436,10 +1454,10 @@ def test_activation_does_not_initialize_missing_catalog(tmp_path: Path) -> None:
         ),
     ],
 )
-def test_validate_retained_older_formats(
+def test_validate_retained_older_formats_without_activating_them(
     tmp_path: Path, version: int, datasets: tuple[str, ...]
 ) -> None:
-    """Validate and activate older retained models without newer dataset schemas."""
+    """Keep older models inspectable but reject activation when datasets are missing."""
     from pfmsoft.eve_argus.static import validate_generation
 
     settings = get_settings(tmp_path)
@@ -1457,10 +1475,11 @@ def test_validate_retained_older_formats(
     assert report.model_version == version
     assert set(report.datasets) == set(datasets)
     assert "blueprints" not in report.datasets
-    import_release(settings, source=Source())
-    rollback_release(settings, generation_id=imported.generation_id)
+    newer = import_release(settings, source=Source())
+    with pytest.raises(ValueError, match="missing=.*import"):
+        rollback_release(settings, generation_id=imported.generation_id)
     with open_static_snapshot(settings) as snapshot:
-        assert snapshot.generation_id == imported.generation_id
+        assert snapshot.generation_id == newer.generation_id
 
 
 def test_prune_retained_generation_preserves_import_report(tmp_path: Path) -> None:

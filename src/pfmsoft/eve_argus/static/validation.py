@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pfmsoft.eve_argus.settings import EveArgusSettings
 from pfmsoft.eve_argus.static.database import open_database, validate_release_identity
 from pfmsoft.eve_argus.static.derived_market_groups import validate_market_group_paths
+from pfmsoft.eve_argus.static.metadata import check_schemas
 from pfmsoft.eve_argus.static.models import LANGUAGES
 from pfmsoft.eve_argus.static.settings import StaticSettings, validate_tenant
 
@@ -94,6 +95,25 @@ def _validate_schemas(
         if hashlib.sha256(encoded).hexdigest() != row["schema_hash"]:
             raise ValueError(f"Static schema hash mismatch for {dataset}")
     return required
+
+
+def _validate_supported_schemas(
+    connection: sqlite3.Connection, *, version: int
+) -> None:
+    _validate_schemas(connection, version=version)
+    schemas = {
+        row["dataset"]: json.loads(row["schema_json"])
+        for row in connection.execute(
+            "SELECT dataset, schema_json FROM dataset_schemas"
+        )
+    }
+    comparison = check_schemas(schemas)
+    if not comparison.compatible:
+        raise ValueError(
+            f"Static generation schemas are not supported: "
+            f"changed={comparison.changed}, missing={comparison.missing}. "
+            "Download and import a compatible static release."
+        )
 
 
 def validate_generation(

@@ -1,6 +1,7 @@
 """Read-only query tests independent of the unfinished publication workflow."""
 
 import hashlib
+import json
 import sqlite3
 from dataclasses import replace
 from pathlib import Path
@@ -9,6 +10,7 @@ import pytest
 
 from pfmsoft.eve_argus.settings import EveArgusSettings, get_settings
 from pfmsoft.eve_argus.static.database import create_database, open_database
+from pfmsoft.eve_argus.static.metadata import supported_schemas
 from pfmsoft.eve_argus.static.read_snapshot import open_static_snapshot
 from pfmsoft.eve_argus.static.settings import StaticSettings
 
@@ -22,6 +24,12 @@ def settings(tmp_path: Path) -> EveArgusSettings:
     release = paths.releases / "fixture.sqlite"
     create_database(release, kind="release")
     with open_database(release, read_only=False) as connection:
+        for dataset, schema in supported_schemas().items():
+            serialized = json.dumps(schema, sort_keys=True, allow_nan=False)
+            connection.execute(
+                "INSERT INTO dataset_schemas VALUES (?, ?, ?)",
+                (dataset, serialized, hashlib.sha256(serialized.encode()).hexdigest()),
+            )
         connection.execute(
             "INSERT INTO release_metadata VALUES "
             "(1, 'source', 1, 'tranquility', 'hash', 'supported', 1, 6, 1, 'today')"
@@ -235,103 +243,99 @@ def test_missing_group_translation_is_not_hidden(
                 snapshot.groups()
 
 
-def test_legacy_generation_remains_readable_without_new_tables(
+def test_version_one_requires_import_when_datasets_are_missing(
     settings: EveArgusSettings,
 ) -> None:
-    """Keep old releases unchanged while rejecting unavailable dataset queries."""
+    """Keep the old release unchanged and require a complete supported import."""
     database = StaticSettings.from_application(settings).releases / "fixture.sqlite"
     with sqlite3.connect(database) as connection:
         connection.executescript(
             "DROP TABLE group_translations; DROP TABLE groups;"
             "DROP TABLE category_translations; DROP TABLE categories;"
             "DROP TABLE meta_group_translations; DROP TABLE meta_groups;"
+            "DELETE FROM dataset_schemas WHERE dataset NOT IN ('marketGroups', 'types');"
             "UPDATE release_metadata SET model_version=1; PRAGMA user_version=1;"
         )
     before = hashlib.sha256(database.read_bytes()).digest()
     with open_static_snapshot(settings) as snapshot:
-        assert snapshot.type(34).name == "34 en"
-        for read in (snapshot.groups, snapshot.categories, snapshot.meta_groups):
-            with pytest.raises(LookupError, match="unavailable in generation"):
-                read()
+        with pytest.raises(ValueError, match="missing=.*import"):
+            snapshot.type(34)
     assert hashlib.sha256(database.read_bytes()).digest() == before
 
 
-def test_version_two_generation_keeps_type_datasets_without_maps(
+def test_version_two_requires_import_when_maps_are_missing(
     settings: EveArgusSettings,
 ) -> None:
-    """Allow retained format-2 reads without inventing map data."""
+    """Require a compatible import even for a query against an older dataset."""
     database = StaticSettings.from_application(settings).releases / "fixture.sqlite"
     with sqlite3.connect(database) as connection:
         connection.executescript(
             "DROP TABLE solar_system_translations; DROP TABLE solar_systems;"
             "DROP TABLE region_translations; DROP TABLE regions;"
+            "DELETE FROM dataset_schemas WHERE dataset NOT IN "
+            "('marketGroups', 'types', 'groups', 'categories', 'metaGroups');"
             "UPDATE release_metadata SET model_version=2; PRAGMA user_version=2;"
         )
     before = hashlib.sha256(database.read_bytes()).digest()
     with open_static_snapshot(settings) as snapshot:
-        assert snapshot.groups()[1].name == "Group"
-        assert snapshot.type(34).name == "34 en"
-        for read in (snapshot.regions, snapshot.solar_systems):
-            with pytest.raises(LookupError, match="unavailable in generation"):
-                read()
+        with pytest.raises(ValueError, match="missing=.*import"):
+            snapshot.groups()
     assert hashlib.sha256(database.read_bytes()).digest() == before
 
 
-def test_version_three_generation_keeps_maps_without_industry_activities(
+def test_version_three_requires_import_when_activities_are_missing(
     settings: EveArgusSettings,
 ) -> None:
-    """Keep retained format-3 generations immutable and report missing activity data."""
+    """Keep the retained generation immutable and require a complete import."""
     database = StaticSettings.from_application(settings).releases / "fixture.sqlite"
     with sqlite3.connect(database) as connection:
         connection.executescript(
             "DROP TABLE industry_activities;"
+            "DELETE FROM dataset_schemas WHERE dataset IN "
+            "('industryActivities', 'typeMaterials', 'blueprints');"
             "UPDATE release_metadata SET model_version=3; PRAGMA user_version=3;"
         )
     before = hashlib.sha256(database.read_bytes()).digest()
     with open_static_snapshot(settings) as snapshot:
-        assert snapshot.type(34).name == "34 en"
-        assert snapshot.regions() == {}
-        with pytest.raises(LookupError, match="industryActivities.*unavailable"):
+        with pytest.raises(ValueError, match="missing=.*industryActivities.*import"):
             snapshot.industry_activities()
     assert hashlib.sha256(database.read_bytes()).digest() == before
 
 
-def test_version_four_generation_keeps_activities_without_type_materials(
+def test_version_four_requires_import_when_type_materials_are_missing(
     settings: EveArgusSettings,
 ) -> None:
-    """Keep retained format-4 generations immutable and report missing materials."""
+    """Keep the retained generation immutable and require a complete import."""
     database = StaticSettings.from_application(settings).releases / "fixture.sqlite"
     with sqlite3.connect(database) as connection:
         connection.executescript(
             "DROP TABLE type_material_fixed; DROP TABLE type_material_randomized;"
             "DROP TABLE type_materials;"
+            "DELETE FROM dataset_schemas WHERE dataset IN ('typeMaterials', 'blueprints');"
             "UPDATE release_metadata SET model_version=4; PRAGMA user_version=4;"
         )
     before = hashlib.sha256(database.read_bytes()).digest()
     with open_static_snapshot(settings) as snapshot:
-        assert snapshot.industry_activities() == {}
-        assert snapshot.type(34).name == "34 en"
-        with pytest.raises(LookupError, match="typeMaterials.*unavailable"):
+        with pytest.raises(ValueError, match="missing=.*typeMaterials.*import"):
             snapshot.type_materials()
     assert hashlib.sha256(database.read_bytes()).digest() == before
 
 
-def test_version_five_generation_keeps_materials_without_blueprints(
+def test_version_five_requires_import_when_blueprints_are_missing(
     settings: EveArgusSettings,
 ) -> None:
-    """Keep retained format-5 generations immutable and report missing blueprints."""
+    """Keep the retained generation immutable and require a complete import."""
     database = StaticSettings.from_application(settings).releases / "fixture.sqlite"
     with sqlite3.connect(database) as connection:
         connection.executescript(
             "DROP TABLE blueprint_materials; DROP TABLE blueprint_products;"
             "DROP TABLE blueprint_skills; DROP TABLE blueprint_activities;"
             "DROP TABLE blueprints;"
+            "DELETE FROM dataset_schemas WHERE dataset='blueprints';"
             "UPDATE release_metadata SET model_version=5; PRAGMA user_version=5;"
         )
     before = hashlib.sha256(database.read_bytes()).digest()
     with open_static_snapshot(settings) as snapshot:
-        assert snapshot.type_materials() == {}
-        assert snapshot.type(34).name == "34 en"
-        with pytest.raises(LookupError, match="blueprints.*unavailable"):
+        with pytest.raises(ValueError, match="missing=.*blueprints.*import"):
             snapshot.blueprints()
     assert hashlib.sha256(database.read_bytes()).digest() == before

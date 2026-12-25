@@ -52,8 +52,8 @@ return dictionaries keyed by record ID. `types(published=True)` filters in SQL;
 `groups()`, `categories()` and `meta_groups()` return localized source records
 for type relationships. `regions()` and `solar_systems()` return localized map
 records. New imports include these datasets. Older retained generations remain
-selectable and support their original queries; requesting a new dataset from
-one raises `LookupError`. Import a new generation to use it.
+available for inspection. If they lack supported datasets, they cannot be read
+or activated by the current app. Import a compatible generation to use it.
 
 `open_release_source(database, release=None)` in
 `pfmsoft.eve_argus.static.source` reads raw records from an existing Eve-SD
@@ -145,16 +145,26 @@ dataset records or publishes an Argus database. Add `--against-active` to also
 compare all candidate schemas with the active generation. This requires an
 existing active generation and returns separate `baseline` and `active` JSON
 objects. A confirmed difference in either comparison returns a nonzero exit.
+An active-only difference is diagnostic; it does not prevent an import that
+matches the packaged baseline.
 
 The advisory JSON report identifies changelog coverage and actual comparisons.
 Missing, incomplete or out-of-range history causes a full supported-schema
 comparison. No relevant entries means "no schema changes recorded", not that
-all schemas were compared. Confirmed incompatibility returns a nonzero exit.
-Import always checks its actual source again.
-It also compares the candidate with the active generation's retained schemas.
-Differences from the active generation stop the import, even if the candidate
-matches the current packaged baseline. Older generations are compared only for
-datasets they contain. Invalid retained schemas also stop the import.
+all schemas were compared. A confirmed difference returns a nonzero exit.
+Import always checks its actual source against the packaged baseline again.
+When an app update changes a supported schema, download a compatible Eve-SD
+release and import it. Import uses an existing Eve-SD database; it does not
+download the source automatically. A successful import retains the old Argus
+generation. A failed import keeps the previous generation selected.
+If that generation is incompatible with the current app, its records remain
+unavailable until a compatible import succeeds.
+
+Static record reads and activation reject retained schemas that differ from or
+are missing from the current packaged baseline. Schema comparison remains
+available to inspect an older generation without reading its records.
+Keeping an old generation does not automatically downgrade the app or restore
+other application data.
 Python callers can use `snapshot.schema_compatibility(candidate_schemas)` to
 compare schemas without changing the generation, or
 `check_active_schema(source, snapshot=snapshot)` to read them from a pinned
@@ -176,11 +186,10 @@ with open_static_snapshot(settings) as snapshot:
 
 Do not use the snapshot after its context closes. Argus queries do not open
 the source or dynamic database. Opening a snapshot checks that the release
-file's identity and model version match the selected catalog entry. Industry
-activity names and descriptions are unlocalized in the official data. Older
-generations remain readable, but
-activity, material and blueprint queries require generations that contain those
-datasets. Blueprint material and product IDs preserve official references,
+file's identity and model version match the selected catalog entry. Before
+reading records, it checks the retained schemas against the current baseline.
+Industry activity names and descriptions are unlocalized in the official data.
+Blueprint material and product IDs preserve official references,
 including IDs absent from the source types dataset.
 Dataset records use the `Record` suffix. Nested blueprint models use
 `Blueprint_Activity`, `Blueprint_Material`, `Blueprint_Product` and

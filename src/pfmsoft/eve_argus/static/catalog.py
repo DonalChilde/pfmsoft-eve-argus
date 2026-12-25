@@ -18,7 +18,10 @@ from pfmsoft.eve_argus.static.models import (
     TranslationFallbackCount,
 )
 from pfmsoft.eve_argus.static.settings import StaticSettings, validate_tenant
-from pfmsoft.eve_argus.static.validation import validate_generation
+from pfmsoft.eve_argus.static.validation import (
+    _validate_supported_schemas,
+    validate_generation,
+)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -304,10 +307,20 @@ def list_import_reports(settings: EveArgusSettings) -> tuple[ImportReport, ...]:
 
 
 def select_release(settings: EveArgusSettings, *, generation_id: str) -> None:
-    """Switch to a verified retained generation during offline maintenance."""
+    """Switch offline to a verified generation matching the supported schemas."""
     with maintenance(settings, initialize_catalog=False) as paths:
-        validate_generation(settings, generation_id=generation_id)
+        validation = validate_generation(settings, generation_id=generation_id)
         with open_database(paths.catalog, read_only=False) as catalog:
+            row = catalog.execute(
+                "SELECT database_path FROM releases WHERE generation_id=?",
+                (generation_id,),
+            ).fetchone()
+            if row is None:
+                raise LookupError(f"Unknown static generation: {generation_id}")
+            with open_database(paths.releases / row["database_path"]) as connection:
+                _validate_supported_schemas(
+                    connection, version=validation.model_version
+                )
             catalog.execute(
                 "INSERT INTO active_release VALUES (1, ?) "
                 "ON CONFLICT(singleton) DO UPDATE SET "
