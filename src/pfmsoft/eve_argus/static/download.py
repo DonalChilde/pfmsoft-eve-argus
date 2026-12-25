@@ -76,7 +76,13 @@ def _download(url: str, destination: Path) -> None:
                 if response.length:
                     raise http.client.IncompleteRead(b"", response.length)
             return
-        except (gzip.BadGzipFile, EOFError, zlib.error) as error:
+        except EOFError as error:
+            if attempt == 2:
+                raise ValueError(
+                    f"Invalid compressed SDE asset {url}: {error}"
+                ) from error
+            sleep(0.25 * 2**attempt)
+        except (gzip.BadGzipFile, zlib.error) as error:
             raise ValueError(f"Invalid compressed SDE asset {url}: {error}") from error
         except (
             HTTPError,

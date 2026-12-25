@@ -127,6 +127,7 @@ def _mock_downloads(
     *,
     compressed: bool = True,
     short_dataset: str | None = None,
+    truncated_gzip_attempts: int = 0,
 ) -> list[str]:
     from urllib.request import Request
 
@@ -135,11 +136,12 @@ def _mock_downloads(
     requests: list[str] = []
 
     class Response(BytesIO):
-        def __init__(self, content: bytes, url: str) -> None:
-            super().__init__(gzip.compress(content) if compressed else content)
+        def __init__(self, content: bytes, url: str, *, truncate: bool) -> None:
+            body = gzip.compress(content) if compressed else content
+            super().__init__(body[:-8] if truncate else body)
             self.url = url
             self.headers = {"Content-Encoding": "gzip"} if compressed else {}
-            self.length = len(self.getvalue()) + (
+            self.length = len(body) + (
                 100 if url.endswith(f"/{short_dataset}.jsonl") else 0
             )
 
@@ -152,7 +154,7 @@ def _mock_downloads(
             return self.url
 
     def open_url(request: Request, *, timeout: float) -> Response:
-        nonlocal selected
+        nonlocal selected, truncated_gzip_attempts
         url = request.full_url
         requests.append(url)
         if url.endswith("/latest/"):
@@ -162,7 +164,12 @@ def _mock_downloads(
             path = selected / "schemas" / url.rsplit("/", 1)[-1]
         else:
             path = selected / "data" / url.rsplit("/", 1)[-1]
-        return Response(path.read_bytes(), url)
+        truncate = (
+            compressed and url.endswith("/types.jsonl") and truncated_gzip_attempts > 0
+        )
+        if truncate:
+            truncated_gzip_attempts -= 1
+        return Response(path.read_bytes(), url, truncate=truncate)
 
     monkeypatch.setattr("pfmsoft.eve_argus.static.download.urlopen", open_url)
     return requests
@@ -457,6 +464,43 @@ def test_direct_download_rejects_short_http_response(
     assert "100 more expected" in result.stderr
     assert sum(url.endswith("/types.jsonl") for url in requests) == 3
     assert active_generation(settings).generation_id == previous.generation_id
+
+
+@pytest.mark.parametrize("failures", [1, 3])
+def test_direct_download_retries_truncated_gzip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failures: int
+) -> None:
+    """Retry incomplete gzip transfers and preserve the active release on failure."""
+    from pfmsoft.eve_argus.static import (
+        active_generation,
+        download,
+        import_release,
+        open_static_snapshot,
+    )
+
+    settings = get_settings(tmp_path / "application")
+    previous = import_release(settings, source=_source(name="Previous"))
+    release = _local_release(
+        tmp_path, release="20261217T111834Z", build=3857798, name="Downloaded"
+    )
+    requests = _mock_downloads(
+        monkeypatch, (release,), truncated_gzip_attempts=failures
+    )
+    monkeypatch.setattr(download, "sleep", Mock())
+    result = CliRunner().invoke(
+        app,
+        ["static", "import", "--download", "--offline"],
+        obj={SETTINGS_KEY: settings},
+    )
+    assert sum(url.endswith("/types.jsonl") for url in requests) == min(failures + 1, 3)
+    if failures < 3:
+        assert result.exit_code == 0, (result.output, result.exception)
+        with open_static_snapshot(settings) as snapshot:
+            assert snapshot.type(34).name == "Downloaded"
+    else:
+        assert result.exit_code == 1
+        assert "Invalid compressed SDE asset" in result.stderr
+        assert active_generation(settings).generation_id == previous.generation_id
 
 
 def test_direct_download_rejects_missing_manifest_dataset(
