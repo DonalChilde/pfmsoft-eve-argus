@@ -2,6 +2,7 @@
 
 import csv
 import json
+import sqlite3
 from collections.abc import Callable
 from contextlib import nullcontext
 from pathlib import Path
@@ -246,6 +247,59 @@ def test_argus_export_does_not_fall_back_when_catalog_is_missing(
     assert "Static catalog" in result.stderr
     assert not destination.exists()
     legacy.assert_not_called()
+
+
+def test_argus_export_uses_selected_language_for_memberships(
+    argus_settings: EveArgusSettings, tmp_path: Path
+) -> None:
+    """A missing default translation does not invalidate a valid override."""
+    with open_static_snapshot(argus_settings) as snapshot:
+        database = snapshot.database
+    database.chmod(0o644)
+    with sqlite3.connect(database) as connection:
+        connection.execute("DELETE FROM market_group_translations WHERE language='en'")
+    database.chmod(0o444)
+    destination = tmp_path / "output"
+    result = CliRunner().invoke(
+        app,
+        [
+            "export",
+            "market-groups",
+            "--argus-static",
+            "--language",
+            "de",
+            "--to",
+            str(destination),
+        ],
+        obj={SETTINGS_KEY: argus_settings},
+    )
+    assert result.exit_code == 0, result.output
+    data = json.loads(
+        (destination / f"market-groups-release-{RELEASE}.json").read_text("utf-8")
+    )
+    assert data["9"]["name"] == "Fregatten"
+    assert data["9"]["types"] == [587]
+
+
+def test_argus_export_rejects_references_when_groups_are_missing(
+    argus_settings: EveArgusSettings, tmp_path: Path
+) -> None:
+    """Do not silently export an empty dataset with dangling published types."""
+    with open_static_snapshot(argus_settings) as snapshot:
+        database = snapshot.database
+    database.chmod(0o644)
+    with sqlite3.connect(database) as connection:
+        connection.execute("DELETE FROM market_groups")
+    database.chmod(0o444)
+    destination = tmp_path / "output"
+    result = CliRunner().invoke(
+        app,
+        ["export", "market-groups", "--argus-static", "--to", str(destination)],
+        obj={SETTINGS_KEY: argus_settings},
+    )
+    assert result.exit_code == 1
+    assert "587" in result.stderr
+    assert not list(destination.glob("*"))
 
 
 def test_language_option_requires_argus_storage(

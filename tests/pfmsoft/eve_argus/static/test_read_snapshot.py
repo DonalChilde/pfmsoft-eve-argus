@@ -140,6 +140,21 @@ def test_batch_market_memberships_reject_missing_translation(
             snapshot.market_group_memberships()
 
 
+def test_batch_market_memberships_use_language_override(
+    settings: EveArgusSettings,
+) -> None:
+    """Validate the selected language instead of the captured default."""
+    database = StaticSettings.from_application(settings).releases / "fixture.sqlite"
+    with open_database(database, read_only=False) as connection:
+        connection.execute("DELETE FROM market_group_translations WHERE language='en'")
+    with open_static_snapshot(settings) as snapshot:
+        assert snapshot.market_group_memberships(language="de") == {10: (34,)}
+        with pytest.raises(ValueError, match="translation"):
+            snapshot.market_group_memberships()
+        with pytest.raises(ValueError, match="language"):
+            snapshot.market_group_memberships(language="invalid")  # ty: ignore[invalid-argument-type]
+
+
 def test_batch_market_memberships_reject_missing_group(
     settings: EveArgusSettings,
 ) -> None:

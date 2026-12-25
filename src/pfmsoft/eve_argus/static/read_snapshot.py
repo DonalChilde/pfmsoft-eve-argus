@@ -654,18 +654,23 @@ class ArgusSnapshot:
             )
         return tuple(row[0] for row in self._connection.execute(query, (group_id,)))
 
-    def market_group_memberships(self) -> dict[int, tuple[int, ...]]:
+    def market_group_memberships(
+        self, *, language: Language | None = None
+    ) -> dict[int, tuple[int, ...]]:
         """Return sorted, directly assigned published type IDs for every group.
 
         Groups without published types map to an empty tuple. Descendants are
-        not included. The captured language must have valid group translations.
+        not included. The selected language must have valid group translations.
+
+        Args:
+            language: Language override, or None for the captured language.
 
         Raises:
             ValueError: If a published type references a missing market group
-                or a required group translation is invalid.
+                or a required group translation or language is invalid.
         """
         members: dict[int, list[int]] = {
-            group_id: [] for group_id in self.market_groups()
+            group_id: [] for group_id in self.market_groups(language=language)
         }
         for group_id, type_id in self._connection.execute(
             "SELECT market_group_id, type_id FROM types "
