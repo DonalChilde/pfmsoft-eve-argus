@@ -623,7 +623,8 @@ def import_release(
             if not comparison.compatible:
                 raise ValueError(
                     f"Unsupported static schemas: changed={comparison.changed}, "
-                    f"missing={comparison.missing}"
+                    f"missing={comparison.missing}; update Eve Argus and Eve-SD "
+                    "to compatible releases."
                 )
             create_database(staging, kind="release")
             with open_database(staging, read_only=False) as connection:
@@ -646,12 +647,12 @@ def import_release(
                         ),
                     )
                 _derive_paths(connection)
-                if (
-                    connection.execute("PRAGMA foreign_key_check").fetchone()
-                    is not None
-                ):
+                violation = connection.execute("PRAGMA foreign_key_check").fetchone()
+                if violation is not None:
                     raise ValueError(
-                        "Static import has unresolved record relationships"
+                        "Static import has unresolved record relationships: "
+                        f"table {violation[0]}, rowid {violation[1]}, "
+                        f"parent table {violation[2]}, foreign key {violation[3]}"
                     )
                 source_hash = hashlib.sha256(
                     json.dumps(dataset_hashes, sort_keys=True).encode()

@@ -636,14 +636,37 @@ def test_failed_import_preserves_active_and_retains_report(tmp_path: Path) -> No
     first = import_release(settings, source=Source())
     broken = Source(release_id="later", build_number=3857799)
     broken.schemas["types"] = {"type": "object"}
-    with pytest.raises(ValueError, match="types"):
+    with pytest.raises(ValueError, match="types.*update Eve Argus and Eve-SD"):
         import_release(settings, source=broken)
     with open_static_snapshot(settings) as snapshot:
         assert snapshot.generation_id == first.generation_id
     reports = list_import_reports(settings)
     assert {r.status for r in reports} == {"completed", "failed"}
     failed = next(r for r in reports if r.status == "failed")
-    assert failed.error_message and "types" in failed.error_message
+    assert (
+        failed.error_message and "update Eve Argus and Eve-SD" in failed.error_message
+    )
+
+
+def test_failed_relationship_reports_the_affected_record(tmp_path: Path) -> None:
+    """Keep the previous generation and report the broken relationship."""
+    settings = get_settings(tmp_path)
+    first = import_release(settings, source=Source())
+    broken = Source(release_id="later")
+    broken.data["types"][0]["groupID"] = 999
+
+    with pytest.raises(ValueError, match=r"types.*34.*groups"):
+        import_release(settings, source=broken)
+
+    with open_static_snapshot(settings) as snapshot:
+        assert snapshot.generation_id == first.generation_id
+    failed = next(
+        report for report in list_import_reports(settings) if report.status == "failed"
+    )
+    assert failed.source_release_id == "later"
+    assert failed.error_message and all(
+        item in failed.error_message for item in ("types", "34", "groups")
+    )
 
 
 def test_import_does_not_replace_existing_generation_file(

@@ -111,6 +111,9 @@ the unregistered file for inspection.
 Imports, activation and snapshot reads require the tenant configured by the
 embedded Eve-SD `default_tenant`. Configure that tenant before importing another
 cluster's source; mismatches fail explicitly and failed imports retain reports.
+For a broken record relationship, the import error identifies the affected
+table, SQLite rowid, parent table and foreign-key index. An incompatible schema
+requires compatible Eve Argus and Eve-SD releases.
 
 `static check-schema` reads only candidate metadata, the official
 `_schemaChangelog`, and required schemas from an existing Eve-SD database.

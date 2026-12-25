@@ -97,6 +97,8 @@ depend on it.
   discovery and history requests. Stored history has no localized names.
 - Market-price, industry-index and corporation snapshot fetches pass the
   configured ESI language. Their stored records contain no localized names.
+- Import relationship failures identify the affected table, rowid, parent table
+  and foreign-key index. Schema incompatibility reports upgrade guidance.
 - Collection methods return dictionaries keyed by record ID. Publication
   filtering runs in SQL and preserves missing flags as `None`.
 - Preflight is advisory. It checks official `afterBuildNumber` thresholds and
