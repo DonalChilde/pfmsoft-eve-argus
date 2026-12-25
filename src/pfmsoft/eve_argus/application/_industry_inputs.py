@@ -43,7 +43,6 @@ from pfmsoft.eve_argus.reports.industry import (
 from pfmsoft.eve_argus.settings import EveArgusSettings
 from pfmsoft.eve_argus.static import open_static_snapshot
 from pfmsoft.eve_argus.static.derived_market_groups import resolve_market_path
-from pfmsoft.eve_argus.static.market_paths import argus_market_paths
 from pfmsoft.eve_argus.static.models import (
     Blueprint_Activity,
     Blueprint_Material,
@@ -373,16 +372,10 @@ def read_inputs(
             types = argus.types()
             groups = argus.groups()
             categories = argus.categories()
-            market_groups = argus_market_paths(argus)
+            market_groups = argus.market_group_paths()
             english_types = argus.types(language="en")
             english_groups = argus.groups(language="en")
-            english_market_groups = {
-                group_id: replace(
-                    group,
-                    path_names=argus.market_group_path(group_id, language="en")[1],
-                )
-                for group_id, group in market_groups.items()
-            }
+            english_market_groups = argus.market_group_paths(language="en")
             raw_bps = list(argus.blueprints().items())
             systems = {
                 key: record.name for key, record in argus.solar_systems().items()

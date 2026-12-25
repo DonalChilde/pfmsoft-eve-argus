@@ -55,8 +55,9 @@ Snapshots provide a batch `market_group_paths()` query for all or selected
 groups. The temporary report adapter uses it; migrate reports to the public
 snapshot paths before removing that adapter.
 History summaries, price summaries, planetary operations, corporation jobs,
-corporation blueprints, station trades, hub trades and scrapmetal pass native
-market paths directly on the Argus path. Their legacy inputs remain supported.
+corporation blueprints, station trades, hub trades, scrapmetal and industry
+inputs pass native market paths directly on the Argus path. Their legacy inputs
+remain supported.
 
 When an app update changes a supported schema, download and import a compatible
 Eve-SD release. The packaged baseline determines import compatibility; an older

@@ -390,6 +390,12 @@ def test_argus_industry_inputs_match_legacy_and_localize(
         "open_snapshot",
         Mock(side_effect=AssertionError("legacy used")),
     )
+    monkeypatch.setattr(
+        _industry_inputs,
+        "argus_market_paths",
+        Mock(side_effect=AssertionError("derived-group adapter used")),
+        raising=False,
+    )
     original = dynamic_read.markets_prices_responses
 
     def unlocked(connection: sqlite3.Connection) -> object:
