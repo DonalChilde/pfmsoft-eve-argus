@@ -26,7 +26,7 @@ def argus_market_paths(
 ) -> dict[int, DerivedMarketGroup]:
     """Adapt stored paths for all groups, or only groups referenced by types."""
     group_ids = (
-        snapshot.market_groups().keys()
+        None
         if types is None
         else {
             record.market_group_id
@@ -34,13 +34,16 @@ def argus_market_paths(
             if record.market_group_id is not None
         }
     )
-    result: dict[int, DerivedMarketGroup] = {}
-    for group_id in group_ids:
-        path_ids, path_names = snapshot.market_group_path(group_id)
-        result[group_id] = DerivedMarketGroup(
+    if group_ids is not None and not group_ids:
+        return {}
+    return {
+        group_id: DerivedMarketGroup(
             path_ids=path_ids, path_names=path_names, type_ids=()
         )
-    return result
+        for group_id, (path_ids, path_names) in snapshot.market_group_paths(
+            group_ids=group_ids
+        ).items()
+    }
 
 
 def market_group_id_paths(

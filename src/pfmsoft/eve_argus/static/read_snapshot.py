@@ -3,7 +3,7 @@
 import json
 import sqlite3
 from collections import defaultdict
-from collections.abc import Generator, Mapping
+from collections.abc import Collection, Generator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -571,6 +571,65 @@ class ArgusSnapshot:
         if any(row[1] is None for row in rows):
             raise ValueError(f"Missing market path translation for group {group_id}")
         return tuple(row[0] for row in rows), tuple(row[1] for row in rows)
+
+    def market_group_paths(
+        self,
+        *,
+        group_ids: Collection[int] | None = None,
+        language: Language | None = None,
+    ) -> dict[int, tuple[tuple[int, ...], tuple[str, ...]]]:
+        """Read localized root-to-leaf paths for all or selected market groups.
+
+        Args:
+            group_ids: IDs to include, or None for every group. An empty
+                collection selects no groups.
+            language: Language override, or None for the captured language.
+
+        Raises:
+            LookupError: If a selected group does not exist.
+            ValueError: If paths, required translations, or language are invalid.
+        """
+        selected = self._resolve_language(language)
+        requested = None if group_ids is None else set(group_ids)
+        paths: dict[int, tuple[list[int], list[str]]] = {}
+        for row in self._connection.execute(
+            "SELECT g.*, l.name, l.description FROM market_groups g "
+            "LEFT JOIN market_group_translations l "
+            "ON l.market_group_id=g.market_group_id AND l.language=? "
+            "ORDER BY g.market_group_id",
+            (selected,),
+        ):
+            group_id = row["market_group_id"]
+            if requested is None or group_id in requested:
+                _group_record(row)
+                paths[group_id] = ([], [])
+        if requested is not None:
+            missing = requested - paths.keys()
+            if missing:
+                raise LookupError(f"Unknown static market group: {min(missing)}")
+        self._check_market_paths()
+        for row in self._connection.execute(
+            "SELECT p.market_group_id, p.ancestor_group_id, l.name "
+            "FROM market_group_paths p LEFT JOIN market_group_translations l "
+            "ON l.market_group_id=p.ancestor_group_id AND l.language=? "
+            "ORDER BY p.market_group_id, p.position",
+            (selected,),
+        ):
+            group_id = row["market_group_id"]
+            if group_id not in paths:
+                continue
+            name = row["name"]
+            if name is None:
+                raise ValueError(
+                    f"Missing market path translation for group {group_id}"
+                )
+            ids, names = paths[group_id]
+            ids.append(row["ancestor_group_id"])
+            names.append(name)
+        return {
+            group_id: (tuple(ids), tuple(names))
+            for group_id, (ids, names) in paths.items()
+        }
 
     def market_group_type_ids(
         self, group_id: int, *, descendants: bool = False

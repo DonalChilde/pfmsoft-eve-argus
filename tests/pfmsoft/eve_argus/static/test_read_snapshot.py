@@ -161,6 +161,65 @@ def test_captured_language_and_precomputed_paths(settings: EveArgusSettings) -> 
             snapshot.types(language="invalid")  # ty: ignore[invalid-argument-type]
 
 
+def test_batch_market_paths_support_selection_and_language(
+    settings: EveArgusSettings,
+) -> None:
+    """Return all or selected localized paths and reject unknown groups."""
+    database = StaticSettings.from_application(settings).releases / "fixture.sqlite"
+    with open_database(database, read_only=False) as connection:
+        connection.execute("INSERT INTO market_groups VALUES (20, 10, 0, NULL, 0)")
+        connection.executemany(
+            "INSERT INTO market_group_translations VALUES (20, ?, ?, NULL)",
+            [("en", "Child"), ("de", "Kind")],
+        )
+        connection.executemany(
+            "INSERT INTO market_group_paths VALUES (20, ?, ?)", [(0, 10), (1, 20)]
+        )
+    with open_static_snapshot(replace(settings, language="de")) as snapshot:
+        assert snapshot.market_group_paths() == {
+            10: ((10,), ("Wurzel",)),
+            20: ((10, 20), ("Wurzel", "Kind")),
+        }
+        assert snapshot.market_group_paths(group_ids={20}, language="en") == {
+            20: ((10, 20), ("Root", "Child"))
+        }
+        assert snapshot.market_group_paths(group_ids=set()) == {}
+        with pytest.raises(LookupError, match="999"):
+            snapshot.market_group_paths(group_ids={10, 999})
+        with pytest.raises(ValueError, match="language"):
+            snapshot.market_group_paths(language="invalid")  # ty: ignore[invalid-argument-type]
+    with pytest.raises(RuntimeError, match="closed"):
+        snapshot.market_group_paths()
+
+
+def test_batch_market_paths_skip_unselected_missing_translation(
+    settings: EveArgusSettings,
+) -> None:
+    """Only selected groups and their ancestors need their translations."""
+    database = StaticSettings.from_application(settings).releases / "fixture.sqlite"
+    with open_database(database, read_only=False) as connection:
+        connection.execute("INSERT INTO market_groups VALUES (20, NULL, 0, NULL, 0)")
+        connection.execute("INSERT INTO market_group_paths VALUES (20, 0, 20)")
+    with open_static_snapshot(settings) as snapshot:
+        assert snapshot.market_group_paths(group_ids={10}) == {10: ((10,), ("Root",))}
+        with pytest.raises(ValueError, match="translation"):
+            snapshot.market_group_paths()
+
+
+def test_batch_market_paths_reject_missing_group_description(
+    settings: EveArgusSettings,
+) -> None:
+    """Selected groups keep the same description checks as individual reads."""
+    database = StaticSettings.from_application(settings).releases / "fixture.sqlite"
+    with open_database(database, read_only=False) as connection:
+        connection.execute(
+            "UPDATE market_groups SET description_present=1 WHERE market_group_id=10"
+        )
+    with open_static_snapshot(settings) as snapshot:
+        with pytest.raises(ValueError, match="description translation"):
+            snapshot.market_group_paths(group_ids={10})
+
+
 def test_reads_never_initialize_storage(tmp_path: Path) -> None:
     """Missing storage raises explicitly without creating the static directory."""
     application = get_settings(tmp_path)
@@ -191,6 +250,7 @@ def test_no_active_release_and_empty_collections(settings: EveArgusSettings) -> 
     with open_static_snapshot(settings) as snapshot:
         assert snapshot.types() == {}
         assert snapshot.market_groups() == {}
+        assert snapshot.market_group_paths() == {}
         assert snapshot.published_type_ids() == ()
 
 
@@ -206,7 +266,7 @@ def test_missing_derived_path_is_an_error(settings: EveArgusSettings) -> None:
             snapshot.resolve_type_market_path(34)
 
 
-@pytest.mark.parametrize("operation", ["path", "descendants"])
+@pytest.mark.parametrize("operation", ["path", "descendants", "paths"])
 def test_incomplete_derived_path_is_an_error(
     settings: EveArgusSettings, operation: str
 ) -> None:
@@ -224,8 +284,10 @@ def test_incomplete_derived_path_is_an_error(
         with pytest.raises(ValueError, match="derived market.*20"):
             if operation == "path":
                 snapshot.resolve_type_market_path(34)
-            else:
+            elif operation == "descendants":
                 snapshot.market_group_type_ids(10, descendants=True)
+            else:
+                snapshot.market_group_paths(group_ids={10})
 
 
 def test_missing_path_translation_is_an_error(settings: EveArgusSettings) -> None:
@@ -246,6 +308,8 @@ def test_missing_path_translation_is_an_error(settings: EveArgusSettings) -> Non
     with open_static_snapshot(settings) as snapshot:
         with pytest.raises(ValueError, match="translation"):
             snapshot.market_group_path(20)
+        with pytest.raises(ValueError, match="translation"):
+            snapshot.market_group_paths(group_ids={20})
 
 
 @pytest.mark.parametrize("operation", ["type", "types"])
