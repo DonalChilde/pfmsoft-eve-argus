@@ -223,6 +223,47 @@ CREATE TABLE market_group_paths (
     UNIQUE (market_group_id, ancestor_group_id)
 ) STRICT;
 
+CREATE TABLE types (
+    type_id INTEGER PRIMARY KEY,
+    group_id INTEGER NOT NULL,
+    base_price REAL,
+    capacity REAL,
+    faction_id INTEGER,
+    graphic_id INTEGER,
+    icon_id INTEGER,
+    is_dynamic_type INTEGER CHECK (is_dynamic_type IN (0, 1)),
+    is_repackable INTEGER CHECK (is_repackable IN (0, 1)),
+    market_group_id INTEGER REFERENCES market_groups(market_group_id),
+    mass REAL,
+    meta_group_id INTEGER,
+    meta_level INTEGER,
+    packaged_volume REAL,
+    portion_size INTEGER,
+    published INTEGER CHECK (published IN (0, 1)),
+    race_id INTEGER,
+    radius REAL,
+    ship_tree_group_id INTEGER,
+    sound_id INTEGER,
+    tech_level INTEGER,
+    variation_parent_type_id INTEGER,
+    volume REAL,
+    description_present INTEGER NOT NULL CHECK (description_present IN (0, 1))
+) STRICT;
+
+CREATE TABLE type_translations (
+    type_id INTEGER NOT NULL REFERENCES types(type_id),
+    language TEXT NOT NULL
+        CHECK (language IN ('en', 'de', 'fr', 'ja', 'ru', 'zh', 'es', 'ko')),
+    name TEXT NOT NULL,
+    description TEXT,
+    PRIMARY KEY (type_id, language)
+) STRICT;
+
+CREATE INDEX types_published_type ON types(published, type_id);
+
+CREATE INDEX types_market_group_published
+    ON types(market_group_id, published, type_id);
+
 CREATE INDEX market_group_paths_ancestor
     ON market_group_paths(ancestor_group_id, market_group_id);
 ```
@@ -246,6 +287,24 @@ CREATE INDEX market_group_paths_ancestor
   source record. Do not create a separate `published_types` table.
   Direct membership comes from `types.market_group_id`; descendant membership
   joins that column with `market_group_paths`.
+- `type_translations` uses the same resolved-only translation pattern as
+  market groups. `types.description_present` preserves optional-description
+  semantics.
+
+The first slice stores references to other datasets as integer columns, without
+foreign keys to tables that are not yet imported. For example, `group_id` refers
+to the separate groups dataset. Do not invent target records or reject such
+references only because that dataset is outside this slice. Review foreign
+keys when the owning datasets are added.
+
+The official `types` schema makes `published`, `isDynamicType` and
+`isRepackable` optional. Store absent values as SQL `NULL` and expose them as
+`None`. Do not infer `False`. Optional scalar fields in these two schemas
+do not accept explicit JSON null; SQL `NULL` represents source absence.
+
+Official numeric fields use the `double` format. The proposal uses Python
+`float` and SQLite `REAL` for those source values. This does not change
+decimal rules in downstream calculations.
 
 Only official schema documents remain JSON. Their JSON checks ensure valid
 encoding, not full record validation against JSON Schema.
@@ -463,6 +522,62 @@ Market paths are derived relationships. Published type IDs are a convenience
 query over `types.published`. Neither is a field in the source `marketGroups`
 record. Expose both through the static snapshot API.
 
+### Verified first-slice schemas and type model
+
+The local Eve-SD database was inspected through `get_schema()` for release
+`20261217T111834Z`, build `3857798`. These are official JSON Schemas, not
+inferred shapes from generated Python models.
+
+- `marketGroups` requires `marketGroupID`, `hasTypes` and `name`.
+  Its other fields are `description`, `iconID` and `parentGroupID`.
+- `types` requires `typeID`, `groupID` and `name`.
+  Every other field in the model below is optional in the source schema.
+- Both datasets use the same eight-language localized object.
+  English is required by its official schema. Import still applies the
+  agreed fallback policy without full per-record JSON Schema validation.
+
+The existing `MarketGroupRecord` example covers all six source fields.
+The following proposed `TypeRecord` covers all 25 source fields, converting
+localized values to resolved strings and camelCase names to snake_case:
+
+```python
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TypeRecord:
+    """A complete type record from one static release."""
+
+    type_id: int
+    group_id: int
+    name: str
+    base_price: float | None = None
+    capacity: float | None = None
+    description: str | None = None
+    faction_id: int | None = None
+    graphic_id: int | None = None
+    icon_id: int | None = None
+    is_dynamic_type: bool | None = None
+    is_repackable: bool | None = None
+    market_group_id: int | None = None
+    mass: float | None = None
+    meta_group_id: int | None = None
+    meta_level: int | None = None
+    packaged_volume: float | None = None
+    portion_size: int | None = None
+    published: bool | None = None
+    race_id: int | None = None
+    radius: float | None = None
+    ship_tree_group_id: int | None = None
+    sound_id: int | None = None
+    tech_level: int | None = None
+    variation_parent_type_id: int | None = None
+    volume: float | None = None
+```
+
+Construct query models from the dataset table and the translation row for the
+resolved language. No generated Eve-SD record is needed in this path.
+
 ## Localization
 
 Define an application-wide language in Argus `config.toml` and include it in
@@ -660,18 +775,73 @@ The snapshot must:
 - release database resources on context exit;
 - report mismatched or missing active-release state explicitly.
 
-Define a narrow API, for example:
+Use dataset-specific query methods for the first implementation slice:
 
 - `open_static_snapshot(settings)`;
-- `record(dataset, record_id, language=None)`;
-- `records(dataset, language=None)`;
-- `market_group(group_id)`;
-- `market_groups()`;
+- `type(type_id, *, language=None)`;
+- `types(*, published: bool | None = None, language=None)`;
+- `market_group(group_id, *, language=None)`;
+- `market_groups(*, language=None)`;
 - `published_type_ids()`;
 - `resolve_type_market_path(type_id)`;
 - `schema_compatibility(release)`.
 
-Names and exact types may change during implementation.
+For `types()`, apply the publication filter in SQL:
+
+- `published=True` returns only published types.
+- `published=False` returns only unpublished types.
+- `published=None` returns all types.
+
+Source records with no `published` field are included only in the unfiltered
+query. They are not implicitly unpublished.
+
+Return complete Eve-Argus type models in the requested language. Keep
+`published_type_ids()` as a lightweight query that returns only IDs, without
+loading complete models. Both queries use the source `types.published` field.
+
+Raise `LookupError` for a missing single record. Return an empty dictionary
+when a collection query has no matches.
+
+### Query signatures
+
+Use these typed query signatures on the static snapshot:
+
+```python
+def type(
+    self, type_id: int, *, language: Language | None = None
+) -> TypeRecord: ...
+
+def types(
+    self,
+    *,
+    published: bool | None = None,
+    language: Language | None = None,
+) -> dict[int, TypeRecord]: ...
+
+def market_group(
+    self, group_id: int, *, language: Language | None = None
+) -> MarketGroupRecord: ...
+
+def market_groups(
+    self, *, language: Language | None = None
+) -> dict[int, MarketGroupRecord]: ...
+
+def published_type_ids(self) -> tuple[int, ...]: ...
+```
+
+`Language` is the shared supported-language literal. `language=None` uses
+the application setting captured when the snapshot opens.
+
+Record collection queries return dictionaries of complete Eve-Argus models,
+keyed by the record ID. Apply this convention to other dataset collection
+queries, using the dataset's native key type.
+
+Build the dictionary directly from database rows, without an intermediate
+list. Consumers that only need read access should accept
+`Mapping[int, TypeRecord]` or the corresponding dataset-specific mapping type.
+
+`published_type_ids()` returns an ordered tuple of IDs without loading models.
+
 The final API must remain small and complete.
 
 The snapshot must not expose SQLite connections or Eve-SD database objects.
@@ -831,6 +1001,7 @@ Required test coverage:
 - same-release replacement;
 - mismatched tenant;
 - mismatched release;
+- type collection queries with published, unpublished and unfiltered modes;
 - record conversion or storage failure;
 - incompatible schema;
 - matching schemas across different releases and builds;
@@ -891,6 +1062,30 @@ The final validation should include:
 Do not assume earlier test results still apply.
 
 ## Implementation phases
+
+### Accepted first-slice approach
+
+Use release `20261217T111834Z`, build `3857798`, as the supported baseline.
+Inspect and package its official `types` and `marketGroups` schemas.
+
+Start with complete models and tables for these two datasets. Include
+localization, market paths and publication queries in the first usable import.
+
+Use this application-directory layout:
+
+```text
+static/
+├── catalog.sqlite
+├── releases/
+│   └── <generation-id>.sqlite
+└── staging/
+```
+
+Completed release databases are immutable. Publish a generation only after
+conversion, localization and derivation succeed.
+
+Prove one complete path: import, publish, open a snapshot, query localized
+records, read published IDs and roll back to a retained generation.
 
 ### Phase 1: model and database contract
 
