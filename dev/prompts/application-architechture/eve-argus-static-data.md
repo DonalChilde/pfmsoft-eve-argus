@@ -14,6 +14,8 @@ Recent completed steps include:
 
 | Commit | Completed step |
 | --- | --- |
+| `f776363` | Download the supported SDE subset directly from one manifest |
+| `5ccc7fd` | Share owned-source import and cleanup handling |
 | `334946c` | Preserve both import and temporary-source cleanup errors |
 | `8192b31` | Verify downloaded-source upgrade recovery |
 | `db28837` | Download and import through an isolated temporary source |
@@ -98,7 +100,7 @@ types, regions, blueprints and materials, and shares candidate extraction
 between sources. It still validates legacy cached group memberships and uses
 them for selection; preserve that behavior until the coordinated cutover.
 
-The maintained suite passed 1,600 tests after the isolated download work.
+The maintained suite passed 1,610 tests after the direct download work.
 It excludes
 `tests/test_market_order_summary_performance_proof.py`, whose historical proof
 module is absent. Project-wide Ruff reports 28 existing issues in unrelated
@@ -115,13 +117,18 @@ published-type memberships in batches; their output formats are unchanged.
 An integration test imports three local Eve-SD releases through a separate
 source database: an incompatible schema leaves the active generation usable,
 and a later compatible release imports without altering the retained generation.
-`static import --download --offline` also downloads through an isolated
-temporary Eve-SD source using the configured tenant. It closes the source and
-removes the temporary database after normal completion or handled failure. A
-hard interruption may leave temporary files. Source-acquisition failures
-precede import reports; cleanup failures after publication identify the active
-generation. If import and cleanup both fail, the CLI reports both errors.
-The README documents both source workflows. Keep legacy
+`static import --download --offline` fetches one manifest for the configured
+tenant, then checks the ten supported schemas before downloading any JSONL
+datasets. It downloads only those datasets and streams their records into
+Argus; it does not create an Eve-SD database. It removes its temporary files
+after normal completion or handled failure. A hard interruption may leave
+temporary files. Manifest acquisition failures precede import reports; later
+download and conversion failures are recorded. Cleanup failures after
+publication identify the activated generation. If import and cleanup both
+fail, the CLI reports both errors. The direct path was also checked against
+the official release: 54,147 types and 2,127 market groups imported.
+The README documents the source workflows. `static check-schema` and
+existing-source imports still use Eve-SD databases. Keep legacy
 coordination and the legacy default until the remaining callers and lifecycle
 commands are cut over.
 
@@ -1065,7 +1072,7 @@ active generation.
 
 The static import lifecycle must be:
 
-1. Eve-SD downloads or identifies a source release.
+1. Argus downloads a manifest or identifies an existing Eve-SD source release.
 2. Argus selects its supported datasets.
 3. Argus reads source release metadata.
 4. Argus compares supported dataset schemas before creating a staged database.
@@ -1093,7 +1100,8 @@ When a source release is incompatible:
 - fail the import;
 - do not fall back to Eve-SD typed reads;
 - do not publish old Eve-Argus models as a silent compatibility shim;
-- tell the user to update Eve Argus and Eve-SD to compatible releases.
+- tell the user to update Eve Argus for the new schemas or choose a compatible
+  source release.
 
 ## Supported datasets
 
