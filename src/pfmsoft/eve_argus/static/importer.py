@@ -6,7 +6,7 @@ import logging
 import math
 import sqlite3
 from collections.abc import Iterable, Mapping
-from typing import Protocol
+from typing import Protocol, cast
 from uuid import uuid4
 
 from pfmsoft.eve_sd.errors import DatasetNotFoundError, SdeError
@@ -237,6 +237,29 @@ _DATASETS = {
         {"blueprint_type_id", "max_production_limit"},
         False,
     ),
+}
+# Source fields stored outside the scalar column mapping.
+_COMPLEX_FIELDS = {
+    "marketGroups": {"name", "description"},
+    "types": {"name", "description"},
+    "categories": {"name"},
+    "groups": {"name"},
+    "metaGroups": {"name", "description", "color", "iconSuffix"},
+    "mapRegions": {"name", "description", "position", "constellationIDs"},
+    "mapSolarSystems": {
+        "name",
+        "position",
+        "position2D",
+        "planetIDs",
+        "stargateIDs",
+        "disallowedAnchorCategories",
+        "disallowedAnchorGroups",
+        "securityClass",
+        "visualEffect",
+    },
+    "industryActivities": {"name", "description"},
+    "typeMaterials": {"materials", "randomizedMaterials"},
+    "blueprints": {"activities"},
 }
 _BOOLEANS = {
     "has_types",
@@ -608,6 +631,32 @@ def _source_schemas(
     return schemas
 
 
+def _validated_schema_fields(
+    schemas: Mapping[str, Mapping[str, object]],
+) -> dict[str, frozenset[str]]:
+    fields: dict[str, frozenset[str]] = {}
+    for dataset, schema in schemas.items():
+        properties = schema.get("properties")
+        if not isinstance(properties, dict):
+            raise ValueError(f"Invalid static schema properties: {dataset}")
+        property_map = cast("dict[object, object]", properties)
+        keys: set[str] = set()
+        for key in property_map:
+            if not isinstance(key, str):
+                raise ValueError(f"Invalid static schema properties: {dataset}")
+            keys.add(key)
+        allowed = frozenset(keys)
+        converted = set(_DATASETS[dataset][2].values()) | _COMPLEX_FIELDS[dataset]
+        unhandled = allowed - converted
+        if unhandled:
+            raise ValueError(
+                f"Static converter does not support {dataset} schema fields: "
+                f"{sorted(unhandled)}. Update Eve Argus before importing this source."
+            )
+        fields[dataset] = allowed
+    return fields
+
+
 def import_release(
     settings: EveArgusSettings, *, source: ReleaseSource
 ) -> ImportedRelease:
@@ -652,15 +701,11 @@ def import_release(
                     "support this source or choose a compatible Eve-SD release. "
                     "The active generation, if any, remains selected."
                 )
+            schema_fields = _validated_schema_fields(schemas)
             create_database(staging, kind="release")
             with open_database(staging, read_only=False) as connection:
                 dataset_hashes = {}
                 for dataset, schema in schemas.items():
-                    properties = schema.get("properties")
-                    if not isinstance(properties, dict) or not all(
-                        isinstance(key, str) for key in properties
-                    ):
-                        raise ValueError(f"Invalid static schema properties: {dataset}")
                     serialized = json.dumps(schema, sort_keys=True, allow_nan=False)
                     schema_hash = hashlib.sha256(serialized.encode()).hexdigest()
                     connection.execute(
@@ -672,7 +717,7 @@ def import_release(
                             connection,
                             source=source,
                             dataset=dataset,
-                            allowed_fields=frozenset(properties),
+                            allowed_fields=schema_fields[dataset],
                             counts=counts,
                             fallbacks=fallbacks,
                         )

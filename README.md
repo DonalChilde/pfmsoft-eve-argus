@@ -142,7 +142,9 @@ generation while it remains compatible with your installed app.
 Optional source fields may be absent, but explicit null values are rejected
 when the supported schema requires a non-null value.
 Imports also reject unexpected top-level record fields rather than dropping
-them. Out-of-range numeric values fail the import and retain a failed report.
+them. They reject supported schemas with top-level fields the converter cannot
+store, even when the source has no records for that dataset. Out-of-range
+numeric values fail the import and retain a failed report.
 These conversion checks are not full JSON Schema validation.
 
 `static check-schema` reads only candidate metadata, the official

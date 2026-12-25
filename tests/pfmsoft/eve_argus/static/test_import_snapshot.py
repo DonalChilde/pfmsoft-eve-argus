@@ -752,6 +752,37 @@ def test_import_accepts_new_supported_schema_and_retains_previous_generation(
         assert snapshot.generation_id == imported.generation_id
 
 
+@pytest.mark.parametrize("dataset", ["types", "blueprints"])
+def test_import_rejects_supported_schema_fields_without_converter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dataset: str
+) -> None:
+    """Do not publish an upgraded schema whose fields would be silently dropped."""
+    from pfmsoft.eve_argus.static import active_generation, metadata
+
+    settings = get_settings(tmp_path)
+    first = import_release(settings, source=Source())
+    old_contents = first.database.read_bytes()
+    newer = Source(release_id="newer", build_number=3857799)
+    properties = newer.schemas[dataset]["properties"]
+    assert isinstance(properties, dict)
+    properties["unhandledField"] = {"type": "string"}
+    if newer.data[dataset]:
+        newer.data[dataset][0]["unhandledField"] = "important"
+    monkeypatch.setattr(metadata, "supported_schemas", lambda: newer.schemas)
+
+    with pytest.raises(ValueError, match=rf"{dataset}.*unhandledField"):
+        import_release(settings, source=newer)
+    assert active_generation(settings).generation_id == first.generation_id
+    assert first.database.read_bytes() == old_contents
+    report = next(
+        entry
+        for entry in list_import_reports(settings)
+        if entry.source_release_id == "newer"
+    )
+    assert report.status == "failed"
+    assert report.error_message and "unhandledField" in report.error_message
+
+
 def test_import_does_not_depend_on_validity_of_previous_schema(tmp_path: Path) -> None:
     """A new supported import does not read or overwrite the old schema."""
     settings = get_settings(tmp_path)
