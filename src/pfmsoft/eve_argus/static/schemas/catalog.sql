@@ -32,6 +32,8 @@ CREATE TABLE import_dataset_reports (
     import_id TEXT NOT NULL REFERENCES import_reports(import_id),
     dataset TEXT NOT NULL,
     record_count INTEGER NOT NULL CHECK (record_count >= 0),
+    english_fallback_count INTEGER NOT NULL CHECK (english_fallback_count >= 0),
+    undefined_fallback_count INTEGER NOT NULL CHECK (undefined_fallback_count >= 0),
     PRIMARY KEY (import_id, dataset)
 ) STRICT;
 

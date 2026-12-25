@@ -1,0 +1,213 @@
+"""Persistent import reports and explicitly requested offline release switches."""
+
+import fcntl
+import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+from pfmsoft.eve_argus.settings import EveArgusSettings
+from pfmsoft.eve_argus.static.database import create_database, open_database
+from pfmsoft.eve_argus.static.models import TranslationFallback
+from pfmsoft.eve_argus.static.settings import StaticSettings
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ImportReport:
+    """Stored outcome, row counts and localization diagnostics for one attempt."""
+
+    import_id: str
+    status: str
+    generation_id: str | None
+    source_release_id: str
+    dataset_counts: dict[str, int]
+    fallbacks: tuple[TranslationFallback, ...]
+    error_message: str | None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ImportedRelease:
+    """A completed immutable database generation."""
+
+    generation_id: str
+    import_id: str
+    source_release_id: str
+    source_hash: str
+    database: Path
+
+
+@contextmanager
+def maintenance(settings: EveArgusSettings) -> Iterator[StaticSettings]:
+    """Serialize user-requested offline maintenance, without waiting or recovery."""
+    paths = StaticSettings.from_application(settings)
+    paths.root.mkdir(parents=True, exist_ok=True)
+    with (paths.root / "maintenance.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise RuntimeError("Static maintenance is already running") from error
+        try:
+            if not paths.catalog.exists():
+                create_database(paths.catalog, kind="catalog")
+            yield paths
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+def import_report(settings: EveArgusSettings, *, import_id: str) -> ImportReport:
+    """Read a persisted attempt, including every translation fallback."""
+    paths = StaticSettings.from_application(settings)
+    with open_database(paths.catalog) as connection:
+        row = connection.execute(
+            "SELECT * FROM import_reports WHERE import_id = ?", (import_id,)
+        ).fetchone()
+        if row is None:
+            raise LookupError(f"Unknown static import: {import_id}")
+        counts = {
+            entry["dataset"]: entry["record_count"]
+            for entry in connection.execute(
+                "SELECT * FROM import_dataset_reports WHERE import_id = ?", (import_id,)
+            )
+        }
+        fallbacks = tuple(
+            TranslationFallback(
+                dataset=entry["dataset"],
+                record_key=entry["record_key"],
+                field_path=entry["field_path"],
+                requested_language=entry["requested_language"],
+                outcome=entry["outcome"],
+            )
+            for entry in connection.execute(
+                "SELECT * FROM import_fallbacks WHERE import_id = ? "
+                "ORDER BY dataset, record_key, field_path, requested_language",
+                (import_id,),
+            )
+        )
+        return ImportReport(
+            import_id=import_id,
+            status=row["status"],
+            generation_id=row["generation_id"],
+            source_release_id=row["source_release_id"],
+            dataset_counts=counts,
+            fallbacks=fallbacks,
+            error_message=row["error_message"],
+        )
+
+
+def list_import_reports(settings: EveArgusSettings) -> tuple[ImportReport, ...]:
+    """Return stored attempts in start-time order."""
+    paths = StaticSettings.from_application(settings)
+    with open_database(paths.catalog) as connection:
+        identifiers = tuple(
+            row[0]
+            for row in connection.execute(
+                "SELECT import_id FROM import_reports ORDER BY started_at, import_id"
+            )
+        )
+    return tuple(import_report(settings, import_id=value) for value in identifiers)
+
+
+def select_release(settings: EveArgusSettings, *, generation_id: str) -> None:
+    """Switch to a verified retained generation during offline maintenance."""
+    with maintenance(settings) as paths:
+        with open_database(paths.catalog, read_only=False) as catalog:
+            row = catalog.execute(
+                "SELECT * FROM releases WHERE generation_id = ?", (generation_id,)
+            ).fetchone()
+            if row is None:
+                raise LookupError(f"Unknown static generation: {generation_id}")
+            database = paths.releases / row["database_path"]
+            with open_database(database) as connection:
+                metadata = connection.execute("SELECT * FROM release_metadata").fetchone()
+                if (
+                    metadata is None
+                    or metadata["source_content_hash"] != row["source_content_hash"]
+                    or metadata["release_id"] != row["release_id"]
+                ):
+                    raise ValueError(f"Static generation metadata mismatch: {database}")
+                if connection.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                    raise ValueError(f"Static database integrity check failed: {database}")
+            catalog.execute(
+                "INSERT INTO active_release VALUES (1, ?) "
+                "ON CONFLICT(singleton) DO UPDATE SET "
+                "generation_id=excluded.generation_id",
+                (generation_id,),
+            )
+
+
+def rollback_release(settings: EveArgusSettings, *, generation_id: str) -> None:
+    """Explicitly restore a retained generation; never infer a rollback target."""
+    select_release(settings, generation_id=generation_id)
+
+
+def timestamp() -> str:
+    """Return an unambiguous UTC timestamp for persistent report metadata."""
+    from datetime import UTC, datetime
+
+    return datetime.now(UTC).isoformat()
+
+
+def save_report(
+    paths: StaticSettings,
+    *,
+    import_id: str,
+    status: Literal["completed", "failed"],
+    counts: dict[str, int],
+    fallbacks: list[TranslationFallback],
+    error: str | None = None,
+) -> None:
+    """Persist the final attempt outcome and its complete diagnostics."""
+    with open_database(paths.catalog, read_only=False) as connection:
+        write_report(
+            connection,
+            import_id=import_id,
+            status=status,
+            counts=counts,
+            fallbacks=fallbacks,
+            error=error,
+        )
+
+
+def write_report(
+    connection: sqlite3.Connection,
+    *,
+    import_id: str,
+    status: Literal["completed", "failed"],
+    counts: dict[str, int],
+    fallbacks: list[TranslationFallback],
+    error: str | None = None,
+) -> None:
+    """Write diagnostics within the caller's publication or failure transaction."""
+    connection.execute(
+        "UPDATE import_reports SET status=?, finished_at=?, "
+        "error_message=? WHERE import_id=?",
+        (status, timestamp(), error, import_id),
+    )
+    for dataset, count in counts.items():
+        diagnostics = [item for item in fallbacks if item.dataset == dataset]
+        connection.execute(
+            "INSERT INTO import_dataset_reports VALUES (?, ?, ?, ?, ?)",
+            (
+                import_id,
+                dataset,
+                count,
+                sum(item.outcome == "english" for item in diagnostics),
+                sum(item.outcome == "undefined" for item in diagnostics),
+            ),
+        )
+    connection.executemany(
+        "INSERT INTO import_fallbacks VALUES (?, ?, ?, ?, ?, ?)",
+        [
+            (
+                import_id,
+                item.dataset,
+                item.record_key,
+                item.field_path,
+                item.requested_language,
+                item.outcome,
+            )
+            for item in fallbacks
+        ],
+    )

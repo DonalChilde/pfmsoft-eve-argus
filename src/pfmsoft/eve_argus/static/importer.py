@@ -1,0 +1,324 @@
+"""Offline conversion of official source records into immutable Argus databases."""
+
+import hashlib
+import json
+import math
+import sqlite3
+from collections.abc import Iterable, Mapping
+from pathlib import Path
+from typing import Protocol
+from uuid import uuid4
+
+from pfmsoft.eve_argus.settings import EveArgusSettings
+from pfmsoft.eve_argus.static.catalog import (
+    ImportedRelease,
+    maintenance,
+    save_report,
+    timestamp,
+)
+from pfmsoft.eve_argus.static.database import create_database, open_database
+from pfmsoft.eve_argus.static.localization import prepare_translations
+from pfmsoft.eve_argus.static.metadata import (
+    SUPPORTED_SDE_BUILD_NUMBER,
+    SUPPORTED_SDE_RELEASE_ID,
+    check_schemas,
+)
+from pfmsoft.eve_argus.static.models import LANGUAGES, TranslationFallback
+
+
+class ReleaseSource(Protocol):
+    """Pinned official source boundary, owned by the caller."""
+
+    @property
+    def release_id(self) -> str: ...
+
+    @property
+    def build_number(self) -> int: ...
+
+    @property
+    def tenant(self) -> str: ...
+
+    def schema(self, dataset: str) -> dict[str, object]: ...
+
+    def records(self, dataset: str) -> Iterable[Mapping[str, object]]: ...
+
+
+_GROUP_COLUMNS = {
+    "market_group_id": "marketGroupID",
+    "parent_group_id": "parentGroupID",
+    "has_types": "hasTypes",
+    "icon_id": "iconID",
+}
+_TYPE_COLUMNS = {
+    "type_id": "typeID",
+    "group_id": "groupID",
+    "base_price": "basePrice",
+    "capacity": "capacity",
+    "faction_id": "factionID",
+    "graphic_id": "graphicID",
+    "icon_id": "iconID",
+    "is_dynamic_type": "isDynamicType",
+    "is_repackable": "isRepackable",
+    "market_group_id": "marketGroupID",
+    "mass": "mass",
+    "meta_group_id": "metaGroupID",
+    "meta_level": "metaLevel",
+    "packaged_volume": "packagedVolume",
+    "portion_size": "portionSize",
+    "published": "published",
+    "race_id": "raceID",
+    "radius": "radius",
+    "ship_tree_group_id": "shipTreeGroupID",
+    "sound_id": "soundID",
+    "tech_level": "techLevel",
+    "variation_parent_type_id": "variationParentTypeID",
+    "volume": "volume",
+}
+_BOOLEANS = {"has_types", "is_dynamic_type", "is_repackable", "published"}
+_NUMBERS = {"base_price", "capacity", "mass", "packaged_volume", "radius", "volume"}
+
+
+def _values(
+    record: Mapping[str, object], *, dataset: str, columns: Mapping[str, str]
+) -> dict[str, int | float | bool | None]:
+    values: dict[str, int | float | bool | None] = {}
+    required = (
+        {"market_group_id", "has_types"}
+        if dataset == "marketGroups"
+        else {"type_id", "group_id"}
+    )
+    for column, source_key in columns.items():
+        value = record.get(source_key)
+        if value is None and column not in required:
+            values[column] = None
+        elif column in _BOOLEANS and type(value) is bool:
+            values[column] = value
+        elif column in _NUMBERS and type(value) in (int, float):
+            if not isinstance(value, (int, float)) or not math.isfinite(value):
+                raise ValueError(f"Invalid {dataset}.{source_key}: {value!r}")
+            values[column] = float(value)
+        elif column not in _BOOLEANS | _NUMBERS and type(value) is int:
+            values[column] = value
+        else:
+            raise ValueError(f"Invalid {dataset}.{source_key}: {value!r}")
+    values["description_present"] = "description" in record
+    return values
+
+
+def _translations(
+    record: Mapping[str, object],
+    *,
+    dataset: str,
+    record_key: str,
+    field: str,
+    fallbacks: list[TranslationFallback],
+) -> dict[str, str]:
+    value = record.get(field)
+    if not isinstance(value, dict) or any(not isinstance(key, str) for key in value):
+        raise ValueError(f"Invalid {dataset} record {record_key}, field {field}")
+    resolved, diagnostics = prepare_translations(
+        value, dataset=dataset, record_key=record_key, field=field
+    )
+    fallbacks.extend(diagnostics)
+    return dict(resolved)
+
+
+def _insert_dataset(
+    connection: sqlite3.Connection,
+    *,
+    source: ReleaseSource,
+    dataset: str,
+    counts: dict[str, int],
+    fallbacks: list[TranslationFallback],
+) -> str:
+    table, translation_table, columns, identifier = (
+        ("market_groups", "market_group_translations", _GROUP_COLUMNS, "market_group_id")
+        if dataset == "marketGroups"
+        else ("types", "type_translations", _TYPE_COLUMNS, "type_id")
+    )
+    record_hashes: list[bytes] = []
+    for record in source.records(dataset):
+        values = _values(record, dataset=dataset, columns=columns)
+        record_id = values[identifier]
+        names = _translations(
+            record,
+            dataset=dataset,
+            record_key=str(record_id),
+            field="name",
+            fallbacks=fallbacks,
+        )
+        descriptions = (
+            _translations(
+                record,
+                dataset=dataset,
+                record_key=str(record_id),
+                field="description",
+                fallbacks=fallbacks,
+            )
+            if "description" in record
+            else {}
+        )
+        connection.execute(
+            f"INSERT INTO {table} ({', '.join(values)}) "
+            f"VALUES ({', '.join('?' for _ in values)})",
+            tuple(values.values()),
+        )
+        connection.executemany(
+            f"INSERT INTO {translation_table} VALUES (?, ?, ?, ?)",
+            [
+                (record_id, language, names[language], descriptions.get(language))
+                for language in LANGUAGES
+            ],
+        )
+        counts[dataset] += 1
+        record_hashes.append(
+            hashlib.sha256(
+                json.dumps(
+                    dict(record), sort_keys=True, ensure_ascii=True, allow_nan=False
+                ).encode()
+            ).digest()
+        )
+    return hashlib.sha256(b"".join(sorted(record_hashes))).hexdigest()
+
+
+def _derive_paths(connection: sqlite3.Connection) -> None:
+    parents = {
+        row["market_group_id"]: row["parent_group_id"]
+        for row in connection.execute("SELECT * FROM market_groups")
+    }
+    for group_id in parents:
+        path: list[int] = []
+        seen: set[int] = set()
+        current = group_id
+        while current is not None:
+            if current in seen:
+                raise ValueError(f"Market-group cycle at {current}")
+            if current not in parents:
+                raise ValueError(f"Missing market-group parent {current}")
+            seen.add(current)
+            path.append(current)
+            current = parents[current]
+        connection.executemany(
+            "INSERT INTO market_group_paths VALUES (?, ?, ?)",
+            [(group_id, position, ancestor) for position, ancestor in enumerate(reversed(path))],
+        )
+
+
+def import_release(
+    settings: EveArgusSettings, *, source: ReleaseSource
+) -> ImportedRelease:
+    """Prepare, verify and publish one source during user-requested downtime.
+
+    The application must be stopped and restarted afterwards. Failed attempts
+    keep their report and staging file; this function does not recover or prune.
+    Source schemas are compared structurally, without validating every source
+    record against JSON Schema or constructing generated Eve-SD models.
+    """
+    with maintenance(settings) as paths:
+        import_id = uuid4().hex
+        generation_id = uuid4().hex
+        staging = paths.staging / f"{generation_id}.sqlite"
+        final = paths.releases / f"{generation_id}.sqlite"
+        counts = {"marketGroups": 0, "types": 0}
+        fallbacks: list[TranslationFallback] = []
+        with open_database(paths.catalog, read_only=False) as catalog:
+            catalog.execute(
+                "INSERT INTO import_reports "
+                "(import_id, source_release_id, source_build_number, tenant, "
+                "started_at, status) VALUES (?, ?, ?, ?, ?, 'in_progress')",
+                (import_id, source.release_id, source.build_number, source.tenant, timestamp()),
+            )
+        try:
+            schemas = {dataset: source.schema(dataset) for dataset in counts}
+            comparison = check_schemas(schemas)
+            if not comparison.compatible:
+                raise ValueError(
+                    f"Unsupported static schemas: changed={comparison.changed}, "
+                    f"missing={comparison.missing}"
+                )
+            create_database(staging, kind="release")
+            with open_database(staging, read_only=False) as connection:
+                dataset_hashes = {}
+                for dataset, schema in schemas.items():
+                    serialized = json.dumps(schema, sort_keys=True, allow_nan=False)
+                    schema_hash = hashlib.sha256(serialized.encode()).hexdigest()
+                    connection.execute(
+                        "INSERT INTO dataset_schemas VALUES (?, ?, ?)",
+                        (dataset, serialized, schema_hash),
+                    )
+                    dataset_hashes[dataset] = (
+                        schema_hash,
+                        _insert_dataset(
+                            connection,
+                            source=source,
+                            dataset=dataset,
+                            counts=counts,
+                            fallbacks=fallbacks,
+                        ),
+                    )
+                _derive_paths(connection)
+                if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                    raise ValueError("Static import has unresolved record relationships")
+                source_hash = hashlib.sha256(
+                    json.dumps(dataset_hashes, sort_keys=True).encode()
+                ).hexdigest()
+                imported_at = timestamp()
+                connection.execute(
+                    "INSERT INTO release_metadata VALUES (1, ?, ?, ?, ?, ?, ?, 1, 1, ?)",
+                    (
+                        source.release_id,
+                        source.build_number,
+                        source.tenant,
+                        source_hash,
+                        SUPPORTED_SDE_RELEASE_ID,
+                        SUPPORTED_SDE_BUILD_NUMBER,
+                        imported_at,
+                    ),
+                )
+                if connection.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                    raise ValueError("Static import database integrity check failed")
+            paths.releases.mkdir(parents=True, exist_ok=True)
+            staging.rename(final)
+            final.chmod(0o444)
+            with open_database(paths.catalog, read_only=False) as catalog:
+                catalog.execute(
+                    "INSERT INTO releases VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        generation_id,
+                        source.release_id,
+                        source.build_number,
+                        source.tenant,
+                        final.name,
+                        source_hash,
+                        imported_at,
+                    ),
+                )
+                catalog.execute(
+                    "INSERT INTO active_release VALUES (1, ?) "
+                    "ON CONFLICT(singleton) DO UPDATE SET generation_id=excluded.generation_id",
+                    (generation_id,),
+                )
+                catalog.execute(
+                    "UPDATE import_reports SET generation_id=? WHERE import_id=?",
+                    (generation_id, import_id),
+                )
+            save_report(
+                paths, import_id=import_id, status="completed", counts=counts, fallbacks=fallbacks
+            )
+        except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, RuntimeError) as error:
+            save_report(
+                paths,
+                import_id=import_id,
+                status="failed",
+                counts=counts,
+                fallbacks=fallbacks,
+                error=str(error),
+            )
+            raise
+        return ImportedRelease(
+            generation_id=generation_id,
+            import_id=import_id,
+            source_release_id=source.release_id,
+            source_hash=source_hash,
+            database=final,
+        )
