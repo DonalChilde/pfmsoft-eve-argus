@@ -9,8 +9,20 @@ from pathlib import Path
 from pfmsoft.eve_argus.models.types import Language
 from pfmsoft.eve_argus.settings import EveArgusSettings
 from pfmsoft.eve_argus.static.database import open_database
-from pfmsoft.eve_argus.static.models import LANGUAGES, MarketGroupRecord, TypeRecord
+from pfmsoft.eve_argus.static.models import (
+    LANGUAGES,
+    CategoryRecord,
+    GroupRecord,
+    MarketGroupRecord,
+    MetaGroupColor,
+    MetaGroupRecord,
+    TypeRecord,
+)
 from pfmsoft.eve_argus.static.settings import StaticSettings, validate_tenant
+
+
+def _optional_bool(value: int | None) -> bool | None:
+    return None if value is None else bool(value)
 
 
 def _type_record(row: sqlite3.Row) -> TypeRecord:
@@ -83,6 +95,88 @@ class ArgusSnapshot:
         if resolved not in LANGUAGES:
             raise ValueError(f"Unsupported static language: {resolved}")
         return resolved
+
+    def _require_type_datasets(self, dataset: str) -> None:
+        self._check()
+        if self._connection.execute("PRAGMA user_version").fetchone()[0] < 2:
+            raise LookupError(
+                f"Static dataset {dataset} is unavailable in generation "
+                f"{self.generation_id}; import a newer generation."
+            )
+
+    def categories(
+        self, *, language: Language | None = None
+    ) -> dict[int, CategoryRecord]:
+        """Read localized categories keyed by their source IDs."""
+        selected = self._resolve_language(language)
+        self._require_type_datasets("categories")
+        return {
+            row["category_id"]: CategoryRecord(
+                category_id=row["category_id"],
+                name=row["name"],
+                icon_id=row["icon_id"],
+                published=bool(row["published"]),
+            )
+            for row in self._connection.execute(
+                "SELECT c.*, l.name FROM categories c "
+                "JOIN category_translations l USING (category_id) "
+                "WHERE l.language=? ORDER BY c.category_id",
+                (selected,),
+            )
+        }
+
+    def groups(self, *, language: Language | None = None) -> dict[int, GroupRecord]:
+        """Read localized inventory groups keyed by their source IDs."""
+        selected = self._resolve_language(language)
+        self._require_type_datasets("groups")
+        return {
+            row["group_id"]: GroupRecord(
+                group_id=row["group_id"],
+                category_id=row["category_id"],
+                name=row["name"],
+                icon_id=row["icon_id"],
+                anchorable=_optional_bool(row["anchorable"]),
+                anchored=_optional_bool(row["anchored"]),
+                fittable_non_singleton=_optional_bool(row["fittable_non_singleton"]),
+                published=_optional_bool(row["published"]),
+                use_base_price=_optional_bool(row["use_base_price"]),
+            )
+            for row in self._connection.execute(
+                "SELECT g.*, l.name FROM groups g "
+                "JOIN group_translations l USING (group_id) "
+                "WHERE l.language=? ORDER BY g.group_id",
+                (selected,),
+            )
+        }
+
+    def meta_groups(
+        self, *, language: Language | None = None
+    ) -> dict[int, MetaGroupRecord]:
+        """Read localized meta groups keyed by their source IDs."""
+        selected = self._resolve_language(language)
+        self._require_type_datasets("metaGroups")
+        return {
+            row["meta_group_id"]: MetaGroupRecord(
+                meta_group_id=row["meta_group_id"],
+                name=row["name"],
+                description=row["description"],
+                icon_id=row["icon_id"],
+                icon_suffix=row["icon_suffix"],
+                color=(
+                    None
+                    if row["color_r"] is None
+                    else MetaGroupColor(
+                        r=row["color_r"], g=row["color_g"], b=row["color_b"]
+                    )
+                ),
+            )
+            for row in self._connection.execute(
+                "SELECT g.*, l.name, l.description FROM meta_groups g "
+                "JOIN meta_group_translations l USING (meta_group_id) "
+                "WHERE l.language=? ORDER BY g.meta_group_id",
+                (selected,),
+            )
+        }
 
     def type(self, type_id: int, *, language: Language | None = None) -> TypeRecord:
         """Read a complete localized type, or raise LookupError."""

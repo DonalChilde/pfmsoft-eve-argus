@@ -21,6 +21,7 @@ from pfmsoft.eve_argus.static.catalog import (
 from pfmsoft.eve_argus.static.database import create_database, open_database
 from pfmsoft.eve_argus.static.localization import prepare_translations
 from pfmsoft.eve_argus.static.metadata import (
+    SUPPORTED_DATASETS,
     SUPPORTED_SDE_BUILD_NUMBER,
     SUPPORTED_SDE_RELEASE_ID,
     check_schemas,
@@ -87,19 +88,86 @@ _TYPE_COLUMNS = {
     "variation_parent_type_id": "variationParentTypeID",
     "volume": "volume",
 }
-_BOOLEANS = {"has_types", "is_dynamic_type", "is_repackable", "published"}
+_CATEGORY_COLUMNS = {
+    "category_id": "categoryID",
+    "icon_id": "iconID",
+    "published": "published",
+}
+_INVENTORY_GROUP_COLUMNS = {
+    "group_id": "groupID",
+    "category_id": "categoryID",
+    "anchorable": "anchorable",
+    "anchored": "anchored",
+    "fittable_non_singleton": "fittableNonSingleton",
+    "icon_id": "iconID",
+    "published": "published",
+    "use_base_price": "useBasePrice",
+}
+_META_GROUP_COLUMNS = {"meta_group_id": "metaGroupID", "icon_id": "iconID"}
+_DATASETS = {
+    "marketGroups": (
+        "market_groups",
+        "market_group_translations",
+        _GROUP_COLUMNS,
+        "market_group_id",
+        {"market_group_id", "has_types"},
+        True,
+    ),
+    "types": (
+        "types",
+        "type_translations",
+        _TYPE_COLUMNS,
+        "type_id",
+        {"type_id", "group_id"},
+        True,
+    ),
+    "categories": (
+        "categories",
+        "category_translations",
+        _CATEGORY_COLUMNS,
+        "category_id",
+        {"category_id", "published"},
+        False,
+    ),
+    "groups": (
+        "groups",
+        "group_translations",
+        _INVENTORY_GROUP_COLUMNS,
+        "group_id",
+        {"group_id", "category_id"},
+        False,
+    ),
+    "metaGroups": (
+        "meta_groups",
+        "meta_group_translations",
+        _META_GROUP_COLUMNS,
+        "meta_group_id",
+        {"meta_group_id"},
+        True,
+    ),
+}
+_BOOLEANS = {
+    "has_types",
+    "is_dynamic_type",
+    "is_repackable",
+    "published",
+    "anchorable",
+    "anchored",
+    "fittable_non_singleton",
+    "use_base_price",
+}
 _NUMBERS = {"base_price", "capacity", "mass", "packaged_volume", "radius", "volume"}
 
 
 def _values(
-    record: Mapping[str, object], *, dataset: str, columns: Mapping[str, str]
+    record: Mapping[str, object],
+    *,
+    dataset: str,
+    columns: Mapping[str, str],
+    required: set[str],
+    has_description: bool,
 ) -> dict[str, int | float | bool | None]:
     values: dict[str, int | float | bool | None] = {}
-    required = (
-        {"market_group_id", "has_types"}
-        if dataset == "marketGroups"
-        else {"type_id", "group_id"}
-    )
     for column, source_key in columns.items():
         value = record.get(source_key)
         if value is None and column not in required:
@@ -114,7 +182,8 @@ def _values(
             values[column] = value
         else:
             raise ValueError(f"Invalid {dataset}.{source_key}: {value!r}")
-    values["description_present"] = "description" in record
+    if has_description:
+        values["description_present"] = "description" in record
     return values
 
 
@@ -144,24 +213,43 @@ def _insert_dataset(
     counts: dict[str, int],
     fallbacks: list[TranslationFallback],
 ) -> str:
-    table, translation_table, columns, identifier = (
-        (
-            "market_groups",
-            "market_group_translations",
-            _GROUP_COLUMNS,
-            "market_group_id",
-        )
-        if dataset == "marketGroups"
-        else ("types", "type_translations", _TYPE_COLUMNS, "type_id")
+    table, translation_table, columns, identifier, required, has_description = (
+        _DATASETS[dataset]
     )
     record_hashes: list[bytes] = []
     for record in source.records(dataset):
-        values = _values(record, dataset=dataset, columns=columns)
+        values = _values(
+            record,
+            dataset=dataset,
+            columns=columns,
+            required=required,
+            has_description=has_description,
+        )
         record_id = values[identifier]
+        if dataset == "metaGroups":
+            color = record.get("color")
+            if color is not None:
+                if not isinstance(color, dict) or set(color) != {"r", "g", "b"}:
+                    raise ValueError(f"Invalid metaGroups.color: {color!r}")
+                for component in ("r", "g", "b"):
+                    value = color[component]
+                    if type(value) not in (int, float) or not math.isfinite(value):
+                        raise ValueError(
+                            f"Invalid metaGroups.color.{component}: {value!r}"
+                        )
+                    values[f"color_{component}"] = float(value)
+            suffix = record.get("iconSuffix")
+            if suffix is not None and not isinstance(suffix, str):
+                raise ValueError(f"Invalid metaGroups.iconSuffix: {suffix!r}")
+        else:
+            suffix = None
+        insert_values: dict[str, int | float | bool | str | None] = dict(values)
+        if dataset == "metaGroups":
+            insert_values["icon_suffix"] = suffix
         connection.execute(
-            f"INSERT INTO {table} ({', '.join(values)}) "
-            f"VALUES ({', '.join('?' for _ in values)})",
-            tuple(values.values()),
+            f"INSERT INTO {table} ({', '.join(insert_values)}) "
+            f"VALUES ({', '.join('?' for _ in insert_values)})",
+            tuple(insert_values.values()),
         )
         names = _translations(
             record,
@@ -178,15 +266,21 @@ def _insert_dataset(
                 field="description",
                 fallbacks=fallbacks,
             )
-            if "description" in record
+            if has_description and "description" in record
             else {}
         )
-        connection.executemany(
-            f"INSERT INTO {translation_table} VALUES (?, ?, ?, ?)",
-            [
+        if has_description:
+            translation_rows = [
                 (record_id, language, names[language], descriptions.get(language))
                 for language in LANGUAGES
-            ],
+            ]
+        else:
+            translation_rows = [
+                (record_id, language, names[language]) for language in LANGUAGES
+            ]
+        placeholders = "?, ?, ?, ?" if has_description else "?, ?, ?"
+        connection.executemany(
+            f"INSERT INTO {translation_table} VALUES ({placeholders})", translation_rows
         )
         counts[dataset] += 1
         record_hashes.append(
@@ -240,7 +334,7 @@ def import_release(
         generation_id = uuid4().hex
         staging = paths.staging / f"{generation_id}.sqlite"
         final = paths.releases / f"{generation_id}.sqlite"
-        counts = {"marketGroups": 0, "types": 0}
+        counts = dict.fromkeys(SUPPORTED_DATASETS, 0)
         fallbacks: list[TranslationFallback] = []
         with open_database(paths.catalog, read_only=False) as catalog:
             catalog.execute(
@@ -297,7 +391,7 @@ def import_release(
                 ).hexdigest()
                 imported_at = timestamp()
                 connection.execute(
-                    "INSERT INTO release_metadata VALUES (1, ?, ?, ?, ?, ?, ?, 1, 1, ?)",
+                    "INSERT INTO release_metadata VALUES (1, ?, ?, ?, ?, ?, ?, 2, 1, ?)",
                     (
                         source.release_id,
                         source.build_number,

@@ -19,6 +19,7 @@ from pfmsoft.eve_argus.static.catalog import (
 from pfmsoft.eve_argus.static.database import open_database
 from pfmsoft.eve_argus.static.importer import import_release
 from pfmsoft.eve_argus.static.metadata import supported_schemas
+from pfmsoft.eve_argus.static.models import LANGUAGES
 from pfmsoft.eve_argus.static.read_snapshot import open_static_snapshot
 from pfmsoft.eve_argus.static.settings import StaticSettings
 
@@ -66,6 +67,21 @@ class Source:
                     "published": True,
                 },
             ],
+            "groups": [
+                {
+                    "groupID": 1,
+                    "categoryID": 1,
+                    "name": dict.fromkeys(LANGUAGES, "Group"),
+                }
+            ],
+            "categories": [
+                {
+                    "categoryID": 1,
+                    "published": True,
+                    "name": dict.fromkeys(LANGUAGES, "Category"),
+                }
+            ],
+            "metaGroups": [],
         }
     )
 
@@ -78,13 +94,92 @@ class Source:
         return iter(self.data[dataset])
 
 
+def test_imports_linked_type_datasets_and_localized_fields(tmp_path: Path) -> None:
+    """Keep complete groups, categories and meta groups in the new generation."""
+    settings = get_settings(tmp_path)
+    source = Source()
+    source.data.update(
+        {
+            "categories": [
+                {
+                    "categoryID": 3,
+                    "name": {"en": "Ships", "de": "Schiffe"},
+                    "iconID": 99,
+                    "published": False,
+                }
+            ],
+            "groups": [
+                {
+                    "groupID": 1,
+                    "categoryID": 3,
+                    "name": {"en": "Frigate"},
+                    "anchorable": False,
+                    "anchored": True,
+                    "fittableNonSingleton": False,
+                    "useBasePrice": True,
+                    "published": False,
+                    "iconID": 12,
+                }
+            ],
+            "metaGroups": [
+                {
+                    "metaGroupID": 2,
+                    "name": {"en": "Tech II", "de": "Technik II"},
+                    "description": {"en": "Description"},
+                    "color": {"r": 0.1, "g": 0.2, "b": 0.3},
+                    "iconID": 14,
+                    "iconSuffix": "t2",
+                }
+            ],
+        }
+    )
+    result = import_release(settings, source=source)
+    with open_static_snapshot(settings) as snapshot:
+        category = snapshot.categories(language="de")[3]
+        assert (category.name, category.icon_id, category.published) == (
+            "Schiffe",
+            99,
+            False,
+        )
+        group = snapshot.groups()[1]
+        assert (group.category_id, group.anchorable, group.anchored) == (3, False, True)
+        assert (group.fittable_non_singleton, group.use_base_price, group.icon_id) == (
+            False,
+            True,
+            12,
+        )
+        meta = snapshot.meta_groups(language="de")[2]
+        assert (meta.name, meta.description, meta.icon_id, meta.icon_suffix) == (
+            "Technik II",
+            "Description",
+            14,
+            "t2",
+        )
+        assert meta.color is not None
+        assert (meta.color.r, meta.color.g, meta.color.b) == (0.1, 0.2, 0.3)
+        assert snapshot.type(34).group_id in snapshot.groups()
+    assert import_report(settings, import_id=result.import_id).dataset_counts == {
+        "marketGroups": 2,
+        "types": 4,
+        "categories": 1,
+        "groups": 1,
+        "metaGroups": 1,
+    }
+
+
 def test_import_localization_publication_and_report(tmp_path: Path) -> None:
     """Persist complete records, fallback diagnostics and release-pinned reads."""
     settings = get_settings(tmp_path)
     result = import_release(settings, source=Source())
     report = import_report(settings, import_id=result.import_id)
     assert report.status == "completed"
-    assert report.dataset_counts == {"marketGroups": 2, "types": 4}
+    assert report.dataset_counts == {
+        "marketGroups": 2,
+        "types": 4,
+        "groups": 1,
+        "categories": 1,
+        "metaGroups": 0,
+    }
     assert len(report.fallbacks) == 48
     paths = StaticSettings.from_application(settings)
     with open_database(paths.catalog) as catalog:
@@ -153,7 +248,18 @@ def test_same_release_replacement_and_rollback(tmp_path: Path) -> None:
         assert snapshot.type(34).name == "Mineral"
 
 
-@pytest.mark.parametrize("broken", ["cycle", "missing-parent", "invalid-type"])
+@pytest.mark.parametrize(
+    "broken",
+    [
+        "cycle",
+        "missing-parent",
+        "invalid-type",
+        "missing-group",
+        "missing-category",
+        "missing-meta",
+        "invalid-color",
+    ],
+)
 def test_import_rejects_broken_relationships(tmp_path: Path, broken: str) -> None:
     """Never publish unusable derived paths or invalid record values."""
     source = Source()
@@ -161,8 +267,18 @@ def test_import_rejects_broken_relationships(tmp_path: Path, broken: str) -> Non
         source.data["marketGroups"][0]["parentGroupID"] = 20
     elif broken == "missing-parent":
         source.data["marketGroups"][0]["parentGroupID"] = 999
-    else:
+    elif broken == "invalid-type":
         source.data["types"][0]["published"] = "yes"
+    elif broken == "missing-group":
+        source.data["types"][0]["groupID"] = 999
+    elif broken == "missing-category":
+        source.data["groups"][0]["categoryID"] = 999
+    elif broken == "missing-meta":
+        source.data["types"][0]["metaGroupID"] = 999
+    else:
+        source.data["metaGroups"].append(
+            {"metaGroupID": 1, "name": {"en": "Bad"}, "color": {"r": 1, "g": 2}}
+        )
     with pytest.raises(ValueError):
         import_release(get_settings(tmp_path), source=source)
     with pytest.raises(LookupError, match="active"):
@@ -217,7 +333,13 @@ def test_publication_failure_is_atomic(tmp_path: Path, stage: str) -> None:
         report for report in list_import_reports(settings) if report.status == "failed"
     )
     assert failed.generation_id is None
-    assert failed.dataset_counts == {"marketGroups": 2, "types": 4}
+    assert failed.dataset_counts == {
+        "marketGroups": 2,
+        "types": 4,
+        "groups": 1,
+        "categories": 1,
+        "metaGroups": 0,
+    }
     assert len(failed.fallbacks) == 48
     assert failed.error_message == "injected publication failure"
 
@@ -266,7 +388,13 @@ def test_source_read_failure_retains_partial_diagnostics(
         report for report in list_import_reports(settings) if report.status == "failed"
     )
     assert failed.error_message == "injected source failure"
-    assert failed.dataset_counts == {"marketGroups": 2, "types": 0}
+    assert failed.dataset_counts == {
+        "marketGroups": 2,
+        "types": 0,
+        "groups": 0,
+        "categories": 0,
+        "metaGroups": 0,
+    }
     assert len(failed.fallbacks) == 20
     with open_static_snapshot(settings) as snapshot:
         assert snapshot.generation_id == first.generation_id
@@ -309,7 +437,13 @@ def test_import_rejects_a_different_tenant(tmp_path: Path) -> None:
         report for report in list_import_reports(settings) if report.status == "failed"
     )
     assert failed.error_message and "serenity" in failed.error_message
-    assert failed.dataset_counts == {"marketGroups": 0, "types": 0}
+    assert failed.dataset_counts == {
+        "marketGroups": 0,
+        "types": 0,
+        "groups": 0,
+        "categories": 0,
+        "metaGroups": 0,
+    }
     assert failed.fallbacks == ()
 
 

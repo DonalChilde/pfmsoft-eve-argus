@@ -8,11 +8,11 @@ from pfmsoft.eve_argus.static.models import SchemaComparison
 
 SUPPORTED_SDE_RELEASE_ID = "20261217T111834Z"
 SUPPORTED_SDE_BUILD_NUMBER = 3857798
-SUPPORTED_DATASETS = ("marketGroups", "types")
+SUPPORTED_DATASETS = ("marketGroups", "types", "groups", "categories", "metaGroups")
 
 
 def supported_schemas() -> dict[str, dict[str, object]]:
-    """Load the two official schemas supported by the first import slice."""
+    """Load the packaged official schemas supported by the importer."""
     root = files("pfmsoft.eve_argus.static").joinpath("schemas", "supported")
     result: dict[str, dict[str, object]] = {}
     for dataset in SUPPORTED_DATASETS:

@@ -1,0 +1,38 @@
+{
+  "$defs": {
+    "Localized": {
+      "additionalProperties": false,
+      "properties": {
+        "de": {"type": "string"}, "en": {"type": "string"},
+        "es": {"type": "string"}, "fr": {"type": "string"},
+        "ja": {"type": "string"}, "ko": {"type": "string"},
+        "ru": {"type": "string"}, "zh": {"type": "string"}
+      },
+      "required": ["en"],
+      "type": "object"
+    },
+    "MetaGroupsColor": {
+      "additionalProperties": false,
+      "properties": {
+        "r": {"format": "double", "type": "number"},
+        "g": {"format": "double", "type": "number"},
+        "b": {"format": "double", "type": "number"}
+      },
+      "required": ["r", "g", "b"],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "metaGroupID": {"format": "int32", "type": "integer"},
+    "color": {"$ref": "#/$defs/MetaGroupsColor"},
+    "description": {"$ref": "#/$defs/Localized"},
+    "iconID": {"format": "int32", "type": "integer"},
+    "iconSuffix": {"type": "string"},
+    "name": {"$ref": "#/$defs/Localized"}
+  },
+  "required": ["metaGroupID", "name"],
+  "type": "object",
+  "x-sde-key": "metaGroupID"
+}

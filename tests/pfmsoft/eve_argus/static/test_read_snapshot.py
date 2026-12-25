@@ -1,11 +1,14 @@
 """Read-only query tests independent of the unfinished publication workflow."""
 
+import hashlib
+import sqlite3
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from pfmsoft.eve_argus.settings import EveArgusSettings, get_settings
+from pfmsoft.eve_argus.static.catalog import select_release
 from pfmsoft.eve_argus.static.database import create_database, open_database
 from pfmsoft.eve_argus.static.read_snapshot import open_static_snapshot
 from pfmsoft.eve_argus.static.settings import StaticSettings
@@ -20,7 +23,13 @@ def settings(tmp_path: Path) -> EveArgusSettings:
     release = paths.releases / "fixture.sqlite"
     create_database(release, kind="release")
     with open_database(release, read_only=False) as connection:
+        connection.execute(
+            "INSERT INTO release_metadata VALUES "
+            "(1, 'source', 1, 'tranquility', 'hash', 'supported', 1, 1, 1, 'today')"
+        )
         connection.execute("INSERT INTO market_groups VALUES (10, NULL, 1, NULL, 0)")
+        connection.execute("INSERT INTO categories VALUES (1, NULL, 1)")
+        connection.execute("INSERT INTO groups (group_id, category_id) VALUES (1, 1)")
         connection.executemany(
             "INSERT INTO types (type_id, group_id, published, market_group_id, "
             "description_present, volume) VALUES (?, 1, ?, ?, 0, 0.01)",
@@ -69,7 +78,7 @@ def test_keyed_records_filters_and_missing_records(settings: EveArgusSettings) -
         with pytest.raises(LookupError, match="999"):
             snapshot.market_group(999)
         with pytest.raises(ValueError, match="published"):
-            snapshot.types(published=1)  # type: ignore[arg-type]
+            snapshot.types(published=1)  # ty: ignore[invalid-argument-type]
     with pytest.raises(RuntimeError, match="closed"):
         snapshot.published_type_ids()
     with pytest.raises(RuntimeError, match="closed"):
@@ -86,7 +95,7 @@ def test_captured_language_and_precomputed_paths(settings: EveArgusSettings) -> 
         assert snapshot.resolve_type_market_path(34) == ((10,), ("Wurzel",))
         assert snapshot.resolve_type_market_path(35) is None
         with pytest.raises(ValueError, match="language"):
-            snapshot.types(language="invalid")  # type: ignore[arg-type]
+            snapshot.types(language="invalid")  # ty: ignore[invalid-argument-type]
 
 
 def test_reads_never_initialize_storage(tmp_path: Path) -> None:
@@ -132,3 +141,25 @@ def test_missing_derived_path_is_an_error(settings: EveArgusSettings) -> None:
     with open_static_snapshot(settings) as snapshot:
         with pytest.raises(ValueError, match="derived market path"):
             snapshot.resolve_type_market_path(34)
+
+
+def test_legacy_generation_remains_selectable_without_new_tables(
+    settings: EveArgusSettings,
+) -> None:
+    """Keep old releases unchanged while rejecting unavailable dataset queries."""
+    database = StaticSettings.from_application(settings).releases / "fixture.sqlite"
+    with sqlite3.connect(database) as connection:
+        connection.executescript(
+            "DROP TABLE group_translations; DROP TABLE groups;"
+            "DROP TABLE category_translations; DROP TABLE categories;"
+            "DROP TABLE meta_group_translations; DROP TABLE meta_groups;"
+            "PRAGMA user_version=1;"
+        )
+    before = hashlib.sha256(database.read_bytes()).digest()
+    select_release(settings, generation_id="fixture")
+    with open_static_snapshot(settings) as snapshot:
+        assert snapshot.type(34).name == "34 en"
+        for read in (snapshot.groups, snapshot.categories, snapshot.meta_groups):
+            with pytest.raises(LookupError, match="unavailable in generation"):
+                read()
+    assert hashlib.sha256(database.read_bytes()).digest() == before

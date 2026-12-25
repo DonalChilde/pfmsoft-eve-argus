@@ -56,7 +56,12 @@ def test_schema_comparison_is_structural() -> None:
     report = check_schemas(candidate)
     assert report.changed == ("types",)
     assert not report.compatible
-    assert check_schemas({"types": baseline["types"]}).missing == ("marketGroups",)
+    assert check_schemas({"types": baseline["types"]}).missing == (
+        "marketGroups",
+        "groups",
+        "categories",
+        "metaGroups",
+    )
 
 
 def test_release_database_constraints_and_read_only(tmp_path: Path) -> None:

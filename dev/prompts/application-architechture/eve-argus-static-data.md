@@ -140,6 +140,20 @@ completion issue.
 
 ### Implementation progress
 
+**2026-12-25: type relationship datasets implemented.** Imports now include
+complete groups, categories and meta groups. The importer prepares translations
+and checks their stored relationships. Public ID-keyed reads expose the source
+fields, including optional flags and meta-group colors. New releases use format
+2. Format-1 releases remain selectable and readable for their original queries;
+new dataset queries report that another import is required.
+
+The three packaged schemas match the official baseline. The official baseline
+records have no missing group, category or meta-group targets. Validation:
+117 focused static and export tests passed, including retained-generation
+selection and unchanged release bytes. The maintained regression suite passed
+1,374 tests, excluding the known experimental proof. The next step is the
+opt-in types export migration; legacy export remains the default.
+
 **2026-12-25: release-format compatibility prepared.** The database opener
 accepts release formats 1 and 2, while the catalog remains at format 1.
 Existing version-1 releases remain selectable and readable. The next slice must

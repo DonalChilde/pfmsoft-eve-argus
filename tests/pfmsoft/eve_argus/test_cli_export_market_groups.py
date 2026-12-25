@@ -16,6 +16,7 @@ from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings, get_setti
 from pfmsoft.eve_argus.static.derived_market_groups import DerivedMarketGroup
 from pfmsoft.eve_argus.static.importer import import_release
 from pfmsoft.eve_argus.static.metadata import supported_schemas
+from pfmsoft.eve_argus.static.models import LANGUAGES
 from pfmsoft.eve_argus.static.read_snapshot import open_static_snapshot
 from pfmsoft.eve_argus.static.snapshot import StaticSnapshot
 from pfmsoft.eve_argus.static.source import SdeReleaseSource
@@ -64,6 +65,17 @@ def argus_settings(tmp_path: Path) -> EveArgusSettings:
             },
             {"typeID": 589, "groupID": 1, "published": True, "name": {"en": "C"}},
         ],
+        "groups": [
+            {"groupID": 1, "categoryID": 1, "name": dict.fromkeys(LANGUAGES, "Group")}
+        ],
+        "categories": [
+            {
+                "categoryID": 1,
+                "published": True,
+                "name": dict.fromkeys(LANGUAGES, "Category"),
+            }
+        ],
+        "metaGroups": [],
     }.__getitem__
     import_release(settings, source=source)
     return settings

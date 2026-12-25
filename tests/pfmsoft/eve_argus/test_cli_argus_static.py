@@ -11,7 +11,8 @@ from typer.testing import CliRunner
 
 from pfmsoft.eve_argus.cli import app
 from pfmsoft.eve_argus.settings import SETTINGS_KEY, get_settings
-from pfmsoft.eve_argus.static.metadata import supported_schemas
+from pfmsoft.eve_argus.static.metadata import SUPPORTED_DATASETS, supported_schemas
+from pfmsoft.eve_argus.static.models import LANGUAGES
 from pfmsoft.eve_argus.static.settings import StaticSettings
 from pfmsoft.eve_argus.static.source import SdeReleaseSource
 
@@ -35,6 +36,17 @@ def _source(*, name: str = "Mineral") -> Mock:
                 "name": {"en": name},
             }
         ],
+        "groups": [
+            {"groupID": 1, "categoryID": 1, "name": dict.fromkeys(LANGUAGES, "Group")}
+        ],
+        "categories": [
+            {
+                "categoryID": 1,
+                "published": True,
+                "name": dict.fromkeys(LANGUAGES, "Category"),
+            }
+        ],
+        "metaGroups": [],
     }.__getitem__
     return source
 
@@ -89,6 +101,9 @@ def test_import_inspect_and_activate_argus_generations(tmp_path: Path) -> None:
     assert json.loads(report.stdout)["dataset_counts"] == {
         "marketGroups": 1,
         "types": 1,
+        "groups": 1,
+        "categories": 1,
+        "metaGroups": 0,
     }
     assert len(json.loads(report.stdout)["fallbacks"]) == 14
 
@@ -153,7 +168,7 @@ def test_supported_metadata_and_help_need_no_database(tmp_path: Path) -> None:
     metadata = json.loads(result.stdout)
     assert metadata["release_id"] == "20261217T111834Z"
     assert metadata["build_number"] == 3857798
-    assert metadata["datasets"] == ["marketGroups", "types"]
+    assert metadata["datasets"] == list(SUPPORTED_DATASETS)
     help_result = runner.invoke(app, ["static", "import", "--help"])
     assert help_result.exit_code == 0, help_result.output
     assert "--offline" in help_result.stdout
@@ -239,7 +254,7 @@ def test_schema_preflight_never_imports_or_initializes(
     )
     if outcome == "missing-changelog":
         assert report["changelog_coverage"] == "unavailable"
-        assert report["datasets_compared"] == ["marketGroups", "types"]
+        assert report["datasets_compared"] == list(SUPPORTED_DATASETS)
     elif outcome == "no-changes":
         assert report["datasets_compared"] == []
         assert "no schema changes recorded" in report["recommended_action"].lower()

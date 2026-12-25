@@ -1,5 +1,5 @@
 PRAGMA foreign_keys = ON;
-PRAGMA user_version = 1;
+PRAGMA user_version = 2;
 
 CREATE TABLE release_metadata (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -46,9 +46,64 @@ CREATE TABLE market_group_paths (
     UNIQUE (market_group_id, ancestor_group_id)
 ) STRICT;
 
+CREATE TABLE categories (
+    category_id INTEGER PRIMARY KEY,
+    icon_id INTEGER,
+    published INTEGER NOT NULL CHECK (published IN (0, 1))
+) STRICT;
+
+CREATE TABLE category_translations (
+    category_id INTEGER NOT NULL REFERENCES categories(category_id),
+    language TEXT NOT NULL
+        CHECK (language IN ('en', 'de', 'fr', 'ja', 'ru', 'zh', 'es', 'ko')),
+    name TEXT NOT NULL,
+    PRIMARY KEY (category_id, language)
+) STRICT;
+
+CREATE TABLE groups (
+    group_id INTEGER PRIMARY KEY,
+    category_id INTEGER NOT NULL REFERENCES categories(category_id)
+        DEFERRABLE INITIALLY DEFERRED,
+    anchorable INTEGER CHECK (anchorable IN (0, 1)),
+    anchored INTEGER CHECK (anchored IN (0, 1)),
+    fittable_non_singleton INTEGER CHECK (fittable_non_singleton IN (0, 1)),
+    icon_id INTEGER,
+    published INTEGER CHECK (published IN (0, 1)),
+    use_base_price INTEGER CHECK (use_base_price IN (0, 1))
+) STRICT;
+
+CREATE TABLE group_translations (
+    group_id INTEGER NOT NULL REFERENCES groups(group_id),
+    language TEXT NOT NULL
+        CHECK (language IN ('en', 'de', 'fr', 'ja', 'ru', 'zh', 'es', 'ko')),
+    name TEXT NOT NULL,
+    PRIMARY KEY (group_id, language)
+) STRICT;
+
+CREATE TABLE meta_groups (
+    meta_group_id INTEGER PRIMARY KEY,
+    color_r REAL,
+    color_g REAL,
+    color_b REAL,
+    icon_id INTEGER,
+    icon_suffix TEXT,
+    description_present INTEGER NOT NULL CHECK (description_present IN (0, 1)),
+    CHECK ((color_r IS NULL AND color_g IS NULL AND color_b IS NULL)
+        OR (color_r IS NOT NULL AND color_g IS NOT NULL AND color_b IS NOT NULL))
+) STRICT;
+
+CREATE TABLE meta_group_translations (
+    meta_group_id INTEGER NOT NULL REFERENCES meta_groups(meta_group_id),
+    language TEXT NOT NULL
+        CHECK (language IN ('en', 'de', 'fr', 'ja', 'ru', 'zh', 'es', 'ko')),
+    name TEXT NOT NULL,
+    description TEXT,
+    PRIMARY KEY (meta_group_id, language)
+) STRICT;
+
 CREATE TABLE types (
     type_id INTEGER PRIMARY KEY,
-    group_id INTEGER NOT NULL,
+    group_id INTEGER NOT NULL REFERENCES groups(group_id) DEFERRABLE INITIALLY DEFERRED,
     base_price REAL,
     capacity REAL,
     faction_id INTEGER,
@@ -58,7 +113,8 @@ CREATE TABLE types (
     is_repackable INTEGER CHECK (is_repackable IN (0, 1)),
     market_group_id INTEGER REFERENCES market_groups(market_group_id),
     mass REAL,
-    meta_group_id INTEGER,
+    meta_group_id INTEGER REFERENCES meta_groups(meta_group_id)
+        DEFERRABLE INITIALLY DEFERRED,
     meta_level INTEGER,
     packaged_volume REAL,
     portion_size INTEGER,

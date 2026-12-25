@@ -10,6 +10,7 @@ from pfmsoft.eve_sd.errors import DatasetNotFoundError, SdeError
 from pfmsoft.eve_argus.settings import get_settings
 from pfmsoft.eve_argus.static.importer import import_release
 from pfmsoft.eve_argus.static.metadata import (
+    SUPPORTED_DATASETS,
     SUPPORTED_SDE_BUILD_NUMBER,
     supported_schemas,
 )
@@ -112,9 +113,9 @@ def test_unavailable_history_explicitly_compares_all_schemas(history: str) -> No
         "unavailable" if history == "missing" else "incomplete"
     )
     assert report.changelog_reason
-    assert report.datasets_compared == ("marketGroups", "types")
-    assert report.comparison.matched == ("marketGroups", "types")
-    assert source.events == ["_schemaChangelog", "marketGroups", "types"]
+    assert report.datasets_compared == SUPPORTED_DATASETS
+    assert report.comparison.matched == SUPPORTED_DATASETS
+    assert source.events == ["_schemaChangelog", *SUPPORTED_DATASETS]
     assert report.complete
 
 
@@ -123,8 +124,8 @@ def test_older_candidate_uses_direct_comparison() -> None:
     source = Source(build_number=BUILD - 1)
     report = check_source_schema(source)
     assert report.changelog_coverage == "candidate-older"
-    assert report.datasets_compared == ("marketGroups", "types")
-    assert source.events == ["marketGroups", "types"]
+    assert report.datasets_compared == SUPPORTED_DATASETS
+    assert source.events == list(SUPPORTED_DATASETS)
 
 
 @pytest.mark.parametrize(

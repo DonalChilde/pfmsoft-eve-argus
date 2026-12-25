@@ -9,6 +9,52 @@ LANGUAGES: tuple[Language, ...] = ("en", "de", "fr", "ja", "ru", "zh", "es", "ko
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class CategoryRecord:
+    """One localized source category."""
+
+    category_id: int
+    name: str
+    published: bool
+    icon_id: int | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class GroupRecord:
+    """One localized source group and its category reference."""
+
+    group_id: int
+    category_id: int
+    name: str
+    anchorable: bool | None = None
+    anchored: bool | None = None
+    fittable_non_singleton: bool | None = None
+    icon_id: int | None = None
+    published: bool | None = None
+    use_base_price: bool | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class MetaGroupColor:
+    """RGB components of an official meta-group color."""
+
+    r: float
+    g: float
+    b: float
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class MetaGroupRecord:
+    """One localized source meta group."""
+
+    meta_group_id: int
+    name: str
+    color: MetaGroupColor | None = None
+    description: str | None = None
+    icon_id: int | None = None
+    icon_suffix: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class MarketGroupRecord:
     """One localized market-group source record."""
 
