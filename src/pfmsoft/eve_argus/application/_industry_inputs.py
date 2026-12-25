@@ -11,13 +11,6 @@ import msgspec
 
 from pfmsoft.eve_argus.dynamic import read as dynamic_read
 from pfmsoft.eve_argus.dynamic.models import ResponseMetadata
-from pfmsoft.eve_argus.eve_sde_msgspec import converters
-from pfmsoft.eve_argus.eve_sde_msgspec.models import (
-    BlueprintsRecord,
-    TypesRecord,
-    blueprints_InventionActivity,
-    blueprints_ProductionActivity,
-)
 from pfmsoft.eve_argus.helpers.connection_helpers import db_connection_manager
 from pfmsoft.eve_argus.market_history import read as history_read
 from pfmsoft.eve_argus.market_history.history_summary import (
@@ -44,92 +37,13 @@ from pfmsoft.eve_argus.settings import EveArgusSettings
 from pfmsoft.eve_argus.static import open_static_snapshot
 from pfmsoft.eve_argus.static.market_paths import resolve_market_path
 from pfmsoft.eve_argus.static.models import (
-    Blueprint_Activity,
-    Blueprint_Material,
-    Blueprint_Product,
-    Blueprint_Skill,
     BlueprintRecord,
     CategoryRecord,
     GroupRecord,
     TypeRecord,
 )
-from pfmsoft.eve_argus.static.snapshot import open_snapshot
 
 D = Decimal
-
-
-def _optional[T](value: T | msgspec.UnsetType) -> T | None:
-    return None if value is msgspec.UNSET else value
-
-
-def _legacy_type(record: TypesRecord) -> TypeRecord:
-    return TypeRecord(
-        type_id=record.typeID,
-        group_id=record.groupID,
-        name=record.name.en,
-        market_group_id=_optional(record.marketGroupID),
-        meta_group_id=_optional(record.metaGroupID),
-        meta_level=_optional(record.metaLevel),
-        packaged_volume=_optional(record.packagedVolume),
-        portion_size=_optional(record.portionSize),
-        published=_optional(record.published),
-        tech_level=_optional(record.techLevel),
-        volume=_optional(record.volume),
-    )
-
-
-def _legacy_blueprint(record: BlueprintsRecord) -> BlueprintRecord:
-    activities: dict[str, Blueprint_Activity] = {}
-    for kind in (
-        "copying",
-        "invention",
-        "manufacturing",
-        "reaction",
-        "research_material",
-        "research_time",
-    ):
-        activity = getattr(record.activities, kind)
-        if activity is msgspec.UNSET:
-            continue
-        materials = (
-            tuple(
-                Blueprint_Material(type_id=m.typeID, quantity=m.quantity)
-                for m in activity.materials
-            )
-            if activity.materials is not msgspec.UNSET
-            else None
-        )
-        skills = (
-            tuple(
-                Blueprint_Skill(type_id=s.typeID, level=s.level)
-                for s in activity.skills
-            )
-            if activity.skills is not msgspec.UNSET
-            else None
-        )
-        products: tuple[Blueprint_Product, ...] | None = None
-        if isinstance(
-            activity, (blueprints_InventionActivity, blueprints_ProductionActivity)
-        ):
-            if activity.products is not msgspec.UNSET:
-                products = tuple(
-                    Blueprint_Product(
-                        type_id=p.typeID,
-                        quantity=p.quantity,
-                        probability=_optional(p.probability)
-                        if isinstance(activity, blueprints_InventionActivity)
-                        else None,
-                    )
-                    for p in activity.products
-                )
-        activities[kind] = Blueprint_Activity(
-            time=activity.time, materials=materials, products=products, skills=skills
-        )
-    return BlueprintRecord(
-        blueprint_type_id=record.blueprintTypeID,
-        max_production_limit=record.maxProductionLimit,
-        activities=activities,
-    )
 
 
 def source(metadata: ResponseMetadata, *, label: str) -> Source:
@@ -354,6 +268,8 @@ def read_inputs(
             legacy = None
             release_id = argus.release_id
         else:
+            from pfmsoft.eve_argus.static.snapshot import open_snapshot
+
             legacy = stack.enter_context(open_snapshot(settings))
             argus = None
             dynamic = legacy.dynamic_connection
@@ -381,12 +297,17 @@ def read_inputs(
                 key: record.name for key, record in argus.solar_systems().items()
             }
         else:
+            from pfmsoft.eve_argus.application._legacy_industry_inputs import (
+                legacy_type,
+            )
+            from pfmsoft.eve_argus.eve_sde_msgspec import converters
+
             assert legacy is not None
             types: dict[int, TypeRecord] = {}
             for key, record in legacy.records("types", converter=converters.types):
                 if key != record.typeID:
                     raise ValueError(f"Inconsistent static type key {key}.")
-                types[record.typeID] = _legacy_type(record)
+                types[record.typeID] = legacy_type(record)
             groups: dict[int, GroupRecord] = {}
             for key, record in legacy.records("groups", converter=converters.groups):
                 if key != record.groupID:
@@ -515,8 +436,15 @@ def read_inputs(
             if isinstance(record, BlueprintRecord):
                 raw = record
             else:
+                if legacy is None:
+                    raise ValueError(f"Invalid static blueprint {key}.")
+                from pfmsoft.eve_argus.application._legacy_industry_inputs import (
+                    legacy_blueprint,
+                )
+                from pfmsoft.eve_argus.eve_sde_msgspec import converters
+
                 try:
-                    raw = _legacy_blueprint(converters.blueprints(record))
+                    raw = legacy_blueprint(converters.blueprints(record))
                 except msgspec.ValidationError as error:
                     raise ValueError(
                         f"Cannot validate blueprints for release {release_id}: "

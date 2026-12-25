@@ -236,9 +236,9 @@ def test_argus_industry_inputs_match_legacy_and_localize(
     paths: DatabasePaths,
     monkeypatch: pytest.MonkeyPatch,
     selection: Literal["explicit", "sample", "owned", "not-owned"],
+    run_without_legacy_static: Callable[..., None],
 ) -> None:
     """Keep routes and English-dependent classification while localizing output."""
-    from pfmsoft.eve_argus.application import _industry_inputs
     from pfmsoft.eve_argus.static import import_release
     from pfmsoft.eve_argus.static.metadata import supported_schemas
     from pfmsoft.eve_argus.static.source import SdeReleaseSource
@@ -385,9 +385,36 @@ def test_argus_industry_inputs_match_legacy_and_localize(
     settings.language = "de"
     source.records.side_effect = datasets.__getitem__
     import_release(settings, source=source)
+    if selection == "explicit":
+        run_without_legacy_static(
+            """
+from datetime import UTC, datetime
+from pathlib import Path
+from unittest.mock import Mock
+
+from pfmsoft.eve_argus.application._industry_inputs import read_inputs
+from pfmsoft.eve_argus.settings import EveArgusSettings, get_settings
+
+settings = Mock(spec=EveArgusSettings, language="de")
+settings.application_directory = Path(sys.argv[1])
+settings.argus_dynamic_database = Path(sys.argv[2])
+settings.market_history_database = Path(sys.argv[3])
+settings.eve_link_settings = get_settings(settings.application_directory).eve_link_settings
+data, selected = read_inputs(
+    settings, corporation_id=7, system_id=999, generated_at=datetime(2026, 1, 12, tzinfo=UTC),
+    product_ids=(100,), argus_static=True
+)
+assert data.static_release_id == "argus-release"
+assert data.items[200].name == "Modul"
+assert data.items[200].family == "t2-ship-rig"
+assert selected == (100,)
+""",
+            str(paths.dynamic.parent),
+            str(paths.dynamic),
+            str(paths.history),
+        )
     monkeypatch.setattr(
-        _industry_inputs,
-        "open_snapshot",
+        "pfmsoft.eve_argus.static.snapshot.open_snapshot",
         Mock(side_effect=AssertionError("legacy used")),
     )
     original = dynamic_read.markets_prices_responses
@@ -417,6 +444,19 @@ def test_argus_industry_inputs_match_legacy_and_localize(
     assert argus.items[200].name == "Modul"
     assert argus.items[200].market_path == "Module"
     if selection == "explicit":
+        from pfmsoft.eve_argus.static import ArgusSnapshot
+
+        with monkeypatch.context() as patch:
+            patch.setattr(ArgusSnapshot, "blueprints", Mock(return_value={1100: {}}))
+            with pytest.raises(ValueError, match="Invalid static blueprint 1100"):
+                read_inputs(
+                    settings,
+                    corporation_id=7,
+                    system_id=999,
+                    generated_at=NOW,
+                    product_ids=(100,),
+                    argus_static=True,
+                )
         result = CliRunner().invoke(
             app,
             [
@@ -439,7 +479,6 @@ def test_argus_industry_inputs_match_legacy_and_localize(
         csv_output = (report_dir / "industry-report.csv").read_text(encoding="utf-8")
         assert "Produkt" in csv_output
         assert "argus-release" in csv_output
-        from pfmsoft.eve_argus.static import ArgusSnapshot
 
         def unavailable(_snapshot: ArgusSnapshot) -> None:
             raise LookupError("Static dataset blueprints is unavailable")
@@ -470,11 +509,9 @@ def test_argus_industry_missing_catalog_never_falls_back(
     paths: DatabasePaths, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fail before reading legacy static data when Argus is not initialized."""
-    from pfmsoft.eve_argus.application import _industry_inputs
-
     settings = paths.settings()
     legacy = Mock(side_effect=AssertionError("legacy used"))
-    monkeypatch.setattr(_industry_inputs, "open_snapshot", legacy)
+    monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", legacy)
     result = CliRunner().invoke(
         app,
         [
