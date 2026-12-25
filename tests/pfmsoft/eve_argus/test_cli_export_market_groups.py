@@ -3,8 +3,8 @@
 import csv
 import json
 import sqlite3
-from collections.abc import Callable
-from contextlib import nullcontext
+from collections.abc import Callable, Generator
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -422,6 +422,44 @@ def test_exports_complete_dataset_in_both_formats(
         for field in ("icon_id", "parent_group_id"):
             assert row[field] == ("" if record[field] is None else str(record[field]))
         assert row["has_types"] == str(record["has_types"])
+
+
+def test_legacy_group_export_reads_under_snapshot_lock(
+    settings: EveArgusSettings, snapshot: Mock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Copy the group data while the legacy release is pinned."""
+    from pfmsoft.eve_argus.cli.export._market_group_data import legacy_market_groups
+
+    locked = False
+    records = snapshot.records.return_value
+    groups = snapshot.market_groups.return_value
+
+    def read_records(*args: object, **kwargs: object) -> object:
+        assert locked
+        return records
+
+    def read_groups() -> object:
+        assert locked
+        return groups
+
+    snapshot.records.side_effect = read_records
+    snapshot.market_groups.side_effect = read_groups
+
+    @contextmanager
+    def open_legacy(_settings: EveArgusSettings) -> Generator[Mock]:
+        nonlocal locked
+        locked = True
+        try:
+            yield snapshot
+        finally:
+            locked = False
+
+    monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", open_legacy)
+    release_id, dataset = legacy_market_groups(settings)
+    assert not locked
+    assert release_id == RELEASE
+    assert dataset[9].str_path == ("Ships 2", 'Frigates, "café"\nsmall')
+    assert dataset[9].types == (587, 588)
 
 
 def test_csv_is_sorted_by_rendered_string_path(
