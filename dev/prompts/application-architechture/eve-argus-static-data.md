@@ -108,6 +108,8 @@ depend on it.
   being silently discarded. This is not full JSON Schema validation.
 - Collection methods return dictionaries keyed by record ID. Publication
   filtering runs in SQL and preserves missing flags as `None`.
+- Dataset-level static models use the `Record` suffix. Nested blueprint and
+  type-material models use dataset-prefixed names without that suffix.
 - Preflight is advisory. It checks official `afterBuildNumber` thresholds and
   falls back explicitly when history is insufficient. Import always checks its
   actual schemas again.

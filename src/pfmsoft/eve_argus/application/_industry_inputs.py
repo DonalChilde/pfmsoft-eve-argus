@@ -47,11 +47,11 @@ from pfmsoft.eve_argus.static.derived_market_groups import (
     resolve_market_path,
 )
 from pfmsoft.eve_argus.static.models import (
-    BlueprintActivityRecord,
-    BlueprintMaterialRecord,
-    BlueprintProductRecord,
+    Blueprint_Activity,
+    Blueprint_Material,
+    Blueprint_Product,
+    Blueprint_Skill,
     BlueprintRecord,
-    BlueprintSkillRecord,
     CategoryRecord,
     GroupRecord,
     TypeRecord,
@@ -82,7 +82,7 @@ def _legacy_type(record: TypesRecord) -> TypeRecord:
 
 
 def _legacy_blueprint(record: BlueprintsRecord) -> BlueprintRecord:
-    activities: dict[str, BlueprintActivityRecord] = {}
+    activities: dict[str, Blueprint_Activity] = {}
     for kind in (
         "copying",
         "invention",
@@ -96,7 +96,7 @@ def _legacy_blueprint(record: BlueprintsRecord) -> BlueprintRecord:
             continue
         materials = (
             tuple(
-                BlueprintMaterialRecord(type_id=m.typeID, quantity=m.quantity)
+                Blueprint_Material(type_id=m.typeID, quantity=m.quantity)
                 for m in activity.materials
             )
             if activity.materials is not msgspec.UNSET
@@ -104,19 +104,19 @@ def _legacy_blueprint(record: BlueprintsRecord) -> BlueprintRecord:
         )
         skills = (
             tuple(
-                BlueprintSkillRecord(type_id=s.typeID, level=s.level)
+                Blueprint_Skill(type_id=s.typeID, level=s.level)
                 for s in activity.skills
             )
             if activity.skills is not msgspec.UNSET
             else None
         )
-        products: tuple[BlueprintProductRecord, ...] | None = None
+        products: tuple[Blueprint_Product, ...] | None = None
         if isinstance(
             activity, (blueprints_InventionActivity, blueprints_ProductionActivity)
         ):
             if activity.products is not msgspec.UNSET:
                 products = tuple(
-                    BlueprintProductRecord(
+                    Blueprint_Product(
                         type_id=p.typeID,
                         quantity=p.quantity,
                         probability=_optional(p.probability)
@@ -125,7 +125,7 @@ def _legacy_blueprint(record: BlueprintsRecord) -> BlueprintRecord:
                     )
                     for p in activity.products
                 )
-        activities[kind] = BlueprintActivityRecord(
+        activities[kind] = Blueprint_Activity(
             time=activity.time, materials=materials, products=products, skills=skills
         )
     return BlueprintRecord(

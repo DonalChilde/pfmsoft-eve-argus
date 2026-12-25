@@ -12,6 +12,14 @@ import pytest
 from pfmsoft.eve_sd.errors import SdeError
 
 from pfmsoft.eve_argus.settings import EveArgusSettings, get_settings
+from pfmsoft.eve_argus.static import (
+    Blueprint_Activity,
+    Blueprint_Material,
+    Blueprint_Product,
+    Blueprint_Skill,
+    TypeMaterials_Material,
+    TypeMaterials_RandomizedMaterial,
+)
 from pfmsoft.eve_argus.static.catalog import (
     import_report,
     list_import_reports,
@@ -358,11 +366,15 @@ def test_imports_fixed_and_randomized_type_materials(tmp_path: Path) -> None:
         records = snapshot.type_materials()
         assert tuple(records) == (34, 35, 36)
         assert records[34].type_id == 34
+        assert isinstance(records[34].materials[0], TypeMaterials_Material)
         assert [(m.material_type_id, m.quantity) for m in records[34].materials] == [
             (35, 3),
             (35, 4),
         ]
         assert records[34].randomized_materials is not None
+        assert isinstance(
+            records[34].randomized_materials[0], TypeMaterials_RandomizedMaterial
+        )
         assert [
             (m.material_type_id, m.quantity_min, m.quantity_max)
             for m in records[34].randomized_materials
@@ -435,16 +447,20 @@ def test_imports_complete_blueprints(tmp_path: Path) -> None:
         }
         assert blueprint.activities["copying"].materials is None
         invention = blueprint.activities["invention"]
+        assert isinstance(invention, Blueprint_Activity)
         assert invention.materials == ()
         assert invention.products is not None
+        assert isinstance(invention.products[0], Blueprint_Product)
         assert [(p.type_id, p.quantity, p.probability) for p in invention.products] == [
             (999, 2, 0.4),
             (35, 1, None),
         ]
         assert invention.skills is not None
+        assert isinstance(invention.skills[0], Blueprint_Skill)
         assert [(s.type_id, s.level) for s in invention.skills] == [(36, 4)]
         manufacturing = blueprint.activities["manufacturing"]
         assert manufacturing.materials is not None
+        assert isinstance(manufacturing.materials[0], Blueprint_Material)
         assert [(m.type_id, m.quantity) for m in manufacturing.materials] == [
             (35, 3),
             (35, 4),

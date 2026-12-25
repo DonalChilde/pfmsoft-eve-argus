@@ -9,7 +9,7 @@ LANGUAGES: tuple[Language, ...] = ("en", "de", "fr", "ja", "ru", "zh", "es", "ko
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class BlueprintMaterialRecord:
+class Blueprint_Material:
     """One material consumed by an activity."""
 
     type_id: int
@@ -17,7 +17,7 @@ class BlueprintMaterialRecord:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class BlueprintProductRecord:
+class Blueprint_Product:
     """One activity product and its optional invention probability."""
 
     type_id: int
@@ -26,7 +26,7 @@ class BlueprintProductRecord:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class BlueprintSkillRecord:
+class Blueprint_Skill:
     """One required skill and its level."""
 
     type_id: int
@@ -34,13 +34,13 @@ class BlueprintSkillRecord:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class BlueprintActivityRecord:
+class Blueprint_Activity:
     """Activity time and ordered optional material, product and skill lists."""
 
     time: int
-    materials: tuple[BlueprintMaterialRecord, ...] | None
-    products: tuple[BlueprintProductRecord, ...] | None
-    skills: tuple[BlueprintSkillRecord, ...] | None
+    materials: tuple[Blueprint_Material, ...] | None
+    products: tuple[Blueprint_Product, ...] | None
+    skills: tuple[Blueprint_Skill, ...] | None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -49,7 +49,7 @@ class BlueprintRecord:
 
     blueprint_type_id: int
     max_production_limit: int
-    activities: dict[str, BlueprintActivityRecord]
+    activities: dict[str, Blueprint_Activity]
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -62,7 +62,7 @@ class IndustryActivityRecord:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class MaterialRecord:
+class TypeMaterials_Material:
     """One fixed reprocessing material."""
 
     material_type_id: int
@@ -70,7 +70,7 @@ class MaterialRecord:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RandomizedMaterialRecord:
+class TypeMaterials_RandomizedMaterial:
     """One randomized reprocessing material and its quantity bounds."""
 
     material_type_id: int
@@ -83,8 +83,8 @@ class TypeMaterialsRecord:
     """Ordered fixed and optional randomized materials for a source type."""
 
     type_id: int
-    materials: tuple[MaterialRecord, ...]
-    randomized_materials: tuple[RandomizedMaterialRecord, ...] | None
+    materials: tuple[TypeMaterials_Material, ...]
+    randomized_materials: tuple[TypeMaterials_RandomizedMaterial, ...] | None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

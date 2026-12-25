@@ -39,7 +39,7 @@ from pfmsoft.eve_argus.static.derived_market_groups import (
     DerivedMarketGroup,
     resolve_market_path,
 )
-from pfmsoft.eve_argus.static.models import MaterialRecord, TypeRecord
+from pfmsoft.eve_argus.static.models import TypeMaterials_Material, TypeRecord
 from pfmsoft.eve_argus.static.models import (
     TypeMaterialsRecord as ArgusTypeMaterialsRecord,
 )
@@ -493,7 +493,7 @@ def recovered_materials(
             continue
         material_id = (
             material.material_type_id
-            if isinstance(material, MaterialRecord)
+            if isinstance(material, TypeMaterials_Material)
             else material.materialTypeID
         )
         material_type = types.get(material_id)

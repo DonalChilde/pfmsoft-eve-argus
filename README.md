@@ -154,6 +154,11 @@ generations remain readable, but
 activity, material and blueprint queries require generations that contain those
 datasets. Blueprint material and product IDs preserve official references,
 including IDs absent from the source types dataset.
+Dataset records use the `Record` suffix. Nested blueprint models use
+`Blueprint_Activity`, `Blueprint_Material`, `Blueprint_Product` and
+`Blueprint_Skill`; type-material models use `TypeMaterials_Material` and
+`TypeMaterials_RandomizedMaterial`. Update imports that used their previous
+`Record`-suffixed names.
 
 **Migration in progress:** the old `static create`, `sync`, `rollback`, `reset`
 and `releases` commands still manage the legacy Eve-SD-backed workflow.

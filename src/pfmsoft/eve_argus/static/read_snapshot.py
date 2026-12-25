@@ -14,23 +14,23 @@ from pfmsoft.eve_argus.static.database import open_database, validate_release_id
 from pfmsoft.eve_argus.static.derived_market_groups import validate_market_group_paths
 from pfmsoft.eve_argus.static.models import (
     LANGUAGES,
-    BlueprintActivityRecord,
-    BlueprintMaterialRecord,
-    BlueprintProductRecord,
+    Blueprint_Activity,
+    Blueprint_Material,
+    Blueprint_Product,
+    Blueprint_Skill,
     BlueprintRecord,
-    BlueprintSkillRecord,
     CategoryRecord,
     GroupRecord,
     IndustryActivityRecord,
     MarketGroupRecord,
-    MaterialRecord,
     MetaGroupColor,
     MetaGroupRecord,
     Position2D,
     Position3D,
-    RandomizedMaterialRecord,
     RegionRecord,
     SolarSystemRecord,
+    TypeMaterials_Material,
+    TypeMaterials_RandomizedMaterial,
     TypeMaterialsRecord,
     TypeRecord,
 )
@@ -190,14 +190,16 @@ class ArgusSnapshot:
     def type_materials(self) -> dict[int, TypeMaterialsRecord]:
         """Read ordered fixed and randomized materials keyed by source type ID."""
         self._require_dataset("typeMaterials", version=5)
-        fixed: dict[int, list[MaterialRecord]] = defaultdict(list)
-        randomized: dict[int, list[RandomizedMaterialRecord]] = defaultdict(list)
+        fixed: dict[int, list[TypeMaterials_Material]] = defaultdict(list)
+        randomized: dict[int, list[TypeMaterials_RandomizedMaterial]] = defaultdict(
+            list
+        )
         for row in self._connection.execute(
             "SELECT type_id, material_type_id, quantity FROM type_material_fixed "
             "ORDER BY type_id, position"
         ):
             fixed[row["type_id"]].append(
-                MaterialRecord(
+                TypeMaterials_Material(
                     material_type_id=row["material_type_id"], quantity=row["quantity"]
                 )
             )
@@ -206,7 +208,7 @@ class ArgusSnapshot:
             "FROM type_material_randomized ORDER BY type_id, position"
         ):
             randomized[row["type_id"]].append(
-                RandomizedMaterialRecord(
+                TypeMaterials_RandomizedMaterial(
                     material_type_id=row["material_type_id"],
                     quantity_min=row["quantity_min"],
                     quantity_max=row["quantity_max"],
@@ -230,26 +232,20 @@ class ArgusSnapshot:
     def blueprints(self) -> dict[int, BlueprintRecord]:
         """Read complete blueprints with ordered activity inputs and outputs."""
         self._require_dataset("blueprints", version=6)
-        materials: dict[tuple[int, str], list[BlueprintMaterialRecord]] = defaultdict(
-            list
-        )
-        products: dict[tuple[int, str], list[BlueprintProductRecord]] = defaultdict(
-            list
-        )
-        skills: dict[tuple[int, str], list[BlueprintSkillRecord]] = defaultdict(list)
+        materials: dict[tuple[int, str], list[Blueprint_Material]] = defaultdict(list)
+        products: dict[tuple[int, str], list[Blueprint_Product]] = defaultdict(list)
+        skills: dict[tuple[int, str], list[Blueprint_Skill]] = defaultdict(list)
         for row in self._connection.execute(
             "SELECT * FROM blueprint_materials ORDER BY blueprint_type_id, activity, position"
         ):
             materials[row["blueprint_type_id"], row["activity"]].append(
-                BlueprintMaterialRecord(
-                    type_id=row["type_id"], quantity=row["quantity"]
-                )
+                Blueprint_Material(type_id=row["type_id"], quantity=row["quantity"])
             )
         for row in self._connection.execute(
             "SELECT * FROM blueprint_products ORDER BY blueprint_type_id, activity, position"
         ):
             products[row["blueprint_type_id"], row["activity"]].append(
-                BlueprintProductRecord(
+                Blueprint_Product(
                     type_id=row["type_id"],
                     quantity=row["quantity"],
                     probability=row["probability"],
@@ -259,15 +255,15 @@ class ArgusSnapshot:
             "SELECT * FROM blueprint_skills ORDER BY blueprint_type_id, activity, position"
         ):
             skills[row["blueprint_type_id"], row["activity"]].append(
-                BlueprintSkillRecord(type_id=row["type_id"], level=row["level"])
+                Blueprint_Skill(type_id=row["type_id"], level=row["level"])
             )
-        activities: dict[int, dict[str, BlueprintActivityRecord]] = defaultdict(dict)
+        activities: dict[int, dict[str, Blueprint_Activity]] = defaultdict(dict)
         for row in self._connection.execute(
             "SELECT * FROM blueprint_activities ORDER BY blueprint_type_id, activity"
         ):
             blueprint_id, activity = row["blueprint_type_id"], row["activity"]
             key = (blueprint_id, activity)
-            activities[blueprint_id][activity] = BlueprintActivityRecord(
+            activities[blueprint_id][activity] = Blueprint_Activity(
                 time=row["time"],
                 materials=tuple(materials.get(key, ()))
                 if row["materials_present"]
