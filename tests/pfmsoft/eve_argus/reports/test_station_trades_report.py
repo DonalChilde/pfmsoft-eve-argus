@@ -915,11 +915,6 @@ def test_argus_station_trades_match_legacy_without_write_lock(
     monkeypatch.setattr(
         "pfmsoft.eve_argus.application.station_trades.open_snapshot", legacy_open
     )
-    monkeypatch.setattr(
-        "pfmsoft.eve_argus.application.station_trades.argus_market_paths",
-        Mock(side_effect=AssertionError("Derived-group adapter used")),
-        raising=False,
-    )
 
     def event_callback(event: StationTradesEvent) -> None:
         if isinstance(event, StationTradesStarted):

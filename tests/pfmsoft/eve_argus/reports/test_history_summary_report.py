@@ -307,7 +307,6 @@ def test_argus_history_matches_legacy_and_does_not_hold_dynamic_lock(
     """Keep summary metrics without the legacy lock or derived-group adapter."""
     from dataclasses import replace
 
-    from pfmsoft.eve_argus.application import history_summary
     from pfmsoft.eve_argus.application.history_summary import (
         HistorySummaryEvent,
         collect_history_summaries,
@@ -335,12 +334,6 @@ def test_argus_history_matches_legacy_and_does_not_hold_dynamic_lock(
             connection.rollback()
         events.append(event)
 
-    monkeypatch.setattr(
-        history_summary,
-        "argus_market_paths",
-        Mock(side_effect=AssertionError("Derived-group adapter used")),
-        raising=False,
-    )
     argus = collect_history_summaries(
         argus_environment.settings,
         region_ids=(REGION_ID,),

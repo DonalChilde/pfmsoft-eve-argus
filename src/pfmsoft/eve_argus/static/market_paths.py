@@ -5,11 +5,6 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from pfmsoft.eve_argus.static.models import TypeRecord
-    from pfmsoft.eve_argus.static.read_snapshot import ArgusSnapshot
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -19,31 +14,6 @@ class DerivedMarketGroup:
     path_ids: tuple[int, ...]
     path_names: tuple[str, ...]
     type_ids: tuple[int, ...]
-
-
-def argus_market_paths(
-    snapshot: ArgusSnapshot, *, types: Mapping[int, TypeRecord] | None = None
-) -> dict[int, DerivedMarketGroup]:
-    """Adapt stored paths for all groups, or only groups referenced by types."""
-    group_ids = (
-        None
-        if types is None
-        else {
-            record.market_group_id
-            for record in types.values()
-            if record.market_group_id is not None
-        }
-    )
-    if group_ids is not None and not group_ids:
-        return {}
-    return {
-        group_id: DerivedMarketGroup(
-            path_ids=path_ids, path_names=path_names, type_ids=()
-        )
-        for group_id, (path_ids, path_names) in snapshot.market_group_paths(
-            group_ids=group_ids
-        ).items()
-    }
 
 
 def market_group_id_paths(

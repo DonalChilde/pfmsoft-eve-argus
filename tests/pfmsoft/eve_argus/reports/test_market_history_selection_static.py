@@ -315,12 +315,6 @@ def test_argus_history_selection_matches_legacy(
     monkeypatch.setattr(
         selection, "open_snapshot", Mock(side_effect=AssertionError("legacy used"))
     )
-    monkeypatch.setattr(
-        selection,
-        "argus_market_paths",
-        Mock(side_effect=AssertionError("derived-group adapter used")),
-        raising=False,
-    )
     argus = prepare_history_selection(
         environment.settings, request=request, argus_static=True
     )

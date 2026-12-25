@@ -920,11 +920,6 @@ def test_argus_scrapmetal_matches_legacy_without_write_lock(
     monkeypatch.setattr(
         "pfmsoft.eve_argus.application.scrapmetal.open_snapshot", legacy_open
     )
-    monkeypatch.setattr(
-        "pfmsoft.eve_argus.application.scrapmetal.argus_market_paths",
-        Mock(side_effect=AssertionError("Derived-group adapter used")),
-        raising=False,
-    )
 
     def event_callback(event: ScrapmetalEvent) -> None:
         if isinstance(event, ScrapmetalStarted):

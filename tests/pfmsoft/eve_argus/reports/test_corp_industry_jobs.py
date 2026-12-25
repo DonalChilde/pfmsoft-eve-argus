@@ -752,12 +752,6 @@ def test_argus_corporation_jobs_match_legacy_without_write_lock(
     import_release(settings, source=source)
     legacy_open = Mock(side_effect=AssertionError("Legacy source must not be opened"))
     monkeypatch.setattr(operation, "open_snapshot", legacy_open)
-    monkeypatch.setattr(
-        operation,
-        "argus_market_paths",
-        Mock(side_effect=AssertionError("Derived-group adapter used")),
-        raising=False,
-    )
 
     def preflight(_response: object) -> None:
         with closing(sqlite3.connect(dynamic_path, timeout=0)) as writer:

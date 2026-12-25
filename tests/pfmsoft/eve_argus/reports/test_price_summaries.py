@@ -333,18 +333,10 @@ def test_price_summaries_argus_static_reads_localized_generation(
     argus_environment: Environment, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Produce localized reports without the legacy snapshot or path adapter."""
-    from pfmsoft.eve_argus.application import price_summaries
-
     hub = MARKET_HUBS[0]
     legacy = Mock(side_effect=AssertionError("Legacy source must not be opened"))
     monkeypatch.setattr(
         "pfmsoft.eve_argus.application.price_summaries.open_snapshot", legacy
-    )
-    monkeypatch.setattr(
-        price_summaries,
-        "argus_market_paths",
-        Mock(side_effect=AssertionError("Derived-group adapter used")),
-        raising=False,
     )
     destination = tmp_path / "argus-price"
     result = invoke_price_summaries(
@@ -704,7 +696,6 @@ def test_planetary_operations_argus_static_uses_one_generation(
     grouped: bool,
 ) -> None:
     """Use native localized paths in all PI reports without the legacy adapter."""
-    from pfmsoft.eve_argus.application import planetary_operations
     from pfmsoft.eve_argus.static import import_release
     from pfmsoft.eve_argus.static.metadata import supported_schemas
     from pfmsoft.eve_argus.static.source import SdeReleaseSource
@@ -758,12 +749,6 @@ def test_planetary_operations_argus_static_uses_one_generation(
     legacy = Mock(side_effect=AssertionError("Legacy source must not be opened"))
     monkeypatch.setattr(
         "pfmsoft.eve_argus.application.planetary_operations.open_snapshot", legacy
-    )
-    monkeypatch.setattr(
-        planetary_operations,
-        "argus_market_paths",
-        Mock(side_effect=AssertionError("Derived-group adapter used")),
-        raising=False,
     )
     output = tmp_path / "argus-pi.html"
     result = CliRunner().invoke(

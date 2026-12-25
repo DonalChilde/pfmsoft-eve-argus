@@ -872,11 +872,6 @@ def test_argus_hub_trades_match_legacy_and_do_not_take_write_lock(
     monkeypatch.setattr(
         "pfmsoft.eve_argus.application.hub_trades.open_snapshot", legacy_open
     )
-    monkeypatch.setattr(
-        "pfmsoft.eve_argus.application.hub_trades.argus_market_paths",
-        Mock(side_effect=AssertionError("Derived-group adapter used")),
-        raising=False,
-    )
 
     def event_callback(event: HubTradesEvent) -> None:
         if isinstance(event, HubTradesReading):
