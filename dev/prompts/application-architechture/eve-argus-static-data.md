@@ -95,6 +95,8 @@ depend on it.
   order records contain no localized names.
 - Market-history selections capture the application language for subsequent
   discovery and history requests. Stored history has no localized names.
+- Market-price, industry-index and corporation snapshot fetches pass the
+  configured ESI language. Their stored records contain no localized names.
 - Collection methods return dictionaries keyed by record ID. Publication
   filtering runs in SQL and preserves missing flags as `None`.
 - Preflight is advisory. It checks official `afterBuildNumber` thresholds and

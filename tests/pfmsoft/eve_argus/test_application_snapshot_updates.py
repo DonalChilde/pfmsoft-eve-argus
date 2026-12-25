@@ -2,6 +2,7 @@
 
 import asyncio
 import importlib
+from collections.abc import Awaitable, Callable
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -10,6 +11,53 @@ from typer.testing import CliRunner
 from pfmsoft.eve_argus.cli import app as cli_app
 from pfmsoft.eve_argus.fetch_esi.update import UpdateResult, UpdateStatus
 from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings
+
+
+@pytest.mark.parametrize(
+    ("module_name", "update_name", "fetch_name", "identity"),
+    [
+        ("markets_prices", "update_markets_prices", "markets_prices", {}),
+        (
+            "system_cost_indices",
+            "update_system_cost_indices",
+            "system_cost_indices",
+            {},
+        ),
+        (
+            "corporation_blueprints",
+            "update_corporation_blueprints",
+            "corporation_blueprints",
+            {"corporation_id": 7, "character_id": 8, "credential_name": "test"},
+        ),
+        (
+            "corporation_industry_jobs",
+            "update_corporation_industry_jobs",
+            "corporation_industry_jobs",
+            {"corporation_id": 7, "character_id": 8, "credential_name": "test"},
+        ),
+    ],
+)
+def test_snapshot_updaters_forward_language(
+    monkeypatch: pytest.MonkeyPatch,
+    module_name: str,
+    update_name: str,
+    fetch_name: str,
+    identity: dict[str, int | str],
+) -> None:
+    """Forward the requested language to the ESI boundary."""
+    module = importlib.import_module(f"pfmsoft.eve_argus.fetch_esi.{module_name}")
+    fetch = AsyncMock()
+    monkeypatch.setattr(module.EsiFetch, fetch_name, fetch)
+
+    async def invoke_fetch(
+        *, read_current: object, fetch: Callable[[], Awaitable[object]], store: object
+    ) -> None:
+        await fetch()
+
+    monkeypatch.setattr(module, "update_if_expired", invoke_fetch)
+    asyncio.run(getattr(module, update_name)(Mock(), Mock(), language="de", **identity))
+    assert fetch.await_args is not None
+    assert fetch.await_args.kwargs["language"] == "de"
 
 
 @pytest.mark.parametrize(
@@ -65,6 +113,7 @@ def test_snapshot_fetch_outcomes_and_progress(
         getattr(app, operation_name)(
             resources,
             compatibility_date="2026-01-01",
+            language="de",
             on_update=events.append,
             **identity,
         )
@@ -76,6 +125,7 @@ def test_snapshot_fetch_outcomes_and_progress(
         resources.esi_link,
         resources.argus_dynamic_db_connection,
         compatibility_date="2026-01-01",
+        language="de",
         **identity,
     )
     if status is UpdateStatus.UPDATED:
@@ -162,7 +212,8 @@ def test_snapshot_fetch_cli_reports_updated_count(
     update = UpdateResult(
         status=UpdateStatus.UPDATED, previous_state=None, new_state=response
     )
-    monkeypatch.setattr(application, updater_name, AsyncMock(return_value=update))
+    updater = AsyncMock(return_value=update)
+    monkeypatch.setattr(application, updater_name, updater)
     monkeypatch.setattr(
         application.read, reader_name, Mock(return_value=Mock(records=(1, 2)))
     )
@@ -171,7 +222,7 @@ def test_snapshot_fetch_cli_reports_updated_count(
     manager.__aenter__ = AsyncMock(return_value=resources)
     manager.__aexit__ = AsyncMock(return_value=None)
     monkeypatch.setattr(cli_module, "EveArgusResources", Mock(return_value=manager))
-    settings = Mock(spec=EveArgusSettings)
+    settings = Mock(spec=EveArgusSettings, language="de")
     settings.corporation_id = 7
     settings.character_id = 8
     settings.credential_name = "test"
@@ -180,5 +231,7 @@ def test_snapshot_fetch_cli_reports_updated_count(
         cli_app, ["fetch", command], obj={SETTINGS_KEY: settings}
     )
     assert result.exit_code == 0, (result.output, result.exception)
+    assert updater.await_args is not None
+    assert updater.await_args.kwargs["language"] == "de"
     assert "Fetched and stored" in result.output
     assert "Read 2" in result.output

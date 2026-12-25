@@ -25,6 +25,7 @@ from pfmsoft.eve_argus.fetch_esi import (
     update_system_cost_indices,
 )
 from pfmsoft.eve_argus.fetch_esi.update import UpdateResult, UpdateStatus
+from pfmsoft.eve_argus.models.types import Language
 
 
 @dataclass(slots=True, kw_only=True, frozen=True)
@@ -55,12 +56,16 @@ async def fetch_markets_prices(
     resources: EveArgusResources,
     *,
     compatibility_date: str | None = None,
+    language: Language | None = None,
     on_update: Callable[[UpdateResult[MarketsPricesResponse]], None] | None = None,
 ) -> SnapshotFetchResult[MarketsPricesResponse]:
     """Update universe market prices using caller-owned, entered resources."""
     connection = resources.argus_dynamic_db_connection
     update = await update_markets_prices(
-        resources.esi_link, connection, compatibility_date=compatibility_date
+        resources.esi_link,
+        connection,
+        compatibility_date=compatibility_date,
+        language=language,
     )
     return _finish(
         update,
@@ -75,12 +80,16 @@ async def fetch_industry_systems(
     resources: EveArgusResources,
     *,
     compatibility_date: str | None = None,
+    language: Language | None = None,
     on_update: Callable[[UpdateResult[SystemCostIndicesResponse]], None] | None = None,
 ) -> SnapshotFetchResult[SystemCostIndicesResponse]:
     """Update industry system indices using caller-owned, entered resources."""
     connection = resources.argus_dynamic_db_connection
     update = await update_system_cost_indices(
-        resources.esi_link, connection, compatibility_date=compatibility_date
+        resources.esi_link,
+        connection,
+        compatibility_date=compatibility_date,
+        language=language,
     )
     return _finish(
         update,
@@ -100,6 +109,7 @@ async def fetch_corporation_blueprints(
     character_id: int,
     credential_name: str,
     compatibility_date: str | None = None,
+    language: Language | None = None,
     on_update: Callable[[UpdateResult[CorporationBlueprintsResponse]], None]
     | None = None,
 ) -> SnapshotFetchResult[CorporationBlueprintsResponse]:
@@ -112,6 +122,7 @@ async def fetch_corporation_blueprints(
         character_id=character_id,
         credential_name=credential_name,
         compatibility_date=compatibility_date,
+        language=language,
     )
     return _finish(
         update,
@@ -131,6 +142,7 @@ async def fetch_corporation_jobs(
     character_id: int,
     credential_name: str,
     compatibility_date: str | None = None,
+    language: Language | None = None,
     on_update: Callable[[UpdateResult[CorporationIndustryJobsResponse]], None]
     | None = None,
 ) -> SnapshotFetchResult[CorporationIndustryJobsResponse]:
@@ -143,6 +155,7 @@ async def fetch_corporation_jobs(
         character_id=character_id,
         credential_name=credential_name,
         compatibility_date=compatibility_date,
+        language=language,
     )
     return _finish(
         update,

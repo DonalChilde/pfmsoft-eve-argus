@@ -50,6 +50,7 @@ async def _fetch_markets_prices(
         result = await fetch_prices(
             resources,
             compatibility_date=settings.compatibility_date,
+            language=settings.language,
             on_update=report,
         )
         if result.record_count is not None:

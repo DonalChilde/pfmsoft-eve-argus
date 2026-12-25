@@ -101,6 +101,7 @@ async def _fetch_corporation_jobs(
             character_id=character_id,
             credential_name=credential_name,
             compatibility_date=settings.compatibility_date,
+            language=settings.language,
             on_update=report,
         )
         if result.record_count is not None:

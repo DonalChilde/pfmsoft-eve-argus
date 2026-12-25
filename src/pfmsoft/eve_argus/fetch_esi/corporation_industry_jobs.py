@@ -10,6 +10,7 @@ from pfmsoft.eve_argus.dynamic.models import CorporationIndustryJobsResponse
 from pfmsoft.eve_argus.esi import fetch as EsiFetch
 from pfmsoft.eve_argus.esi import validate as EsiValidate
 from pfmsoft.eve_argus.fetch_esi.update import UpdateResult, update_if_expired
+from pfmsoft.eve_argus.models.types import Language
 
 type CorporationIndustryJobsUpdateResult = UpdateResult[CorporationIndustryJobsResponse]
 
@@ -38,6 +39,7 @@ async def update_corporation_industry_jobs(
     character_id: int,
     credential_name: str,
     compatibility_date: str | None = None,
+    language: Language | None = None,
 ) -> CorporationIndustryJobsUpdateResult:
     """Update corporation industry jobs when their stored response has expired.
 
@@ -48,6 +50,7 @@ async def update_corporation_industry_jobs(
         character_id: Character authorized to access the corporation endpoint.
         credential_name: ESI credential authorized for that character.
         compatibility_date: Optional ESI compatibility date.
+        language: Optional ESI response language.
     """
     return await update_if_expired(
         read_current=partial(_current_state, connection, corporation_id=corporation_id),
@@ -58,6 +61,7 @@ async def update_corporation_industry_jobs(
             character_id=character_id,
             credential_name=credential_name,
             compatibility_date=compatibility_date,
+            language=language,
         ),
         store=partial(_store, connection),
     )

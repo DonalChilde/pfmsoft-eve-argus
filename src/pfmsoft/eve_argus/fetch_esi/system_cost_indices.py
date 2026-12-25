@@ -10,6 +10,7 @@ from pfmsoft.eve_argus.dynamic.models import SystemCostIndicesResponse
 from pfmsoft.eve_argus.esi import fetch as EsiFetch
 from pfmsoft.eve_argus.esi import validate as EsiValidate
 from pfmsoft.eve_argus.fetch_esi.update import UpdateResult, update_if_expired
+from pfmsoft.eve_argus.models.types import Language
 
 type SystemCostIndicesUpdateResult = UpdateResult[SystemCostIndicesResponse]
 
@@ -31,6 +32,7 @@ async def update_system_cost_indices(
     connection: Connection,
     *,
     compatibility_date: str | None = None,
+    language: Language | None = None,
 ) -> SystemCostIndicesUpdateResult:
     """Update system cost indices when the stored response has expired."""
     return await update_if_expired(
@@ -39,6 +41,7 @@ async def update_system_cost_indices(
             EsiFetch.system_cost_indices,
             esi_link,
             compatibility_date=compatibility_date,
+            language=language,
         ),
         store=partial(_store, connection),
     )

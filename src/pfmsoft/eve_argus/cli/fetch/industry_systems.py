@@ -52,6 +52,7 @@ async def _fetch_industry_systems(
         result = await fetch_indices(
             resources,
             compatibility_date=settings.compatibility_date,
+            language=settings.language,
             on_update=report,
         )
         if result.record_count is not None:

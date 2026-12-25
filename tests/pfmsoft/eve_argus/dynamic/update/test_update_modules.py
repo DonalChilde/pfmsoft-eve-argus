@@ -128,7 +128,7 @@ def test_update_markets_prices_persists_response(
 
     result = asyncio.run(markets_prices.update_markets_prices(esi_link, connection))
 
-    fetch.assert_awaited_once_with(esi_link, compatibility_date=None)
+    fetch.assert_awaited_once_with(esi_link, compatibility_date=None, language=None)
     assert result.status is UpdateStatus.UPDATED
     assert result.new_state == MarketsPricesResponse(
         response_metadata_id=1,
@@ -294,6 +294,7 @@ def test_update_corporation_industry_jobs_passes_credentials_and_persists(
         character_id=character_id,
         credential_name=credential_name,
         compatibility_date=None,
+        language=None,
     )
     assert result.status is UpdateStatus.UPDATED
     assert result.new_state == CorporationIndustryJobsResponse(
@@ -349,6 +350,7 @@ def test_update_corporation_blueprints_passes_credentials_and_persists(
         character_id=character_id,
         credential_name=credential_name,
         compatibility_date=None,
+        language=None,
     )
     assert result.status is UpdateStatus.UPDATED
     assert result.new_state == CorporationBlueprintsResponse(

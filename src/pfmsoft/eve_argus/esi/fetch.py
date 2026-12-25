@@ -51,6 +51,7 @@ async def system_cost_indices(
     esi_link: EveLink,
     *,
     compatibility_date: str | None = None,
+    language: Language | None = None,
 ) -> EsiResult:
     """Fetch system cost indices from ESI."""
     return await _run(
@@ -58,6 +59,7 @@ async def system_cost_indices(
         EsiRequest(
             operation_id="GetIndustrySystems",
             compatibility_date=compatibility_date,
+            header_parameters=_language_header(language),
         ),
     )
 
@@ -86,6 +88,7 @@ async def markets_prices(
     esi_link: EveLink,
     *,
     compatibility_date: str | None = None,
+    language: Language | None = None,
 ) -> EsiResult:
     """Fetch market prices from ESI."""
     return await _run(
@@ -93,6 +96,7 @@ async def markets_prices(
         EsiRequest(
             operation_id="GetMarketsPrices",
             compatibility_date=compatibility_date,
+            header_parameters=_language_header(language),
         ),
     )
 
@@ -128,6 +132,7 @@ async def corporation_industry_jobs(
     character_id: int,
     credential_name: str,
     compatibility_date: str | None = None,
+    language: Language | None = None,
 ) -> EsiResult:
     """Fetch corporation industry jobs."""
     return await _run(
@@ -135,6 +140,7 @@ async def corporation_industry_jobs(
         EsiRequest(
             operation_id="GetCorporationsCorporationIdIndustryJobs",
             compatibility_date=compatibility_date,
+            header_parameters=_language_header(language),
             path_parameters={"corporation_id": corporation_id},
             query_parameters={"include_completed": True},
             authorization=EsiAuthorization(
@@ -152,6 +158,7 @@ async def corporation_blueprints(
     character_id: int,
     credential_name: str,
     compatibility_date: str | None = None,
+    language: Language | None = None,
 ) -> EsiResult:
     """Fetch corporation blueprints."""
     return await _run(
@@ -159,6 +166,7 @@ async def corporation_blueprints(
         EsiRequest(
             operation_id="GetCorporationsCorporationIdBlueprints",
             compatibility_date=compatibility_date,
+            header_parameters=_language_header(language),
             path_parameters={"corporation_id": corporation_id},
             authorization=EsiAuthorization(
                 character_id=character_id,
@@ -172,6 +180,7 @@ async def universe_type_ids(
     esi_link: EveLink,
     *,
     compatibility_date: str | None = None,
+    language: Language | None = None,
 ) -> EsiResult:
     """Fetch universe type IDs."""
     return await _run(
@@ -179,6 +188,7 @@ async def universe_type_ids(
         EsiRequest(
             operation_id="GetUniverseTypes",
             compatibility_date=compatibility_date,
+            header_parameters=_language_header(language),
         ),
     )
 

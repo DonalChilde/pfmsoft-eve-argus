@@ -10,6 +10,7 @@ from pfmsoft.eve_argus.dynamic.models import MarketsPricesResponse
 from pfmsoft.eve_argus.esi import fetch as EsiFetch
 from pfmsoft.eve_argus.esi import validate as EsiValidate
 from pfmsoft.eve_argus.fetch_esi.update import UpdateResult, update_if_expired
+from pfmsoft.eve_argus.models.types import Language
 
 type MarketsPricesUpdateResult = UpdateResult[MarketsPricesResponse]
 
@@ -31,12 +32,16 @@ async def update_markets_prices(
     connection: Connection,
     *,
     compatibility_date: str | None = None,
+    language: Language | None = None,
 ) -> MarketsPricesUpdateResult:
     """Update global market prices when the stored response has expired."""
     return await update_if_expired(
         read_current=partial(_current_state, connection),
         fetch=partial(
-            EsiFetch.markets_prices, esi_link, compatibility_date=compatibility_date
+            EsiFetch.markets_prices,
+            esi_link,
+            compatibility_date=compatibility_date,
+            language=language,
         ),
         store=partial(_store, connection),
     )

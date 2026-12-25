@@ -257,12 +257,23 @@ def test_market_orders_include_requested_language(
     [
         ("market_history", {"region_id": 42, "type_id": 34}),
         ("market_types", {"region_id": 42}),
+        ("markets_prices", {}),
+        ("system_cost_indices", {}),
+        ("universe_type_ids", {}),
+        (
+            "corporation_blueprints",
+            {"corporation_id": 7, "character_id": 8, "credential_name": "test"},
+        ),
+        (
+            "corporation_industry_jobs",
+            {"corporation_id": 7, "character_id": 8, "credential_name": "test"},
+        ),
     ],
 )
-def test_market_history_requests_include_language(
-    monkeypatch: pytest.MonkeyPatch, name: str, kwargs: dict[str, int]
+def test_esi_requests_include_language(
+    monkeypatch: pytest.MonkeyPatch, name: str, kwargs: dict[str, int | str]
 ) -> None:
-    """Include the selected language in both history request types."""
+    """Include the selected language in ESI requests."""
     import asyncio
     from unittest.mock import AsyncMock, Mock
 
