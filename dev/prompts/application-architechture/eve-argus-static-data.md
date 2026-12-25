@@ -115,9 +115,25 @@ Validation: 159 targeted tests passed across static storage, preflight, new and
 old CLI commands, both export paths and bootstrap. Targeted lint and type checks
 passed.
 
-Next: expose the completed static capabilities through one public package
-entry surface, then continue caller migration. Remaining lifecycle operations,
-retention, recovery and removal of the old snapshot remain pending.
+**2026-12-25: public package entry surface implemented.** Python consumers can
+import Argus records, reports, support metadata, lifecycle operations and the
+snapshot context from `pfmsoft.eve_argus.static`. New static commands and the
+Argus market-group export use this surface. Existing module imports and the
+legacy snapshot remain available.
+
+Final session validation: 1,367 maintained tests passed, excluding only the
+known experimental performance-proof file whose module is absent. All 27
+static/CLI/export source and test files checked passed lint and format checks.
+Static modules and both changed CLI modules passed type checks. Pylance syntax
+checks passed for the package entry surface, preflight, tenant helper and both
+changed CLI modules.
+
+Next: import the additional datasets required by the remaining callers, then
+migrate those callers through the public package surface. Types export needs
+groups, categories and meta groups; price reports need regions and solar
+systems. Remaining lifecycle operations, retention, recovery and removal of
+the old snapshot remain pending. Keep the market-group migration flag until
+the caller migration is complete.
 
 This prompt defines the first implementation slice from the architecture work
 in

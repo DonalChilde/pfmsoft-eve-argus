@@ -21,21 +21,19 @@ from pfmsoft.eve_argus.application.static import (
     sync_static,
 )
 from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
-from pfmsoft.eve_argus.static.catalog import (
-    active_generation,
-    import_report,
-    list_generations,
-    list_import_reports,
-    select_release,
-)
-from pfmsoft.eve_argus.static.importer import import_release
-from pfmsoft.eve_argus.static.metadata import (
+from pfmsoft.eve_argus.static import (
     SUPPORTED_DATASETS,
     SUPPORTED_SDE_BUILD_NUMBER,
     SUPPORTED_SDE_RELEASE_ID,
+    active_generation,
+    check_source_schema,
+    import_release,
+    import_report,
+    list_generations,
+    list_import_reports,
+    open_release_source,
+    select_release,
 )
-from pfmsoft.eve_argus.static.preflight import check_source_schema
-from pfmsoft.eve_argus.static.source import open_release_source
 
 app = typer.Typer(
     no_args_is_help=True,

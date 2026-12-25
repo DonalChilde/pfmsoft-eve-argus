@@ -84,6 +84,7 @@ uv run eve-argus static activate --generation GENERATION_ID --offline
 `--offline` confirms that all database users are stopped. Restart them after
 import or activation. These commands do not synchronize or mutate the Eve-SD
 source database. Read commands do not initialize a missing catalog.
+
 Imports, activation and snapshot reads require the tenant configured by the
 embedded Eve-SD `default_tenant`. Configure that tenant before importing another
 cluster's source; mismatches fail explicitly and failed imports retain reports.
@@ -98,6 +99,20 @@ Missing, incomplete or out-of-range history causes a full supported-schema
 comparison. No relevant entries means "no schema changes recorded", not that
 all schemas were compared. Confirmed incompatibility returns a nonzero exit.
 Import always checks its actual source again.
+
+Python callers can import records, reports and operations from
+`pfmsoft.eve_argus.static`. Snapshots pin one generation and capture the
+application language:
+
+```python
+from pfmsoft.eve_argus.static import TypeRecord, open_static_snapshot
+
+with open_static_snapshot(settings) as snapshot:
+    types_by_id: dict[int, TypeRecord] = snapshot.types(published=True)
+```
+
+Do not use the snapshot after its context closes. Argus queries do not open
+the source or dynamic database.
 
 **Migration in progress:** the old `static create`, `sync`, `rollback`, `reset`
 and `releases` commands still manage the legacy Eve-SD-backed workflow.
