@@ -791,6 +791,8 @@ def test_argus_corporation_jobs_match_legacy_without_write_lock(
     assert payload["jobs"][0]["blueprint_name"].startswith("DE ")
     assert payload["jobs"][0]["product_name"] == "DE Product"
     assert payload["jobs"][0]["activity_name"] == "ME research"
+    assert names_fetch.await_args is not None
+    assert names_fetch.await_args.kwargs["language"] == "de"
     legacy_open.assert_not_called()
     assert names_fetch.await_count == 3
 

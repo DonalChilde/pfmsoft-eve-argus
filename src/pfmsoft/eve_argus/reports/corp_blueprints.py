@@ -20,6 +20,7 @@ from pfmsoft.eve_argus.esi.models import (
     PostUniverseNamesDetail,
 )
 from pfmsoft.eve_argus.eve_sde_msgspec.models import TypesRecord
+from pfmsoft.eve_argus.models.types import Language
 from pfmsoft.eve_argus.static.derived_market_groups import (
     DerivedMarketGroup,
     resolve_market_path,
@@ -193,6 +194,7 @@ async def collect_corporation_blueprints_report(
     esi_link: EveLink,
     generated_at: Instant,
     compatibility_date: str | None = None,
+    language: Language | None = None,
 ) -> CorporationBlueprintsReport:
     """Enrich a supplied snapshot and derive originals without database or file access.
 
@@ -224,7 +226,7 @@ async def collect_corporation_blueprints_report(
     ids = collect_universe_name_ids(blueprints)
     successful: list[EsiResult] = []
     for response in await fetch.universe_names(
-        esi_link, ids=ids, compatibility_date=compatibility_date
+        esi_link, ids=ids, compatibility_date=compatibility_date, language=language
     ):
         if isinstance(response.result, EsiFailure):
             raise RuntimeError(

@@ -128,9 +128,11 @@ def test_jobs_application_prepares_and_collects(
     collector = environment.collector
     monkeypatch.setattr(operation, "collect_corporation_jobs_report", collector)
     selected = Mock()
+    monkeypatch.setattr(environment.settings, "language", "de")
     prepared = operation.prepare_corporation_jobs(
         environment.settings, corporation_id=98000001, on_selected=selected
     )
+    monkeypatch.setattr(environment.settings, "language", "en")
     selected.assert_called_once()
     assert prepared.jobs.response_metadata_id == 1
     link = Mock()
@@ -139,6 +141,7 @@ def test_jobs_application_prepares_and_collects(
     )
     assert report.static_release_id == "20260101T000000Z"
     assert collector.call_args.kwargs["esi_link"] is link
+    assert collector.call_args.kwargs["language"] == "de"
 
 
 def test_jobs_application_preflight_precedes_read(

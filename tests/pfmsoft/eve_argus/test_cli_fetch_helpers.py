@@ -218,11 +218,20 @@ def test_universe_names_batches_requests_and_consumes_all_results() -> None:
 
     link = Mock()
     link.run.return_value = Job()
-    assert asyncio.run(universe_names(link, ids=set(range(951)))) == expected
+    assert (
+        asyncio.run(universe_names(link, ids=set(range(951)), language="de"))
+        == expected
+    )
     requests = link.run.call_args.args[0]
     assert [len(request.request_body) for request in requests] == [950, 1]
+    assert all(
+        request.header_parameters == {"Accept-Language": "de"} for request in requests
+    )
     link.reset_mock()
     assert asyncio.run(universe_names(link, ids=set())) == []
+    link.run.assert_not_called()
+    with pytest.raises(ValueError, match="language"):
+        asyncio.run(universe_names(link, ids={1}, language="invalid"))  # ty: ignore[invalid-argument-type]
     link.run.assert_not_called()
 
 

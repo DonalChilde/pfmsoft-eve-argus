@@ -2,8 +2,11 @@
 
 from itertools import batched
 
+import msgspec
 from pfmsoft.eve_link import EsiRequest, EsiResult, EveLink
 from pfmsoft.eve_link.models import EsiAuthorization
+
+from pfmsoft.eve_argus.models.types import Language, LanguageEnum
 
 
 async def _run(esi_link: EveLink, request: EsiRequest) -> EsiResult:
@@ -87,12 +90,18 @@ async def universe_names(
     *,
     ids: set[int],
     compatibility_date: str | None = None,
+    language: Language | None = None,
 ) -> list[EsiResult]:
     """Fetch universe names in batches of at most 950."""
+    if language is not None and language not in LanguageEnum:
+        raise ValueError(f"Unsupported ESI language: {language}")
     requests = [
         EsiRequest(
             operation_id="PostUniverseNames",
             compatibility_date=compatibility_date,
+            header_parameters=(
+                msgspec.UNSET if language is None else {"Accept-Language": language}
+            ),
             request_body=list(batch),
         )
         for batch in batched(ids, 950, strict=False)

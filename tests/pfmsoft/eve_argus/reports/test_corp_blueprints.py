@@ -824,6 +824,8 @@ def test_argus_blueprints_match_legacy_and_keep_full_comparison_universe(
     assert payload["static_release_id"] == "argus-release"
     assert all(row["type_name"].startswith("DE ") for row in payload["inventory"])
     assert all(row["name"].startswith("DE ") for row in payload["missing_bpos"])
+    assert inputs.names.await_args is not None
+    assert inputs.names.await_args.kwargs["language"] == "de"
     legacy_open.assert_not_called()
 
 

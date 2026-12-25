@@ -15,6 +15,7 @@ from pfmsoft.eve_argus.dynamic.models import (
 from pfmsoft.eve_argus.eve_sde_msgspec import converters
 from pfmsoft.eve_argus.eve_sde_msgspec.models import TypesRecord
 from pfmsoft.eve_argus.helpers.connection_helpers import db_connection_manager
+from pfmsoft.eve_argus.models.types import Language
 from pfmsoft.eve_argus.reports.corp_blueprints import (
     CorporationBlueprintsReport,
     collect_corporation_blueprints_report,
@@ -37,6 +38,7 @@ class PreparedCorporationBlueprints:
     types: Mapping[int, TypesRecord | TypeRecord]
     market_groups: Mapping[int, DerivedMarketGroup]
     static_release_id: str
+    language: Language | None = None
 
 
 def prepare_corporation_blueprints(
@@ -102,6 +104,7 @@ def prepare_corporation_blueprints(
             types=types,
             market_groups=market_groups,
             static_release_id=release_id,
+            language=settings.language,
         )
 
 
@@ -125,4 +128,5 @@ async def collect_prepared_corporation_blueprints(
         esi_link=esi_link,
         generated_at=generated_at if generated_at is not None else Instant.now(),
         compatibility_date=compatibility_date,
+        language=prepared.language,
     )

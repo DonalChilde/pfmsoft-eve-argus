@@ -22,6 +22,7 @@ from pfmsoft.eve_argus.eve_sde_msgspec.models import (
     IndustryActivitiesRecord,
     TypesRecord,
 )
+from pfmsoft.eve_argus.models.types import Language
 from pfmsoft.eve_argus.static.derived_market_groups import (
     DerivedMarketGroup,
     resolve_market_path,
@@ -144,6 +145,7 @@ async def collect_corporation_jobs_report(
     esi_link: EveLink,
     generated_at: Instant,
     compatibility_date: str | None = None,
+    language: Language | None = None,
 ) -> CorporationJobsReport:
     """Enrich one stored snapshot without accessing databases or writing files.
 
@@ -160,7 +162,7 @@ async def collect_corporation_jobs_report(
     """
     ids = collect_universe_name_ids(jobs)
     responses = await fetch.universe_names(
-        esi_link, ids=ids, compatibility_date=compatibility_date
+        esi_link, ids=ids, compatibility_date=compatibility_date, language=language
     )
     successful: list[EsiResult] = []
     for response in responses:

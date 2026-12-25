@@ -200,8 +200,8 @@ uv run eve-argus reports corporation-blueprints --argus-static --corporation-id 
 uv run eve-argus reports corporation-jobs --argus-static --corporation-id 98000001 --to ./dev/tmp/jobs
 ```
 
-They still resolve corporation and station names through ESI. Without the flag,
-they use the legacy static source.
+They still resolve corporation and station names through ESI using the
+configured language. Without the flag, they use the legacy static source.
 
 See the [static implementation plan](dev/prompts/application-architechture/eve-argus-static-data.md)
 for the current boundary and next steps.

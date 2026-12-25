@@ -18,6 +18,7 @@ from pfmsoft.eve_argus.eve_sde_msgspec.models import (
     TypesRecord,
 )
 from pfmsoft.eve_argus.helpers.connection_helpers import db_connection_manager
+from pfmsoft.eve_argus.models.types import Language
 from pfmsoft.eve_argus.reports.corp_industry_jobs import (
     CorporationJobsReport,
     collect_corporation_jobs_report,
@@ -41,6 +42,7 @@ class PreparedCorporationJobs:
     market_groups: Mapping[int, DerivedMarketGroup]
     industry_activities: Mapping[int, IndustryActivitiesRecord | IndustryActivityRecord]
     static_release_id: str
+    language: Language | None = None
 
 
 def prepare_corporation_jobs(
@@ -114,6 +116,7 @@ def prepare_corporation_jobs(
             market_groups=market_groups,
             industry_activities=activities,
             static_release_id=release_id,
+            language=settings.language,
         )
 
 
@@ -138,4 +141,5 @@ async def collect_prepared_corporation_jobs(
         esi_link=esi_link,
         generated_at=generated_at if generated_at is not None else Instant.now(),
         compatibility_date=compatibility_date,
+        language=prepared.language,
     )
