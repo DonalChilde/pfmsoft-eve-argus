@@ -14,6 +14,8 @@ Recent completed steps include:
 
 | Commit | Completed step |
 | --- | --- |
+| `3f43f6d` | Reject incomplete HTTP downloads before publication |
+| `8ce6c89` | Check remote schemas without downloading dataset records |
 | `f776363` | Download the supported SDE subset directly from one manifest |
 | `5ccc7fd` | Share owned-source import and cleanup handling |
 | `334946c` | Preserve both import and temporary-source cleanup errors |
@@ -70,10 +72,11 @@ and consolidating legacy lifecycle commands. Keep the legacy path available
 until its callers and dynamic-resource coordination have migrated. Commit
 verified steps and update this record.
 
-Next, inspect the remaining legacy snapshot consumers and lifecycle commands.
-Plan their coordinated default cutover before removing the legacy cache or
-its dynamic-database lock. Preserve history selection's legacy membership
-validation until that cutover.
+Next, coordinate the default caller and lifecycle command cutover. Report,
+export and fetch commands still default to legacy snapshots, and `static init`
+still defaults to the legacy database. Plan their transition together before
+removing the legacy cache or its dynamic-database lock. Preserve history
+selection's legacy membership validation until that cutover.
 
 Static import, validation and snapshot path reads now share market-path logic
 without loading the legacy generated-model adapter. The temporary Argus
@@ -100,7 +103,8 @@ types, regions, blueprints and materials, and shares candidate extraction
 between sources. It still validates legacy cached group memberships and uses
 them for selection; preserve that behavior until the coordinated cutover.
 
-The maintained suite passed 1,610 tests after the direct download work.
+The maintained suite passed 1,619 tests after remote schema preflight and
+short-response handling.
 It excludes
 `tests/test_market_order_summary_performance_proof.py`, whose historical proof
 module is absent. Project-wide Ruff reports 28 existing issues in unrelated
@@ -127,10 +131,14 @@ download and conversion failures are recorded. Cleanup failures after
 publication identify the activated generation. If import and cleanup both
 fail, the CLI reports both errors. The direct path was also checked against
 the official release: 54,147 types and 2,127 market groups imported.
-The README documents the source workflows. `static check-schema` and
-existing-source imports still use Eve-SD databases. Keep legacy
-coordination and the legacy default until the remaining callers and lifecycle
-commands are cut over.
+`static check-schema --download` checks the latest manifest and ten schemas
+without downloading records or reading the schema changelog. It supports
+`--against-active`; `--from` and `--release` cannot be combined with it.
+Existing-source preflight and imports still use Eve-SD databases. HTTP
+responses shorter than their declared content length are retried and cannot
+publish a partial generation. The README documents the source workflows. Keep
+legacy coordination and the legacy default until the remaining callers and
+lifecycle commands are cut over.
 
 Market-group paths belong in the Argus static release: derive them during
 import and query the stored data. Published memberships come from the types

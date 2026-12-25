@@ -130,9 +130,11 @@ before importing an Argus generation. These commands do not synchronize or
 mutate an existing Eve-SD source database. `--download` fetches one manifest
 for the configured tenant and checks all required schemas before downloading
 the required JSONL datasets. It removes temporary files after success or a
-handled failure. An interrupted process may leave files in the system
-temporary directory. Manifest acquisition failures occur before an Argus
-import report is created; later failures are recorded in an import report.
+handled failure. Downloads shorter than the declared HTTP content length are
+retried; if they remain short, the active generation is preserved. An
+interrupted process may leave files in the system temporary directory.
+Manifest acquisition failures occur before an Argus import report is created;
+later failures are recorded in an import report.
 Read commands do not initialize a missing catalog.
 Recovery marks interrupted imports as failed and lists staged and unregistered
 entries for inspection. It does not remove, register or activate files.
