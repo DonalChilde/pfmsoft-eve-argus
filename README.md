@@ -172,6 +172,22 @@ generation. A failed import keeps the previous generation selected.
 If that generation is incompatible with the current app, its records remain
 unavailable until a compatible import succeeds.
 
+To prepare a source without changing the legacy database, create a separate
+Eve-SD database. Choose a new file in an existing directory and use the tenant
+configured for Eve Argus:
+
+```bash
+uv run eve-sd db create --db /path/to/separate-source.sqlite --tenant tranquility --download
+uv run eve-argus static check-schema --from /path/to/separate-source.sqlite
+uv run eve-argus static import --from /path/to/separate-source.sqlite --offline
+```
+
+For a later release, update that separate source with
+`uv run eve-sd db sync --db /path/to/separate-source.sqlite`, then repeat the
+check and import. Stop all Eve Argus processes before the offline import. Do not
+use this direct sync command on the legacy source: its lifecycle also coordinates
+legacy derived data.
+
 Static record reads and activation reject retained schemas that differ from or
 are missing from the current packaged baseline. Schema comparison remains
 available to inspect an older generation without reading its records.

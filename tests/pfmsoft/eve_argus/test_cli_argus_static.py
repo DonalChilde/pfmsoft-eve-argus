@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import pytest
+from pfmsoft.eve_sd import SdeDatabase
 from pfmsoft.eve_sd.errors import DatasetNotFoundError
 from typer.testing import CliRunner
 
@@ -55,6 +56,126 @@ def _source(*, name: str = "Mineral") -> Mock:
         "blueprints": [],
     }.__getitem__
     return source
+
+
+def _local_release(
+    root: Path, *, release: str, build: int, name: str, incompatible: bool = False
+) -> Path:
+    directory = root / release
+    (directory / "data").mkdir(parents=True)
+    (directory / "schemas").mkdir()
+    schemas = supported_schemas()
+    if incompatible:
+        schemas["types"]["$comment"] = "Unsupported newer schema"
+    records: dict[str, list[dict[str, object]]] = {
+        "categories": [
+            {"categoryID": 1, "name": {"en": "Category"}, "published": True}
+        ],
+        "groups": [
+            {"groupID": 1, "categoryID": 1, "name": {"en": "Group"}, "published": True}
+        ],
+        "marketGroups": [
+            {"marketGroupID": 10, "hasTypes": True, "name": {"en": "Root"}}
+        ],
+        "types": [
+            {
+                "typeID": 34,
+                "groupID": 1,
+                "marketGroupID": 10,
+                "name": {"en": name},
+                "published": True,
+            }
+        ],
+    }
+    tables = {}
+    for dataset, schema in schemas.items():
+        tables[dataset] = {
+            "version": release,
+            "jsonl": {
+                "url": f"https://example.invalid/{dataset}.jsonl",
+                "recordSchemaUrl": f"https://example.invalid/{dataset}.schema.json",
+            },
+        }
+        (directory / "schemas" / f"{dataset}.schema.json").write_text(
+            json.dumps(schema)
+        )
+        (directory / "data" / f"{dataset}.jsonl").write_text(
+            "".join(json.dumps(record) + "\n" for record in records.get(dataset, []))
+        )
+    (directory / f"{release}-manifest.json").write_text(
+        json.dumps(
+            {
+                "release": release,
+                "buildNumber": build,
+                "releaseDate": f"{release[:4]}-{release[4:6]}-{release[6:8]}T00:00:00Z",
+                "tables": tables,
+            }
+        )
+    )
+    return directory
+
+
+def test_real_source_upgrade_preserves_active_generation_on_schema_mismatch(
+    tmp_path: Path,
+) -> None:
+    """Import local Eve-SD releases and keep the old generation after rejection."""
+    settings = get_settings(tmp_path / "application")
+    source_db = tmp_path / "source.sqlite"
+    first_release = _local_release(
+        tmp_path, release="20261217T111834Z", build=3857798, name="Original"
+    )
+    with SdeDatabase.create(source_db, tenant="tranquility", source=first_release):
+        pass
+    runner = CliRunner()
+    context = {SETTINGS_KEY: settings}
+    args = ["static", "import", "--from", str(source_db), "--offline"]
+    check_args = ["static", "check-schema", "--from", str(source_db)]
+    check = runner.invoke(app, check_args, obj=context)
+    assert check.exit_code == 0, (check.output, check.exception)
+    first = runner.invoke(app, args, obj=context)
+    assert first.exit_code == 0, (first.output, first.exception)
+    generation = json.loads(first.stdout)
+    generation_id = generation["generation_id"]
+    from pfmsoft.eve_argus.static import open_static_snapshot
+
+    with open_static_snapshot(settings) as snapshot:
+        generation_path = snapshot.database
+    original = generation_path.read_bytes()
+
+    incompatible = _local_release(
+        tmp_path,
+        release="20261218T111834Z",
+        build=3857799,
+        name="Unsupported",
+        incompatible=True,
+    )
+    with SdeDatabase.open(source_db) as database:
+        database.sync(incompatible)
+    check = runner.invoke(app, check_args, obj=context)
+    assert check.exit_code == 1
+    assert json.loads(check.stdout)["comparison"]["changed"] == ["types"]
+    rejected = runner.invoke(app, args, obj=context)
+    assert rejected.exit_code == 1
+    assert "types" in rejected.stderr
+    assert "update Eve Argus" in rejected.stderr
+    with open_static_snapshot(settings) as snapshot:
+        assert snapshot.generation_id == generation_id
+        assert snapshot.type(34).name == "Original"
+    assert generation_path.read_bytes() == original
+
+    compatible = _local_release(
+        tmp_path, release="20261219T111834Z", build=3857800, name="Updated"
+    )
+    with SdeDatabase.open(source_db) as database:
+        database.sync(compatible)
+    updated = runner.invoke(app, args, obj=context)
+    assert updated.exit_code == 0, (updated.output, updated.exception)
+    assert json.loads(updated.stdout)["generation_id"] != generation_id
+    assert generation_path.read_bytes() == original
+    with open_static_snapshot(settings) as snapshot:
+        assert snapshot.type(34).name == "Updated"
+    assert not settings.eve_link_settings.eve_sd_settings.sde_database_file.exists()
+    assert not settings.argus_dynamic_database.exists()
 
 
 def test_argus_static_commands_load_without_legacy_adapters(
