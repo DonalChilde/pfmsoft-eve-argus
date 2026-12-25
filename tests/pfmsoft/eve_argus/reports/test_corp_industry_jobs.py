@@ -660,6 +660,7 @@ def test_argus_corporation_jobs_match_legacy_without_write_lock(
     make_report_sde: Callable[
         [Path, dict[str, tuple[str, list[dict[str, object]]]]], Path
     ],
+    run_without_legacy_static: Callable[..., None],
 ) -> None:
     """Keep activity, product and blueprint data pinned to one Argus generation."""
     from pfmsoft.eve_argus.application import corporation_jobs as operation
@@ -750,8 +751,32 @@ def test_argus_corporation_jobs_match_legacy_without_write_lock(
         "blueprints": [],
     }.__getitem__
     import_release(settings, source=source)
+    run_without_legacy_static(
+        """
+from pathlib import Path
+from typing import get_type_hints
+from unittest.mock import Mock
+
+from pfmsoft.eve_argus.application.corporation_jobs import (
+    PreparedCorporationJobs, prepare_corporation_jobs
+)
+from pfmsoft.eve_argus.settings import EveArgusSettings, get_settings
+
+settings = Mock(spec=EveArgusSettings, language="en")
+settings.application_directory = Path(sys.argv[1])
+settings.argus_dynamic_database = Path(sys.argv[2])
+settings.eve_link_settings = get_settings(settings.application_directory).eve_link_settings
+get_type_hints(PreparedCorporationJobs)
+prepared = prepare_corporation_jobs(settings, corporation_id=int(sys.argv[3]), argus_static=True)
+assert prepared.static_release_id == "argus-release"
+assert prepared.industry_activities[4].name == "ME research"
+""",
+        str(tmp_path),
+        str(dynamic_path),
+        str(jobs.corporation_id),
+    )
     legacy_open = Mock(side_effect=AssertionError("Legacy source must not be opened"))
-    monkeypatch.setattr(operation, "open_snapshot", legacy_open)
+    monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", legacy_open)
 
     def preflight(_response: object) -> None:
         with closing(sqlite3.connect(dynamic_path, timeout=0)) as writer:
@@ -808,7 +833,6 @@ def test_missing_argus_jobs_fails_before_network(
     names_fetch: AsyncMock, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """A missing Argus catalog must not open the legacy snapshot or ESI."""
-    from pfmsoft.eve_argus.application import corporation_jobs as operation
     from pfmsoft.eve_argus.cli import app
     from pfmsoft.eve_argus.cli.reports import corporation_jobs as command
     from pfmsoft.eve_argus.dynamic import util
@@ -817,7 +841,7 @@ def test_missing_argus_jobs_fails_before_network(
     with closing(sqlite3.connect(settings.argus_dynamic_database)) as connection:
         connection.executescript(util.load_table_definitions())
     legacy = Mock(side_effect=AssertionError("Legacy source must not be opened"))
-    monkeypatch.setattr(operation, "open_snapshot", legacy)
+    monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", legacy)
     resources = Mock()
     monkeypatch.setattr(command, "EveArgusResources", resources)
     output = tmp_path / "missing-jobs"

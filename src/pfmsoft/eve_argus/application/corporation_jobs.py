@@ -12,26 +12,24 @@ from pfmsoft.eve_argus.dynamic.models import (
     CorporationIndustryJobsDataset,
     CorporationIndustryJobsResponse,
 )
-from pfmsoft.eve_argus.eve_sde_msgspec import converters
-from pfmsoft.eve_argus.eve_sde_msgspec.models import (
-    IndustryActivitiesRecord,
-    TypesRecord,
-)
 from pfmsoft.eve_argus.helpers.connection_helpers import db_connection_manager
 from pfmsoft.eve_argus.models.types import Language
 from pfmsoft.eve_argus.reports.corp_industry_jobs import (
     CorporationJobsReport,
+    LegacyIndustryActivity,
     collect_corporation_jobs_report,
 )
 from pfmsoft.eve_argus.settings import EveArgusSettings
 from pfmsoft.eve_argus.static import open_static_snapshot
-from pfmsoft.eve_argus.static.market_paths import DerivedMarketGroup
+from pfmsoft.eve_argus.static.market_paths import (
+    DerivedMarketGroup,
+    LegacyNamedMarketType,
+)
 from pfmsoft.eve_argus.static.models import (
     IndustryActivityRecord,
     MarketGroupPath,
     TypeRecord,
 )
-from pfmsoft.eve_argus.static.snapshot import open_snapshot
 
 
 @dataclass(slots=True, kw_only=True, frozen=True)
@@ -42,9 +40,9 @@ class PreparedCorporationJobs:
     """
 
     jobs: CorporationIndustryJobsDataset
-    types: Mapping[int, TypesRecord | TypeRecord]
+    types: Mapping[int, LegacyNamedMarketType | TypeRecord]
     market_groups: Mapping[int, DerivedMarketGroup | MarketGroupPath]
-    industry_activities: Mapping[int, IndustryActivitiesRecord | IndustryActivityRecord]
+    industry_activities: Mapping[int, LegacyIndustryActivity | IndustryActivityRecord]
     static_release_id: str
     language: Language | None = None
 
@@ -77,6 +75,9 @@ def prepare_corporation_jobs(
             legacy = None
             release_id = argus.release_id
         else:
+            from pfmsoft.eve_argus.eve_sde_msgspec import converters
+            from pfmsoft.eve_argus.static.snapshot import open_snapshot
+
             legacy = stack.enter_context(open_snapshot(settings))
             argus = None
             dynamic = legacy.dynamic_connection
