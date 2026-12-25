@@ -146,7 +146,7 @@ storage or datasets are errors, not requests to fall back to Eve-SD. Without
 temporary until all callers use Argus storage.
 
 Price summaries, history summaries, planetary operations, hub trades, station
-trades and scrapmetal reports offer an opt-in Argus path:
+trades, scrapmetal and industry reports offer an opt-in Argus path:
 
 ```bash
 uv run eve-argus reports price-summaries --argus-static --region-id 10000002 --to ./dev/tmp/prices
@@ -155,6 +155,7 @@ uv run eve-argus reports planetary-operations --argus-static --to ./dev/tmp/oper
 uv run eve-argus reports hub-trades --argus-static --to ./dev/tmp/hub-trades
 uv run eve-argus reports station-trades --argus-static --to ./dev/tmp/station-trades
 uv run eve-argus reports scrapmetal --argus-static --to ./dev/tmp/scrapmetal
+uv run eve-argus reports industry --argus-static --system-id 30000142 --type-id 34 --to ./dev/tmp/industry
 ```
 
 These paths use the configured application language and do not fall back to

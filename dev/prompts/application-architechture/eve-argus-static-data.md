@@ -30,9 +30,10 @@ The types-export, map-dataset, price-summary, history-summary, planetary
 operations, market-order file-selection, hub-trades, station-trades,
 corporation-blueprint, corporation-jobs and scrapmetal slices are complete.
 Format-6 imports also include industry activities, type materials and blueprints.
-Market-history selection supports every mode on an opt-in Argus path. Inspect
-the remaining callers before selecting the next migration. Keep the legacy path
-available during migration. Commit verified steps and update this record.
+Market-history selection and industry reports support opt-in Argus paths. Audit
+the remaining legacy integration and lifecycle operations before selecting the
+next migration. Keep the legacy path available during migration. Commit verified
+steps and update this record.
 
 Inspect each remaining caller before choosing its dataset scope. Do not remove
 the old snapshot or its dynamic-resource coordination while callers still
@@ -125,6 +126,16 @@ This handoff requests continued development, not another investigation of that
 completion issue.
 
 ### Implementation progress
+
+**2026-12-25: industry reports migrated behind an opt-in flag.** The CLI
+`reports industry --argus-static` and Python
+`collect_industry_report(..., argus_static=True)` read types, groups, categories,
+systems, market paths and blueprints from one Argus generation. Selection modes,
+manufacturing, copying, invention and reactions retain legacy calculations.
+English source names still determine science skills and rig classification;
+display names use the configured language. The Argus path avoids the legacy
+lifecycle lock and never falls back to Eve-SD. Formats 1 through 5 require a
+new import for blueprints.
 
 **2026-12-25: market-history selection migrated behind an opt-in flag.** The
 CLI `fetch market-history --argus-static` and Python

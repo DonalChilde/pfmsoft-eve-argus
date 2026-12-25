@@ -120,6 +120,13 @@ def industry(
     quiet: Annotated[
         bool, typer.Option("--quiet", help="Suppress progress, not warnings or errors.")
     ] = False,
+    argus_static: Annotated[
+        bool,
+        typer.Option(
+            "--argus-static",
+            help="Read the active Argus generation; never fall back to Eve-SD.",
+        ),
+    ] = False,
 ) -> None:
     """Estimate BPC-based production and sale outcomes without fetching data."""
     if sum((owned, not_owned, sample, bool(type_id))) > 1:
@@ -179,6 +186,7 @@ def industry(
             system_id=system_id,
             generated_at=generated_at,
             on_event=report_progress,
+            argus_static=argus_static,
             options=IndustryOptions(
                 product_ids=tuple(type_id or ()),
                 selection="owned" if owned else "not-owned" if not_owned else "sample",
@@ -214,7 +222,15 @@ def industry(
         paths = write_reports(
             report, destination=destination, overwrite=overwrite, markdown=markdown
         )
-    except (OSError, sqlite3.Error, ValueError, TemplateError, SdeError) as error:
+    except (
+        OSError,
+        sqlite3.Error,
+        ValueError,
+        TemplateError,
+        SdeError,
+        LookupError,
+        RuntimeError,
+    ) as error:
         logger.error("Industry report failed: %s", error)
         errors.print(f"Error: {error}", markup=False, soft_wrap=True)
         raise typer.Exit(code=1) from error

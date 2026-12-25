@@ -66,13 +66,15 @@ def collect_industry_report(
     options: IndustryOptions,
     generated_at: datetime | None = None,
     on_event: Callable[[IndustryEvent], None] | None = None,
+    argus_static: bool = False,
 ) -> Report:
     """Collect a structured report without fetching data or writing files.
 
     Input collection owns and closes its release-pinned snapshot and database
     connections before estimates are calculated. Events are synchronous;
     callback errors propagate. Returned report data includes warnings and source
-    freshness metadata.
+    freshness metadata. The Argus path does not use the legacy lifecycle lock
+    or fall back to Eve-SD.
 
     Raises:
         ValueError: If selection, rates, stored inputs, or report data are invalid.
@@ -94,6 +96,7 @@ def collect_industry_report(
             te=options.te,
             history_stale_days=options.history_stale_days,
             build_pi=options.build_pi,
+            argus_static=argus_static,
         )
     if on_event is not None:
         on_event(IndustryCalculating())

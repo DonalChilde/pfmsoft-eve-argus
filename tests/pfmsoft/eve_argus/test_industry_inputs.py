@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
+from typing import Literal
 from unittest.mock import Mock
 
 import msgspec
@@ -228,6 +229,272 @@ def paths(
                 (f"2026-01-{day:02}",),
             )
     return paths
+
+
+@pytest.mark.parametrize("selection", ["explicit", "sample", "owned", "not-owned"])
+def test_argus_industry_inputs_match_legacy_and_localize(
+    paths: DatabasePaths,
+    monkeypatch: pytest.MonkeyPatch,
+    selection: Literal["explicit", "sample", "owned", "not-owned"],
+) -> None:
+    """Keep routes and English-dependent classification while localizing output."""
+    from pfmsoft.eve_argus.application import _industry_inputs
+    from pfmsoft.eve_argus.static import import_release
+    from pfmsoft.eve_argus.static.metadata import supported_schemas
+    from pfmsoft.eve_argus.static.source import SdeReleaseSource
+
+    paths.datasets["marketGroups"][1].append(
+        {"marketGroupID": 10, "name": {"en": "Rigs", "de": "Module"}, "hasTypes": True}
+    )
+    paths.datasets["groups"][1].append(
+        {"groupID": 2, "categoryID": 7, "name": {"en": "Science", "de": "Wissenschaft"}}
+    )
+    types = paths.datasets["types"][1]
+    for row in types:
+        row["marketGroupID"] = 10
+        row["metaLevel"] = 0
+        if row["typeID"] == 100:
+            row["name"] = {"en": "Product", "de": "Produkt"}
+    types.extend(
+        [
+            {
+                "typeID": 500,
+                "groupID": 2,
+                "name": {"en": "Skill", "de": "Fertigkeit"},
+                "published": True,
+            },
+            {
+                "typeID": 200,
+                "groupID": 1,
+                "name": {"en": "Rig", "de": "Modul"},
+                "published": True,
+                "techLevel": 2,
+                "marketGroupID": 10,
+            },
+            {
+                "typeID": 101,
+                "groupID": 1,
+                "name": {"en": "Other product"},
+                "published": True,
+                "marketGroupID": 10,
+                "metaLevel": 0,
+            },
+            {
+                "typeID": 1101,
+                "groupID": 1,
+                "name": {"en": "Other blueprint"},
+                "published": True,
+                "marketGroupID": 10,
+                "metaLevel": 0,
+            },
+            {
+                "typeID": 300,
+                "groupID": 1,
+                "name": {"en": "Invented product"},
+                "published": True,
+                "marketGroupID": 10,
+                "techLevel": 2,
+                "metaLevel": 5,
+            },
+            {
+                "typeID": 1300,
+                "groupID": 1,
+                "name": {"en": "Invented blueprint"},
+                "published": True,
+                "marketGroupID": 10,
+            },
+        ]
+    )
+    blueprint = paths.datasets["blueprints"][1][0]
+    activities = blueprint["activities"]
+    assert isinstance(activities, dict)
+    manufacturing = activities["manufacturing"]
+    assert isinstance(manufacturing, dict)
+    manufacturing["skills"] = [{"typeID": 500, "level": 1}]
+    activities["invention"] = {
+        "time": 120,
+        "products": [{"typeID": 1300, "quantity": 2, "probability": 0.4}],
+        "materials": [{"typeID": 1, "quantity": 3}],
+        "skills": [{"typeID": 500, "level": 2}],
+    }
+    activities["reaction"] = {"time": 90, "products": [{"typeID": 200, "quantity": 1}]}
+    copying = activities["copying"]
+    assert isinstance(copying, dict)
+    copying["materials"] = [{"typeID": 1, "quantity": 1}]
+    paths.datasets["blueprints"][1].append(
+        {
+            "blueprintTypeID": 1101,
+            "maxProductionLimit": 100,
+            "activities": {
+                "manufacturing": {
+                    "time": 600,
+                    "products": [{"typeID": 101, "quantity": 1}],
+                    "materials": [{"typeID": 1, "quantity": 2}],
+                },
+                "copying": {"time": 60},
+            },
+        }
+    )
+    paths.datasets["blueprints"][1].append(
+        {
+            "blueprintTypeID": 1300,
+            "maxProductionLimit": 10,
+            "activities": {
+                "manufacturing": {
+                    "time": 300,
+                    "products": [{"typeID": 300, "quantity": 1}],
+                    "materials": [{"typeID": 1, "quantity": 4}],
+                }
+            },
+        }
+    )
+    settings = paths.settings()
+    selected_products = (100,) if selection == "explicit" else ()
+    selected_mode = "sample" if selection == "explicit" else selection
+    legacy, legacy_selected = read_inputs(
+        settings,
+        corporation_id=7,
+        system_id=999,
+        generated_at=NOW,
+        product_ids=selected_products,
+        selection=selected_mode,
+    )
+    source = Mock(spec=SdeReleaseSource)
+    source.release_id = "argus-release"
+    source.build_number = 1
+    source.tenant = "tranquility"
+    source.schema.side_effect = supported_schemas().__getitem__
+    datasets = {name: values[1] for name, values in paths.datasets.items()}
+    datasets.update(
+        {
+            "mapRegions": [
+                {
+                    "regionID": 1,
+                    "name": {"en": "Region"},
+                    "constellationIDs": [],
+                    "nebulaID": 1,
+                    "position": {"x": 0, "y": 0, "z": 0},
+                }
+            ],
+            "metaGroups": [],
+            "industryActivities": [],
+            "typeMaterials": [],
+        }
+    )
+    assert isinstance(settings, Mock)
+    settings.language = "de"
+    source.records.side_effect = datasets.__getitem__
+    import_release(settings, source=source)
+    monkeypatch.setattr(
+        _industry_inputs,
+        "open_snapshot",
+        Mock(side_effect=AssertionError("legacy used")),
+    )
+    original = dynamic_read.markets_prices_responses
+
+    def unlocked(connection: sqlite3.Connection) -> object:
+        with sqlite3.connect(paths.dynamic, timeout=0) as writer:
+            writer.execute("BEGIN IMMEDIATE")
+            writer.rollback()
+        return original(connection)
+
+    monkeypatch.setattr(dynamic_read, "markets_prices_responses", unlocked)
+    argus, selected = read_inputs(
+        settings,
+        corporation_id=7,
+        system_id=999,
+        generated_at=NOW,
+        product_ids=selected_products,
+        selection=selected_mode,
+        argus_static=True,
+    )
+    assert selected == legacy_selected
+    assert argus.static_release_id == "argus-release"
+    assert argus.blueprints == legacy.blueprints
+    assert argus.inventions == legacy.inventions
+    assert argus.blueprints[1100].science_skills == 1
+    assert argus.items[200].family == legacy.items[200].family == "t2-ship-rig"
+    assert argus.items[200].name == "Modul"
+    assert argus.items[200].market_path == "Module"
+    if selection == "explicit":
+        result = CliRunner().invoke(
+            app,
+            [
+                "reports",
+                "industry",
+                "--to",
+                str(paths.dynamic.parent / "argus-report"),
+                "--system-id",
+                "999",
+                "--type-id",
+                "100",
+                "--argus-static",
+                "--quiet",
+            ],
+            obj={SETTINGS_KEY: settings},
+        )
+        assert result.exit_code == 0, (result.output, result.exception)
+        report_root = paths.dynamic.parent / "argus-report"
+        report_dir = next(report_root.iterdir())
+        csv_output = (report_dir / "industry-report.csv").read_text(encoding="utf-8")
+        assert "Produkt" in csv_output
+        assert "argus-release" in csv_output
+        from pfmsoft.eve_argus.static import ArgusSnapshot
+
+        def unavailable(_snapshot: ArgusSnapshot) -> None:
+            raise LookupError("Static dataset blueprints is unavailable")
+
+        monkeypatch.setattr(ArgusSnapshot, "blueprints", unavailable)
+        missing = CliRunner().invoke(
+            app,
+            [
+                "reports",
+                "industry",
+                "--to",
+                str(paths.dynamic.parent / "missing"),
+                "--system-id",
+                "999",
+                "--type-id",
+                "100",
+                "--argus-static",
+                "--quiet",
+            ],
+            obj={SETTINGS_KEY: settings},
+        )
+        assert missing.exit_code == 1
+        assert "blueprints" in missing.output and "unavailable" in missing.output
+        assert not (paths.dynamic.parent / "missing").exists()
+
+
+def test_argus_industry_missing_catalog_never_falls_back(
+    paths: DatabasePaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fail before reading legacy static data when Argus is not initialized."""
+    from pfmsoft.eve_argus.application import _industry_inputs
+
+    settings = paths.settings()
+    legacy = Mock(side_effect=AssertionError("legacy used"))
+    monkeypatch.setattr(_industry_inputs, "open_snapshot", legacy)
+    result = CliRunner().invoke(
+        app,
+        [
+            "reports",
+            "industry",
+            "--to",
+            str(paths.dynamic.parent / "out"),
+            "--system-id",
+            "999",
+            "--type-id",
+            "100",
+            "--argus-static",
+            "--quiet",
+        ],
+        obj={SETTINGS_KEY: settings},
+    )
+    assert result.exit_code == 1
+    assert result.output
+    legacy.assert_not_called()
+    assert not (paths.dynamic.parent / "out").exists()
 
 
 def test_industry_application_collects_selected_report(paths: DatabasePaths) -> None:
