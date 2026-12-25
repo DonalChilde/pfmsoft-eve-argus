@@ -868,6 +868,7 @@ def test_argus_station_trades_match_legacy_without_write_lock(
     run_without_legacy_static: Callable[..., None],
 ) -> None:
     """Keep subtree filters and history behavior with localized Argus records."""
+    from pfmsoft.eve_argus.application import station_trades as operation
     from pfmsoft.eve_argus.application.station_trades import (
         StationTradesEvent,
         StationTradesStarted,
@@ -881,8 +882,16 @@ def test_argus_station_trades_match_legacy_without_write_lock(
     if with_history:
         save_history(environment)
     options = StationTradesOptions(include_market_group_ids=(9,))
+    collector = Mock(wraps=operation.collect_station_trades)
+    monkeypatch.setattr(operation, "collect_station_trades", collector)
     legacy = collect_station_trade_reports(
         environment.settings, options=options, generated_at=GENERATED
+    )
+    assert collector.call_count
+    assert all(
+        isinstance(path, tuple)
+        for call in collector.call_args_list
+        for path in call.kwargs["market_groups"].values()
     )
     assert isinstance(environment.settings, Mock)
     environment.settings.language = "en"

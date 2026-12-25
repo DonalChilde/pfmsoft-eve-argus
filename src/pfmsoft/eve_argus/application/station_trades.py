@@ -144,7 +144,7 @@ def collect_station_trade_reports(
             legacy = stack.enter_context(open_snapshot(settings))
             argus = None
             dynamic = legacy.dynamic_connection
-            market_groups = legacy.market_groups()
+            market_groups = legacy.market_group_paths()
             release_id = legacy.release_id
         try:
             validate_market_group_ids(

@@ -825,6 +825,7 @@ def test_argus_hub_trades_match_legacy_and_do_not_take_write_lock(
     run_without_legacy_static: Callable[..., None],
 ) -> None:
     """Keep subtree filters, packaged volume and event timing across sources."""
+    from pfmsoft.eve_argus.application import hub_trades as operation
     from pfmsoft.eve_argus.application.hub_trades import (
         HubTradesEvent,
         HubTradesReading,
@@ -836,8 +837,16 @@ def test_argus_hub_trades_match_legacy_and_do_not_take_write_lock(
 
     save_orders(environment)
     options = HubTradesOptions(include_market_group_ids=(9,))
+    collector = Mock(wraps=operation.collect_hub_trades)
+    monkeypatch.setattr(operation, "collect_hub_trades", collector)
     legacy = collect_hub_trade_reports(
         environment.settings, options=options, generated_at=GENERATED
+    )
+    assert collector.call_count
+    assert all(
+        isinstance(path, tuple)
+        for call in collector.call_args_list
+        for path in call.kwargs["market_groups"].values()
     )
     empty_options = HubTradesOptions(include_market_group_ids=(777,))
     legacy_empty = collect_hub_trade_reports(

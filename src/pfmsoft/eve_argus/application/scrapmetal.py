@@ -184,7 +184,7 @@ def collect_scrapmetal_reports(
                     "typeMaterials", converter=converters.typeMaterials
                 )
             }
-            market_groups = legacy.market_groups()
+            market_groups = legacy.market_group_paths()
         deals: list[ScrapmetalHubReport] = []
         price_inputs: list[HubPriceInputs] = []
         for snapshot in snapshots:

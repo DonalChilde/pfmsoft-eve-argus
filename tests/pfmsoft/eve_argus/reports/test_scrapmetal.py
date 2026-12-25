@@ -868,6 +868,7 @@ def test_argus_scrapmetal_matches_legacy_without_write_lock(
     run_without_legacy_static: Callable[..., None],
 ) -> None:
     """Keep deal calculations and price points pinned to one Argus generation."""
+    from pfmsoft.eve_argus.application import scrapmetal as operation
     from pfmsoft.eve_argus.application.scrapmetal import (
         ScrapmetalEvent,
         ScrapmetalStarted,
@@ -880,8 +881,16 @@ def test_argus_scrapmetal_matches_legacy_without_write_lock(
     save_orders(environment)
     if with_history:
         save_history(environment)
+    collector = Mock(wraps=operation.collect_scrapmetal_deals)
+    monkeypatch.setattr(operation, "collect_scrapmetal_deals", collector)
     legacy = collect_scrapmetal_reports(
         environment.settings, options=OPTIONS, generated_at=GENERATED
+    )
+    assert collector.call_count
+    assert all(
+        isinstance(path, tuple)
+        for call in collector.call_args_list
+        for path in call.kwargs["market_groups"].values()
     )
     assert isinstance(environment.settings, Mock)
     environment.settings.language = "en"
