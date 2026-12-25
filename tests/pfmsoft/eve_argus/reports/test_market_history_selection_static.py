@@ -226,6 +226,29 @@ def test_legacy_region_conversion_preserves_fields() -> None:
     )
 
 
+def test_legacy_region_names_use_snapshot_english_names() -> None:
+    """Keep region IDs and English names for legacy report scope selection."""
+    from pfmsoft.eve_argus.application._legacy_regions import legacy_region_names
+    from pfmsoft.eve_argus.eve_sde_msgspec import converters
+    from pfmsoft.eve_argus.static.snapshot import StaticSnapshot
+
+    record = converters.mapRegions(
+        {
+            "regionID": 100,
+            "name": {"en": "Example", "de": "Beispiel"},
+            "constellationIDs": [],
+            "nebulaID": 1,
+            "position": {"x": 0, "y": 0, "z": 0},
+        }
+    )
+    snapshot = Mock(spec=StaticSnapshot)
+    snapshot.records.return_value = [(100, record)]
+    assert legacy_region_names(snapshot) == {100: "Example"}
+    snapshot.records.assert_called_once_with(
+        "mapRegions", converter=converters.mapRegions
+    )
+
+
 def test_static_history_candidates_use_materials_and_products_not_skills() -> None:
     """Include blueprint activities and fixed materials, not unrelated inputs."""
     from pfmsoft.eve_argus.static import (

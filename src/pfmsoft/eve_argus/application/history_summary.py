@@ -130,17 +130,14 @@ def collect_history_summaries(
             regions = {key: record.name for key, record in argus.regions().items()}
             release_id = argus.release_id
         else:
-            from pfmsoft.eve_argus.eve_sde_msgspec import converters
+            from pfmsoft.eve_argus.application._legacy_regions import (
+                legacy_region_names,
+            )
             from pfmsoft.eve_argus.static.snapshot import open_snapshot
 
             legacy = stack.enter_context(open_snapshot(settings))
             argus = None
-            regions = {
-                record.regionID: record.name.en
-                for _, record in legacy.records(
-                    "mapRegions", converter=converters.mapRegions
-                )
-            }
+            regions = legacy_region_names(legacy)
             release_id = legacy.release_id
         selected = tuple(dict.fromkeys(region_ids))
         for region_id in selected:
