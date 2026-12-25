@@ -12,19 +12,17 @@ from pfmsoft.eve_argus.dynamic.models import (
     CorporationBlueprintsDataset,
     CorporationBlueprintsResponse,
 )
-from pfmsoft.eve_argus.eve_sde_msgspec import converters
-from pfmsoft.eve_argus.eve_sde_msgspec.models import TypesRecord
 from pfmsoft.eve_argus.helpers.connection_helpers import db_connection_manager
 from pfmsoft.eve_argus.models.types import Language
 from pfmsoft.eve_argus.reports.corp_blueprints import (
     CorporationBlueprintsReport,
+    LegacyBlueprintMarketType,
     collect_corporation_blueprints_report,
 )
 from pfmsoft.eve_argus.settings import EveArgusSettings
 from pfmsoft.eve_argus.static import open_static_snapshot
 from pfmsoft.eve_argus.static.market_paths import DerivedMarketGroup
 from pfmsoft.eve_argus.static.models import MarketGroupPath, TypeRecord
-from pfmsoft.eve_argus.static.snapshot import open_snapshot
 
 
 @dataclass(slots=True, kw_only=True, frozen=True)
@@ -35,7 +33,7 @@ class PreparedCorporationBlueprints:
     """
 
     blueprints: CorporationBlueprintsDataset
-    types: Mapping[int, TypesRecord | TypeRecord]
+    types: Mapping[int, LegacyBlueprintMarketType | TypeRecord]
     market_groups: Mapping[int, DerivedMarketGroup | MarketGroupPath]
     static_release_id: str
     language: Language | None = None
@@ -69,6 +67,9 @@ def prepare_corporation_blueprints(
             legacy = None
             release_id = argus.release_id
         else:
+            from pfmsoft.eve_argus.eve_sde_msgspec import converters
+            from pfmsoft.eve_argus.static.snapshot import open_snapshot
+
             legacy = stack.enter_context(open_snapshot(settings))
             argus = None
             dynamic = legacy.dynamic_connection

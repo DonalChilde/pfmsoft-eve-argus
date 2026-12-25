@@ -688,7 +688,9 @@ def test_blueprint_application_prepares_and_collects(
     manager = Mock()
     manager.__enter__ = Mock(return_value=snapshot)
     manager.__exit__ = Mock(return_value=False)
-    monkeypatch.setattr(operation, "open_snapshot", Mock(return_value=manager))
+    monkeypatch.setattr(
+        "pfmsoft.eve_argus.static.snapshot.open_snapshot", Mock(return_value=manager)
+    )
     monkeypatch.setattr(
         operation.dynamic_read,
         "corporation_blueprints_responses",
@@ -725,6 +727,7 @@ def test_argus_blueprints_match_legacy_and_keep_full_comparison_universe(
     make_report_sde: Callable[
         [Path, dict[str, tuple[str, list[dict[str, object]]]]], Path
     ],
+    run_without_legacy_static: Callable[..., None],
 ) -> None:
     """Keep missing originals, base prices, and provenance without Eve-SD."""
     from pfmsoft.eve_argus.application import corporation_blueprints as operation
@@ -808,8 +811,31 @@ def test_argus_blueprints_match_legacy_and_keep_full_comparison_universe(
         "blueprints": [],
     }.__getitem__
     import_release(settings, source=source)
+    run_without_legacy_static(
+        """
+from pathlib import Path
+from typing import get_type_hints
+from unittest.mock import Mock
+
+from pfmsoft.eve_argus.application.corporation_blueprints import (
+    PreparedCorporationBlueprints, prepare_corporation_blueprints
+)
+from pfmsoft.eve_argus.settings import EveArgusSettings, get_settings
+
+settings = Mock(spec=EveArgusSettings, language="en")
+settings.application_directory = Path(sys.argv[1])
+settings.argus_dynamic_database = Path(sys.argv[2])
+settings.eve_link_settings = get_settings(settings.application_directory).eve_link_settings
+get_type_hints(PreparedCorporationBlueprints)
+prepared = prepare_corporation_blueprints(settings, corporation_id=98000001, argus_static=True)
+assert prepared.static_release_id == "argus-release"
+assert prepared.market_groups[20] == ((2, 20), ("Blueprints", "Components"))
+""",
+        str(tmp_path),
+        str(dynamic_path),
+    )
     legacy_open = Mock(side_effect=AssertionError("Legacy source must not be opened"))
-    monkeypatch.setattr(operation, "open_snapshot", legacy_open)
+    monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", legacy_open)
 
     def preflight(_response: object) -> None:
         with closing(sqlite3.connect(dynamic_path, timeout=0)) as writer:
@@ -866,7 +892,6 @@ def test_missing_argus_blueprints_fails_before_network(
     inputs: Inputs, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """A missing Argus catalog must not open the legacy snapshot or ESI."""
-    from pfmsoft.eve_argus.application import corporation_blueprints as operation
     from pfmsoft.eve_argus.cli import app
     from pfmsoft.eve_argus.cli.reports import corporation_blueprints as command
     from pfmsoft.eve_argus.dynamic import util
@@ -876,7 +901,7 @@ def test_missing_argus_blueprints_fails_before_network(
     with closing(sqlite3.connect(settings.argus_dynamic_database)) as connection:
         connection.executescript(util.load_table_definitions())
     legacy = Mock(side_effect=AssertionError("Legacy source must not be opened"))
-    monkeypatch.setattr(operation, "open_snapshot", legacy)
+    monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", legacy)
     resources = Mock()
     monkeypatch.setattr(command, "EveArgusResources", resources)
     output = tmp_path / "missing-blueprints"
@@ -919,7 +944,8 @@ def test_blueprint_application_preflight_precedes_read(
     )
     snapshot = Mock()
     monkeypatch.setattr(
-        operation, "open_snapshot", Mock(return_value=nullcontext(snapshot))
+        "pfmsoft.eve_argus.static.snapshot.open_snapshot",
+        Mock(return_value=nullcontext(snapshot)),
     )
     monkeypatch.setattr(
         operation.dynamic_read,
@@ -1015,10 +1041,8 @@ def test_cli_errors_are_visible_without_partial_success(
     snapshot.records.return_value = list(inputs.types.items())
     snapshot.market_groups.return_value = inputs.groups
     monkeypatch.setattr(
-        operation,
-        "open_snapshot",
+        "pfmsoft.eve_argus.static.snapshot.open_snapshot",
         Mock(return_value=nullcontext(snapshot)),
-        raising=False,
     )
     collector = AsyncMock(return_value=report)
     monkeypatch.setattr(command, "collect_prepared_corporation_blueprints", collector)
