@@ -1,5 +1,6 @@
 """Tests for explicit offline commands over Argus-owned static databases."""
 
+import csv
 import gzip
 import json
 from collections.abc import Callable
@@ -275,6 +276,74 @@ def test_direct_download_checks_schemas_before_downloading_datasets(
         assert snapshot.generation_id == generation_id
         assert snapshot.type(34).name == "Original"
     assert len(list_import_reports(settings)) == 2
+    assert not settings.eve_link_settings.eve_sd_settings.sde_database_file.exists()
+    assert not settings.argus_dynamic_database.exists()
+
+
+def test_direct_download_feeds_native_consumers_without_legacy_databases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Use one downloaded release for exports and history selection."""
+    from pfmsoft.eve_argus.application.market_history_selection import (
+        HistorySelectionRequest,
+        SelectionMode,
+        prepare_history_selection,
+    )
+
+    settings = get_settings(tmp_path / "application")
+    release = _local_release(
+        tmp_path, release="20261217T111834Z", build=3857798, name="Tritanium"
+    )
+    (release / "data" / "mapRegions.jsonl").write_text(
+        json.dumps(
+            {
+                "regionID": 100,
+                "name": {"en": "Example"},
+                "constellationIDs": [],
+                "nebulaID": 1,
+                "position": {"x": 0, "y": 0, "z": 0},
+            }
+        )
+        + "\n"
+    )
+    _mock_downloads(monkeypatch, (release,))
+    legacy = Mock(side_effect=AssertionError("Legacy source used"))
+    monkeypatch.setattr("pfmsoft.eve_sd.SdeDatabase.open", legacy)
+    monkeypatch.setattr("pfmsoft.eve_sd.SdeDatabase.create", legacy)
+
+    runner = CliRunner()
+    context = {SETTINGS_KEY: settings}
+    imported = runner.invoke(
+        app, ["static", "import", "--download", "--offline"], obj=context
+    )
+    assert imported.exit_code == 0, (imported.output, imported.exception)
+    destination = tmp_path / "exports"
+    for dataset in ("types", "market-groups"):
+        result = runner.invoke(
+            app,
+            ["export", dataset, "--argus-static", "--to", str(destination), "--quiet"],
+            obj=context,
+        )
+        assert result.exit_code == 0, (result.output, result.exception)
+    with (destination / f"types-release-{release.name}.csv").open(
+        encoding="utf-8", newline=""
+    ) as stream:
+        rows = list(csv.DictReader(stream))
+    assert [(row["typeID"], row["name"]) for row in rows] == [("34", "Tritanium")]
+    groups = json.loads(
+        (destination / f"market-groups-release-{release.name}.json").read_text()
+    )
+    assert groups["10"]["types"] == [34]
+    selection = prepare_history_selection(
+        settings,
+        request=HistorySelectionRequest(
+            region_ids=(100,), mode=SelectionMode.MARKET, include=frozenset({10})
+        ),
+        argus_static=True,
+    )
+    assert selection.release_id == release.name
+    assert selection.selected_ids == {34}
+    legacy.assert_not_called()
     assert not settings.eve_link_settings.eve_sd_settings.sde_database_file.exists()
     assert not settings.argus_dynamic_database.exists()
 
