@@ -362,6 +362,7 @@ def test_argus_history_matches_legacy_and_does_not_hold_dynamic_lock(
 
     from pfmsoft.eve_argus.application import history_summary as operation
     from pfmsoft.eve_argus.application.history_summary import HistorySummaryEvent
+    from pfmsoft.eve_argus.static import TypeRecord
 
     assert isinstance(argus_environment.settings, Mock)
     argus_environment.settings.configure_mock(language="en")
@@ -380,6 +381,11 @@ def test_argus_history_matches_legacy_and_does_not_hold_dynamic_lock(
         isinstance(path, tuple)
         for call in collector.call_args_list
         for path in call.kwargs["market_groups"].values()
+    )
+    assert all(
+        isinstance(record, TypeRecord)
+        for call in collector.call_args_list
+        for record in call.kwargs["types"].values()
     )
     events: list[HistorySummaryEvent] = []
 

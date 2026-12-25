@@ -16,6 +16,7 @@ from pfmsoft.eve_argus.dynamic.models import MarketOrderRecord, MarketOrdersResp
 from pfmsoft.eve_argus.eve_sde_msgspec.models import Localized, TypesRecord
 from pfmsoft.eve_argus.pi.catalog import load_catalog
 from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings
+from pfmsoft.eve_argus.static import TypeRecord
 
 
 def test_planetary_operations_is_the_only_pi_report() -> None:
@@ -106,6 +107,8 @@ def test_standalone_report_uses_latest_orders_and_keeps_scope_separate(
     )
 
     output = tmp_path / "operations.html"
+    collector = Mock(wraps=operation.collect_price_summaries)
+    monkeypatch.setattr(operation, "collect_price_summaries", collector)
     original = tmp_path / "index.html"
     original.write_text("existing browser", encoding="utf-8")
     arguments = ["reports", "planetary-operations", "--to", str(output), "--quiet"]
@@ -114,6 +117,12 @@ def test_standalone_report_uses_latest_orders_and_keeps_scope_separate(
     result = runner.invoke(app, arguments, obj=context)
     assert result.exit_code == 0, (result.output, result.exception)
     snapshot.market_group_paths.assert_called_once()
+    assert collector.call_count
+    assert all(
+        isinstance(record, TypeRecord)
+        for call in collector.call_args_list
+        for record in call.kwargs["types"].values()
+    )
     assert "stale" in result.output
     assert "No priced The Forge history" in result.output
     assert "Open" not in result.output

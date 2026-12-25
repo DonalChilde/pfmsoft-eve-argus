@@ -399,6 +399,7 @@ def test_argus_price_summaries_match_legacy_results(
     from dataclasses import replace
 
     from pfmsoft.eve_argus.application import price_summaries as operation
+    from pfmsoft.eve_argus.static import TypeRecord
 
     hub = MARKET_HUBS[0]
     assert isinstance(argus_environment.settings, Mock)
@@ -417,6 +418,11 @@ def test_argus_price_summaries_match_legacy_results(
         isinstance(path, tuple)
         for call in collector.call_args_list
         for path in call.kwargs["market_groups"].values()
+    )
+    assert all(
+        isinstance(record, TypeRecord)
+        for call in collector.call_args_list
+        for record in call.kwargs["types"].values()
     )
     argus = operation.collect_regional_price_summaries(
         argus_environment.settings,
