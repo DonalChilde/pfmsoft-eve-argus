@@ -226,7 +226,16 @@ assert not settings.eve_link_settings.eve_sd_settings.sde_database_file.exists()
         name="Unsupported",
         incompatible=True,
     )
-    source = Mock(side_effect=[nullcontext(first), nullcontext(incompatible)])
+    compatible = _local_release(
+        tmp_path, release="20261219T111834Z", build=3857800, name="Updated"
+    )
+    source = Mock(
+        side_effect=[
+            nullcontext(first),
+            nullcontext(incompatible),
+            nullcontext(compatible),
+        ]
+    )
     monkeypatch.setattr("pfmsoft.eve_argus.cli.static.release_source", source)
     temporary_paths: list[Path] = []
 
@@ -242,7 +251,10 @@ assert not settings.eve_link_settings.eve_sd_settings.sde_database_file.exists()
 
     imported = runner.invoke(app, args, obj=context)
     assert imported.exit_code == 0, (imported.output, imported.exception)
-    generation_id = json.loads(imported.stdout)["generation_id"]
+    first_result = json.loads(imported.stdout)
+    original_database = Path(first_result["database"])
+    original_contents = original_database.read_bytes()
+    generation_id = first_result["generation_id"]
     rejected = runner.invoke(app, args, obj=context)
     assert rejected.exit_code == 1
     assert "types" in rejected.stderr
@@ -254,6 +266,18 @@ assert not settings.eve_link_settings.eve_sd_settings.sde_database_file.exists()
     from pfmsoft.eve_argus.static import list_import_reports, open_static_snapshot
 
     assert len(list_import_reports(settings)) == 2
+    with open_static_snapshot(settings) as snapshot:
+        assert snapshot.generation_id == generation_id
+        assert snapshot.type(34).name == "Original"
+    updated = runner.invoke(app, args, obj=context)
+    assert updated.exit_code == 0, (updated.output, updated.exception)
+    updated_id = json.loads(updated.stdout)["generation_id"]
+    assert updated_id != generation_id
+    assert original_database.read_bytes() == original_contents
+    assert len(temporary_paths) == 3
+    assert all(not path.exists() for path in temporary_paths)
+    assert len(list_import_reports(settings)) == 3
+
     source.side_effect = [nullcontext(first)]
     monkeypatch.setattr(
         "pfmsoft.eve_argus.static.source.SdeDatabase.create",
@@ -262,13 +286,13 @@ assert not settings.eve_link_settings.eve_sd_settings.sde_database_file.exists()
     interrupted = runner.invoke(app, args, obj=context)
     assert interrupted.exit_code == 1
     assert "download interrupted" in interrupted.stderr
-    assert len(temporary_paths) == 3
+    assert len(temporary_paths) == 4
     assert all(not path.exists() for path in temporary_paths)
-    assert len(list_import_reports(settings)) == 2
+    assert len(list_import_reports(settings)) == 3
 
     with open_static_snapshot(settings) as snapshot:
-        assert snapshot.generation_id == generation_id
-        assert snapshot.type(34).name == "Original"
+        assert snapshot.generation_id == updated_id
+        assert snapshot.type(34).name == "Updated"
     assert not settings.eve_link_settings.eve_sd_settings.sde_database_file.exists()
     assert not settings.argus_dynamic_database.exists()
 
