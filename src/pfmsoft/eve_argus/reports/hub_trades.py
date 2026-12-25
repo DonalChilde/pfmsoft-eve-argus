@@ -17,7 +17,7 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from decimal import Decimal
-from typing import Literal
+from typing import Literal, Protocol
 
 from whenever import Instant
 
@@ -26,7 +26,6 @@ from pfmsoft.eve_argus.dynamic.models import (
     MarketOrdersDataset,
     MarketOrdersResponse,
 )
-from pfmsoft.eve_argus.eve_sde_msgspec.models import TypesRecord
 from pfmsoft.eve_argus.models.market_hubs import MARKET_HUBS, MarketHub
 from pfmsoft.eve_argus.reports.station_trades import (
     OrdersFreshness,
@@ -37,8 +36,26 @@ from pfmsoft.eve_argus.reports.station_trades import (
     validate_market_group_ids,
     validate_order_snapshot,
 )
-from pfmsoft.eve_argus.static.market_paths import DerivedMarketGroup
+from pfmsoft.eve_argus.static.market_paths import (
+    DerivedMarketGroup,
+    LegacyPublishedMarketType,
+)
 from pfmsoft.eve_argus.static.models import MarketGroupPath, TypeRecord
+
+
+class LegacyHubMarketType(LegacyPublishedMarketType, Protocol):
+    """Legacy market type with volume fields for hauling calculations."""
+
+    @property
+    def packagedVolume(self) -> object:
+        """Packaged volume, or an unset value."""
+        ...
+
+    @property
+    def volume(self) -> object:
+        """Volume, or an unset value."""
+        ...
+
 
 SCHEMA_VERSION: Literal[2] = 2
 MAX_SNAPSHOT_SPREAD_SECONDS = 30 * 60
@@ -247,7 +264,7 @@ class HubTradesReport:
         )
 
 
-def unit_volume_m3(record: TypesRecord | TypeRecord) -> Decimal | None:
+def unit_volume_m3(record: LegacyHubMarketType | TypeRecord) -> Decimal | None:
     """Return hauled m³ per unit, preferring packaged volume.
 
     Returns:
@@ -576,7 +593,7 @@ def _report_warnings(
 def _route_row(
     *,
     destination: SnapshotProvenance,
-    type_record: TypesRecord | TypeRecord,
+    type_record: LegacyHubMarketType | TypeRecord,
     path: tuple[int, tuple[int, ...], tuple[str, ...]],
     sells: tuple[MarketOrderRecord, ...],
     buys: tuple[MarketOrderRecord, ...],
@@ -637,7 +654,7 @@ def collect_hub_trades(
     *,
     source: HubStationBooks,
     destinations: Sequence[HubStationBooks],
-    types: Mapping[int, TypesRecord | TypeRecord],
+    types: Mapping[int, LegacyHubMarketType | TypeRecord],
     market_groups: Mapping[int, DerivedMarketGroup | MarketGroupPath],
     options: HubTradesOptions,
     static_release_id: str,
