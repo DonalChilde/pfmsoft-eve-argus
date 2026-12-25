@@ -14,6 +14,8 @@ Recent completed steps include:
 
 | Commit | Completed step |
 | --- | --- |
+| `c7f5ec1` | Verify isolated Eve-SD source upgrades and schema rejection |
+| `b2adea7` | Batch published market-group memberships for exports |
 | `ffef7b6` | Record failed imports for numeric overflow |
 | `6acdfa2` | Correct interrupted import report source type |
 | `52a47b9` | Explicit offline Argus catalog initialization |
@@ -66,19 +68,26 @@ corporation blueprints, station trades, hub trades, scrapmetal, industry inputs
 and market-history selection pass native market paths directly on the Argus
 path. Their legacy inputs remain supported.
 
-The maintained suite passed 1,569 tests after CLI isolation, public-model
-imports, batched export paths and the schema-field guard. It excludes
+The maintained suite passed 1,573 tests after batched market-group memberships
+and isolated-source upgrade coverage. It excludes
 `tests/test_market_order_summary_performance_proof.py`, whose historical proof
-module is absent. Native type and market-group exports and market-order
-selection now run through the full CLI without loading legacy adapters.
-Legacy lifecycle operations are loaded only for legacy commands. Legacy
-operations still coordinate derived data and the dynamic database lock.
+module is absent. Project-wide Ruff reports 28 existing issues in unrelated
+files; project-wide format check reports an existing Python example in this
+plan. Checks on changed Python files pass. Native type and market-group exports
+and market-order selection run through the full CLI without loading legacy
+adapters. Legacy lifecycle operations are loaded only for legacy commands.
+Legacy operations still coordinate derived data and the dynamic database lock.
 
 Maintained callers import native record models from the public static package.
 The temporary market-path compatibility helpers and legacy branches still use
-private modules. Native exports resolve localized market paths in one batch;
-their output formats are unchanged. Keep legacy coordination and the legacy
-default until the remaining callers and lifecycle commands are cut over.
+private modules. Native exports resolve localized market paths and direct
+published-type memberships in batches; their output formats are unchanged.
+An integration test imports three local Eve-SD releases through a separate
+source database: an incompatible schema leaves the active generation usable,
+and a later compatible release imports without altering the retained generation.
+The README documents preparing this separate source. Keep legacy coordination
+and the legacy default until the remaining callers and lifecycle commands are
+cut over.
 
 When an app update changes a supported schema, download and import a compatible
 Eve-SD release. The packaged baseline determines import compatibility; an older
