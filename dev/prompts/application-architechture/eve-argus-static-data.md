@@ -66,17 +66,19 @@ corporation blueprints, station trades, hub trades, scrapmetal, industry inputs
 and market-history selection pass native market paths directly on the Argus
 path. Their legacy inputs remain supported.
 
-The maintained suite passed 1,561 tests after these isolation steps. It excludes
+The maintained suite passed 1,565 tests after the CLI and public-model import
+isolation steps. It excludes
 `tests/test_market_order_summary_performance_proof.py`, whose historical proof
-module is absent. The seven lazy-converter import fixes also passed focused
-tests, Ruff, `ty` and Pylance diagnostics.
+module is absent. Native type and market-group exports and market-order
+selection now run through the full CLI without loading legacy adapters.
+Legacy lifecycle operations are loaded only for legacy commands. Legacy
+operations still coordinate derived data and the dynamic database lock.
 
-The CLI still eagerly composes its command groups. The types export depends on
-generated models even on its Argus path for CSV field ordering; the market-group
-export and market-order file selection also import legacy adapters eagerly.
-Legacy lifecycle operations still coordinate derived data and the dynamic
-database lock. Isolate these boundaries without changing export output or
-removing that coordination before switching the default.
+Maintained callers import native record models from the public static package.
+The temporary market-path compatibility helpers and legacy branches still use
+private modules. Native exports resolve localized market paths in one batch;
+their output formats are unchanged. Keep legacy coordination and the legacy
+default until the remaining callers and lifecycle commands are cut over.
 
 When an app update changes a supported schema, download and import a compatible
 Eve-SD release. The packaged baseline determines import compatibility; an older
@@ -186,7 +188,7 @@ installing or synchronizing dependencies. `PROJECT-OVERVIEW.md` was absent in
 this session; use the repository instructions, manifest and maintained source.
 Keep temporary files in `dev/tmp`. Do not push.
 
-The last maintained regression run passed **1,538 tests**:
+The last maintained regression run passed **1,565 tests**:
 
 ```bash
 uv run --no-sync pytest -q \
