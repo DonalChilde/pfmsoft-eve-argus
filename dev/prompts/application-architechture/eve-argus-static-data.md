@@ -14,6 +14,7 @@ Recent completed steps include:
 
 | Commit | Completed step |
 | --- | --- |
+| `da49087` | Verify default history selection cannot fall back to legacy storage |
 | `0e3319b` | Switch application and CLI defaults to Argus static data |
 | `266604a` | Verify conflicting source flags for all migrating commands |
 | `5b87b52` | Share legacy region-name reads for reports |
