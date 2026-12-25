@@ -831,7 +831,7 @@ def test_argus_hub_trades_match_legacy_and_do_not_take_write_lock(
         HubTradesReading,
         collect_hub_trade_reports,
     )
-    from pfmsoft.eve_argus.static import import_release
+    from pfmsoft.eve_argus.static import TypeRecord, import_release
     from pfmsoft.eve_argus.static.metadata import supported_schemas
     from pfmsoft.eve_argus.static.source import SdeReleaseSource
 
@@ -847,6 +847,11 @@ def test_argus_hub_trades_match_legacy_and_do_not_take_write_lock(
         isinstance(path, tuple)
         for call in collector.call_args_list
         for path in call.kwargs["market_groups"].values()
+    )
+    assert all(
+        isinstance(record, TypeRecord)
+        for call in collector.call_args_list
+        for record in call.kwargs["types"].values()
     )
     empty_options = HubTradesOptions(include_market_group_ids=(777,))
     legacy_empty = collect_hub_trade_reports(

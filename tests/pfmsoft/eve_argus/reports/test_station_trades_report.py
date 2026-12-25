@@ -874,7 +874,7 @@ def test_argus_station_trades_match_legacy_without_write_lock(
         StationTradesStarted,
         collect_station_trade_reports,
     )
-    from pfmsoft.eve_argus.static import import_release
+    from pfmsoft.eve_argus.static import TypeRecord, import_release
     from pfmsoft.eve_argus.static.metadata import supported_schemas
     from pfmsoft.eve_argus.static.source import SdeReleaseSource
 
@@ -892,6 +892,11 @@ def test_argus_station_trades_match_legacy_without_write_lock(
         isinstance(path, tuple)
         for call in collector.call_args_list
         for path in call.kwargs["market_groups"].values()
+    )
+    assert all(
+        isinstance(record, TypeRecord)
+        for call in collector.call_args_list
+        for record in call.kwargs["types"].values()
     )
     assert isinstance(environment.settings, Mock)
     environment.settings.language = "en"
