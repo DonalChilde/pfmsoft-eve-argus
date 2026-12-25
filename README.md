@@ -97,7 +97,9 @@ Recovery marks interrupted imports as failed and lists staged and unregistered
 entries for inspection. It does not remove, register or activate files.
 Validation checks a retained generation's identity, SQLite integrity and
 relationships, schema hashes, translations and derived market paths. It does
-not authenticate the source data or switch generations.
+not authenticate the source data or switch generations. Activation runs the
+same checks before switching and leaves the current generation active if any
+check fails.
 Pruning removes exactly one inactive generation. It preserves import diagnostics
 and records the removed ID as `retired_generation_id`. It never removes the
 active generation. If file removal fails after catalog update, recovery lists

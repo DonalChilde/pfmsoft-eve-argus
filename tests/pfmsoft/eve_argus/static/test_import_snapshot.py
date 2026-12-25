@@ -648,6 +648,42 @@ def test_same_release_replacement_and_rollback(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
+    ("statement", "message"),
+    [
+        ("UPDATE release_metadata SET build_number=999", "metadata"),
+        (
+            "DELETE FROM type_translations WHERE type_id=34 AND language='de'",
+            "translation",
+        ),
+        (
+            "DELETE FROM market_group_paths WHERE market_group_id=20",
+            "market.group path",
+        ),
+        ("UPDATE types SET group_id=999 WHERE type_id=34", "relationship"),
+        (
+            "UPDATE dataset_schemas SET schema_hash='invalid' WHERE dataset='types'",
+            "schema",
+        ),
+    ],
+)
+def test_rollback_rejects_invalid_generation(
+    tmp_path: Path, statement: str, message: str
+) -> None:
+    """Keep the current generation active when retained content is invalid."""
+    settings = get_settings(tmp_path)
+    first = import_release(settings, source=Source())
+    second = import_release(settings, source=Source())
+    first.database.chmod(0o644)
+    with sqlite3.connect(first.database) as connection:
+        connection.execute(statement)
+
+    with pytest.raises(ValueError, match=message):
+        rollback_release(settings, generation_id=first.generation_id)
+    with open_static_snapshot(settings) as snapshot:
+        assert snapshot.generation_id == second.generation_id
+
+
+@pytest.mark.parametrize(
     "broken",
     [
         "cycle",
@@ -980,7 +1016,7 @@ def test_validate_missing_catalog_or_generation_does_not_initialize(
 
 
 def test_validate_retained_format_five(tmp_path: Path) -> None:
-    """Validate older retained models without requiring newer datasets."""
+    """Validate and activate older retained models without newer datasets."""
     from pfmsoft.eve_argus.static import validate_generation
 
     settings = get_settings(tmp_path)
@@ -997,6 +1033,10 @@ def test_validate_retained_format_five(tmp_path: Path) -> None:
     assert report.model_version == 5
     assert "typeMaterials" in report.datasets
     assert "blueprints" not in report.datasets
+    import_release(settings, source=Source())
+    rollback_release(settings, generation_id=imported.generation_id)
+    with open_static_snapshot(settings) as snapshot:
+        assert snapshot.generation_id == imported.generation_id
 
 
 def test_prune_retained_generation_preserves_import_report(tmp_path: Path) -> None:

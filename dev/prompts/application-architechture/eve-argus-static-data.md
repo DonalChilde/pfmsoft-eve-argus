@@ -78,6 +78,8 @@ depend on it.
   interrupted reports as failed and lists staged and unregistered entries.
   Recovery preserves those files. Offline pruning removes one explicitly named
   inactive generation and retains its import diagnostics and retired ID.
+- Activation and rollback run retained-generation validation before switching.
+  An invalid generation leaves the current selection unchanged.
 - The embedded Eve-SD `default_tenant` controls import, activation and read
   tenant checks. Another tenant requires matching configuration.
 - All eight supported languages are prepared during import. Query methods

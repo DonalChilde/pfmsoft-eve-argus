@@ -14,6 +14,7 @@ from pfmsoft.eve_argus.settings import EveArgusSettings
 from pfmsoft.eve_argus.static.database import create_database, open_database
 from pfmsoft.eve_argus.static.models import TranslationFallback
 from pfmsoft.eve_argus.static.settings import StaticSettings, validate_tenant
+from pfmsoft.eve_argus.static.validation import validate_generation
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -186,29 +187,8 @@ def list_import_reports(settings: EveArgusSettings) -> tuple[ImportReport, ...]:
 def select_release(settings: EveArgusSettings, *, generation_id: str) -> None:
     """Switch to a verified retained generation during offline maintenance."""
     with maintenance(settings) as paths:
+        validate_generation(settings, generation_id=generation_id)
         with open_database(paths.catalog, read_only=False) as catalog:
-            row = catalog.execute(
-                "SELECT * FROM releases WHERE generation_id = ?", (generation_id,)
-            ).fetchone()
-            if row is None:
-                raise LookupError(f"Unknown static generation: {generation_id}")
-            validate_tenant(settings, tenant=row["tenant"])
-            database = paths.releases / row["database_path"]
-            with open_database(database) as connection:
-                metadata = connection.execute(
-                    "SELECT * FROM release_metadata"
-                ).fetchone()
-                if (
-                    metadata is None
-                    or metadata["source_content_hash"] != row["source_content_hash"]
-                    or metadata["release_id"] != row["release_id"]
-                    or metadata["tenant"] != row["tenant"]
-                ):
-                    raise ValueError(f"Static generation metadata mismatch: {database}")
-                if connection.execute("PRAGMA quick_check").fetchone()[0] != "ok":
-                    raise ValueError(
-                        f"Static database integrity check failed: {database}"
-                    )
             catalog.execute(
                 "INSERT INTO active_release VALUES (1, ?) "
                 "ON CONFLICT(singleton) DO UPDATE SET "
