@@ -14,6 +14,12 @@ Recent completed steps include:
 
 | Commit | Completed step |
 | --- | --- |
+| `ffef7b6` | Record failed imports for numeric overflow |
+| `6acdfa2` | Correct interrupted import report source type |
+| `52a47b9` | Explicit offline Argus catalog initialization |
+| `6925d98` | Opt-in active-generation schema preflight |
+| `48674b6` | Compare imports with active retained schemas |
+| `15b4c35` | Reserve `Record` for top-level dataset models |
 | `adb9d6d` | Opt-in scrapmetal reports |
 | `2e714fa` | Complete blueprint dataset, release format 6 |
 | `2ab883a` | Opt-in market-history selection |
@@ -32,10 +38,17 @@ The types-export, map-dataset, price-summary, history-summary, planetary
 operations, market-order file-selection, hub-trades, station-trades,
 corporation-blueprint, corporation-jobs and scrapmetal slices are complete.
 Format-6 imports also include industry activities, type materials and blueprints.
-Market-history selection and industry reports support opt-in Argus paths. Audit
-the remaining legacy integration and lifecycle operations before selecting the
-next migration. Keep the legacy path available during migration. Commit verified
-steps and update this record.
+Market-history selection and industry reports support opt-in Argus paths.
+Legacy remains the default. The remaining work includes coordinated default
+caller cutover, removing generated-model and private static-module dependencies,
+and consolidating legacy lifecycle commands. Keep the legacy path available
+until its callers and dynamic-resource coordination have migrated. Commit
+verified steps and update this record.
+
+An active schema difference stops import, even when the candidate matches the
+packaged baseline. This follows the current comparison policy but can block an
+application-supported schema upgrade. Decide a reviewed migration procedure
+before changing that policy or removing the old generation.
 
 Inspect each remaining caller before choosing its dataset scope. Do not remove
 the old snapshot or its dynamic-resource coordination while callers still
@@ -58,7 +71,7 @@ depend on it.
   pinned raw source reads and advisory schema checks.
 - [`cli/export/types.py`](../../../src/pfmsoft/eve_argus/cli/export/types.py) and
   [`cli/export/market_groups.py`](../../../src/pfmsoft/eve_argus/cli/export/market_groups.py):
-  the next caller and the completed opt-in migration pattern.
+  completed opt-in export migration patterns.
 - [`static tests`](../../../tests/pfmsoft/eve_argus/static),
   [`static CLI tests`](../../../tests/pfmsoft/eve_argus/test_cli_argus_static.py)
   and [`types export tests`](../../../tests/pfmsoft/eve_argus/test_cli_export_types.py):
@@ -126,7 +139,7 @@ depend on it.
   baseline and active results; either confirmed difference exits nonzero.
 - `static init --argus-static --offline` initializes an empty Argus catalog
   without replacement. The existing `static init` remains the legacy default.
-- `export market-groups --argus-static` is temporary. Legacy export remains the
+- The `--argus-static` migration flags are temporary. Legacy callers remain the
   default until migration is complete.
 
 #### Validation and environment
@@ -136,7 +149,7 @@ installing or synchronizing dependencies. `PROJECT-OVERVIEW.md` was absent in
 this session; use the repository instructions, manifest and maintained source.
 Keep temporary files in `dev/tmp`. Do not push.
 
-The last maintained regression run passed **1,485 tests**:
+The last maintained regression run passed **1,536 tests**:
 
 ```bash
 uv run --no-sync pytest -q \

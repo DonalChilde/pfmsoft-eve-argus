@@ -19,12 +19,12 @@ from pfmsoft.eve_argus.static import (
     Blueprint_Skill,
     TypeMaterials_Material,
     TypeMaterials_RandomizedMaterial,
+    rollback_release,
 )
 from pfmsoft.eve_argus.static.catalog import (
     import_report,
     list_import_reports,
     maintenance,
-    rollback_release,
     select_release,
 )
 from pfmsoft.eve_argus.static.database import open_database

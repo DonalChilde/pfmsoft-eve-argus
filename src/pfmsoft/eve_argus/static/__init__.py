@@ -16,6 +16,7 @@ from pfmsoft.eve_argus.static.catalog import (
     list_import_reports,
     prune_generation,
     recover_imports,
+    rollback_release,
     select_release,
 )
 from pfmsoft.eve_argus.static.importer import ReleaseSource, import_release
@@ -118,6 +119,7 @@ __all__ = [
     "open_static_snapshot",
     "prune_generation",
     "recover_imports",
+    "rollback_release",
     "select_release",
     "validate_generation",
 ]

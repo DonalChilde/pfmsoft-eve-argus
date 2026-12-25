@@ -111,6 +111,8 @@ relationships, schema hashes, translations and derived market paths. It does
 not authenticate the source data or switch generations. Activation runs the
 same checks before switching and leaves the current generation active if any
 check fails. It requires an existing catalog and does not initialize one.
+Python callers can use `select_release()` or `rollback_release()` with an
+explicit generation ID during offline maintenance.
 Snapshot reads validate derived market paths before using them and reject
 missing required translations instead of returning partial records or paths.
 Pruning removes exactly one inactive generation. It preserves import diagnostics
