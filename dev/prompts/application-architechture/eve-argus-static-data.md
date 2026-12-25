@@ -14,6 +14,9 @@ Recent completed steps include:
 
 | Commit | Completed step |
 | --- | --- |
+| `812e48c` | Report unavailable downloaded datasets through the source contract |
+| `8bcc72d` | Isolate legacy Eve-SD source error compatibility |
+| `ee8b6cf` | Add a source-neutral missing-dataset contract |
 | `c0ecdb8` | Protect downloaded schema cache from caller mutation |
 | `49adb20` | Retry and report HTTP protocol failures during direct download |
 | `81aad1e` | Keep opened snapshot provenance immutable |
@@ -93,10 +96,24 @@ legacy path, its derived cache and dynamic-database lock while any callers or
 lifecycle commands still use them. Preserve history selection's legacy
 membership validation until then. Commit verified steps and update this record.
 
-Next, review the Eve-SD exceptions still used by the source protocol, importer
-and schema preflight. Isolate legacy-specific error handling without breaking
-existing source adapters, missing-schema diagnostics, failed-import reports or
-cleanup errors. Keep direct-download and existing-database imports working.
+The source protocol and `SourceDatasetNotFoundError` now live in
+`static.release_source`. Existing imports of `ReleaseSource` from the importer
+remain compatible. Import and preflight accept both the neutral error and the
+legacy Eve-SD missing-dataset error. Legacy exception compatibility is isolated
+in `static._legacy_source_errors`; it remains necessary while existing adapters
+and custom sources can raise Eve-SD errors. Import failures and cleanup failures
+remain visible together.
+
+The downloaded source reports datasets outside its supported subset as
+unavailable through the neutral contract. Default Python schema preflight can
+therefore compare all supported schemas without downloading changelog records.
+The CLI's remote preflight still explicitly skips changelog checks.
+
+Next, review the remaining legacy-only generated-model and private static
+module dependencies in application and CLI adapters. Isolate them in small
+verified steps without changing the explicit legacy behavior or removing its
+lifecycle lock and derived cache. Keep both direct-download and existing-source
+imports working.
 
 Static import, validation and snapshot path reads now share market-path logic
 without loading the legacy generated-model adapter. The temporary Argus
@@ -126,8 +143,8 @@ legacy snapshot loading is isolated in `_legacy_history_selection.py`.
 Reports share legacy type and region-name readers instead of duplicating
 generated-model conversion.
 
-The maintained suite passed 1,682 tests after source and snapshot hardening.
-It excludes
+The maintained suite passed 1,689 tests after the downloaded-source preflight
+correction. It excludes
 `tests/test_market_order_summary_performance_proof.py`, whose historical proof
 module is absent. Project-wide Ruff reports 28 existing issues in unrelated
 files; project-wide format check reports an existing Python example in this
