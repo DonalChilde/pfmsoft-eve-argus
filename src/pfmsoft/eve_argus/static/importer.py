@@ -19,6 +19,7 @@ from pfmsoft.eve_argus.static.catalog import (
     write_report,
 )
 from pfmsoft.eve_argus.static.database import create_database, open_database
+from pfmsoft.eve_argus.static.derived_market_groups import market_group_id_paths
 from pfmsoft.eve_argus.static.localization import prepare_translations
 from pfmsoft.eve_argus.static.metadata import (
     SUPPORTED_DATASETS,
@@ -559,24 +560,10 @@ def _derive_paths(connection: sqlite3.Connection) -> None:
         row["market_group_id"]: row["parent_group_id"]
         for row in connection.execute("SELECT * FROM market_groups")
     }
-    for group_id in parents:
-        path: list[int] = []
-        seen: set[int] = set()
-        current = group_id
-        while current is not None:
-            if current in seen:
-                raise ValueError(f"Market-group cycle at {current}")
-            if current not in parents:
-                raise ValueError(f"Missing market-group parent {current}")
-            seen.add(current)
-            path.append(current)
-            current = parents[current]
+    for group_id, path in market_group_id_paths(parents).items():
         connection.executemany(
             "INSERT INTO market_group_paths VALUES (?, ?, ?)",
-            [
-                (group_id, position, ancestor)
-                for position, ancestor in enumerate(reversed(path))
-            ],
+            [(group_id, position, ancestor) for position, ancestor in enumerate(path)],
         )
 
 

@@ -185,6 +185,30 @@ def test_recover_reports_interrupted_attempts_offline(tmp_path: Path) -> None:
     assert staged.is_file()
 
 
+def test_validate_reports_generation_without_activation(tmp_path: Path) -> None:
+    """Validate an explicit retained generation and return its verified identity."""
+    from pfmsoft.eve_argus.static import import_release
+
+    settings = get_settings(tmp_path)
+    first = import_release(settings, source=_source())
+    second = import_release(settings, source=_source(name="Other"))
+    before = first.database.read_bytes()
+    runner = CliRunner()
+    result = runner.invoke(
+        app,
+        ["static", "validate", "--generation", first.generation_id],
+        obj={SETTINGS_KEY: settings},
+    )
+    assert result.exit_code == 0, result.output
+    report = json.loads(result.stdout)
+    assert report["generation_id"] == first.generation_id
+    assert report["model_version"] == 6
+    assert "blueprints" in report["datasets"]
+    assert first.database.read_bytes() == before
+    state = runner.invoke(app, ["static", "state"], obj={SETTINGS_KEY: settings})
+    assert json.loads(state.stdout)["generation_id"] == second.generation_id
+
+
 @pytest.mark.parametrize("command", ["generations", "state", "import-reports"])
 def test_missing_catalog_reads_never_initialize(tmp_path: Path, command: str) -> None:
     """Report missing catalog storage on stderr with no success-shaped output."""

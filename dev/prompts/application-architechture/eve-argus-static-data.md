@@ -127,6 +127,14 @@ completion issue.
 
 ### Implementation progress
 
+**2026-12-25: retained-generation validation implemented.** The CLI
+`static validate --generation GENERATION_ID` and Python `validate_generation()`
+check the catalog identity, SQLite integrity and relationships, model and
+derivation versions, retained schema hashes, complete translations and
+derived market paths. Validation is read-only and does not authenticate source
+data or change the active generation. Retained format-5 generations remain
+supported.
+
 **2026-12-25: interrupted-import recovery implemented.** The offline
 `static recover --offline` command and `recover_imports()` mark unfinished
 attempts as failed, list staging and unregistered release entries, and preserve

@@ -913,6 +913,91 @@ def test_recovery_failure_preserves_interrupted_status(
     assert import_report(settings, import_id="unfinished").status == "in_progress"
 
 
+@pytest.mark.parametrize(
+    ("damage", "message"),
+    [
+        ("metadata", "metadata"),
+        ("foreign-key", "relationship"),
+        ("path", "market.group path"),
+        ("translation", "translation"),
+        ("schema", "schema"),
+    ],
+)
+def test_validate_generation_detects_corruption(
+    tmp_path: Path, damage: str, message: str
+) -> None:
+    """Validation detects corrupt generation content without changing activation."""
+    from pfmsoft.eve_argus.static import validate_generation
+
+    settings = get_settings(tmp_path)
+    imported = import_release(settings, source=Source())
+    valid = validate_generation(settings, generation_id=imported.generation_id)
+    assert valid.generation_id == imported.generation_id
+    assert valid.release_id == imported.source_release_id
+    assert valid.model_version == 6
+    assert "blueprints" in valid.datasets
+    imported.database.chmod(0o644)
+    with sqlite3.connect(imported.database) as connection:
+        if damage == "metadata":
+            connection.execute("UPDATE release_metadata SET build_number=999")
+        elif damage == "foreign-key":
+            connection.execute("UPDATE types SET group_id=999 WHERE type_id=34")
+        elif damage == "path":
+            connection.execute(
+                "DELETE FROM market_group_paths WHERE market_group_id=20"
+            )
+        elif damage == "translation":
+            connection.execute(
+                "DELETE FROM type_translations WHERE type_id=34 AND language='de'"
+            )
+        else:
+            connection.execute(
+                "UPDATE dataset_schemas SET schema_hash='invalid' WHERE dataset='types'"
+            )
+    with pytest.raises(ValueError, match=message):
+        validate_generation(settings, generation_id=imported.generation_id)
+    with open_database(StaticSettings.from_application(settings).catalog) as catalog:
+        assert (
+            catalog.execute("SELECT generation_id FROM active_release").fetchone()[0]
+            == imported.generation_id
+        )
+
+
+def test_validate_missing_catalog_or_generation_does_not_initialize(
+    tmp_path: Path,
+) -> None:
+    """Validation never creates storage or accepts an unknown generation."""
+    from pfmsoft.eve_argus.static import validate_generation
+
+    settings = get_settings(tmp_path)
+    with pytest.raises((LookupError, sqlite3.Error)):
+        validate_generation(settings, generation_id="missing")
+    assert not StaticSettings.from_application(settings).root.exists()
+    import_release(settings, source=Source())
+    with pytest.raises(LookupError, match="missing"):
+        validate_generation(settings, generation_id="missing")
+
+
+def test_validate_retained_format_five(tmp_path: Path) -> None:
+    """Validate older retained models without requiring newer datasets."""
+    from pfmsoft.eve_argus.static import validate_generation
+
+    settings = get_settings(tmp_path)
+    imported = import_release(settings, source=Source())
+    imported.database.chmod(0o644)
+    with sqlite3.connect(imported.database) as connection:
+        connection.executescript(
+            "DROP TABLE blueprint_materials; DROP TABLE blueprint_products;"
+            "DROP TABLE blueprint_skills; DROP TABLE blueprint_activities;"
+            "DROP TABLE blueprints; DELETE FROM dataset_schemas WHERE dataset='blueprints';"
+            "UPDATE release_metadata SET model_version=5; PRAGMA user_version=5;"
+        )
+    report = validate_generation(settings, generation_id=imported.generation_id)
+    assert report.model_version == 5
+    assert "typeMaterials" in report.datasets
+    assert "blueprints" not in report.datasets
+
+
 def test_import_rejects_a_different_tenant(tmp_path: Path) -> None:
     """Never publish another tenant's data into the configured application."""
     settings = get_settings(tmp_path)

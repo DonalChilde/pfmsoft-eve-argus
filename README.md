@@ -83,6 +83,7 @@ uv run eve-argus static generations
 uv run eve-argus static state
 uv run eve-argus static import-reports
 uv run eve-argus static import-reports --import-id IMPORT_ID
+uv run eve-argus static validate --generation GENERATION_ID
 uv run eve-argus static activate --generation GENERATION_ID --offline
 uv run eve-argus static recover --offline
 ```
@@ -92,6 +93,9 @@ import, activation or recovery. These commands do not synchronize or mutate
 the Eve-SD source database. Read commands do not initialize a missing catalog.
 Recovery marks interrupted imports as failed and lists staged and unregistered
 entries for inspection. It does not remove, register or activate files.
+Validation checks a retained generation's identity, SQLite integrity and
+relationships, schema hashes, translations and derived market paths. It does
+not authenticate the source data or switch generations.
 
 Imports, activation and snapshot reads require the tenant configured by the
 embedded Eve-SD `default_tenant`. Configure that tenant before importing another

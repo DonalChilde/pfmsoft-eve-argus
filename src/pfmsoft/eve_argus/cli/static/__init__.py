@@ -34,6 +34,7 @@ from pfmsoft.eve_argus.static import (
     open_release_source,
     recover_imports,
     select_release,
+    validate_generation,
 )
 
 app = typer.Typer(
@@ -358,6 +359,24 @@ def recover(
         _require_offline(offline)
         write_json(
             recover_imports(get_eve_argus_settings_from_context(ctx)), indent=indent
+        )
+
+
+@app.command()
+def validate(
+    ctx: typer.Context,
+    generation: Annotated[
+        str, typer.Option("--generation", help="Retained Argus generation to validate.")
+    ],
+    indent: IndentOption = DEFAULT_INDENT,
+) -> None:
+    """Check a retained Argus generation without switching or changing it."""
+    with report_errors():
+        write_json(
+            validate_generation(
+                get_eve_argus_settings_from_context(ctx), generation_id=generation
+            ),
+            indent=indent,
         )
 
 

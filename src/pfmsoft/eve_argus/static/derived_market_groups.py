@@ -36,6 +36,27 @@ class DerivedMarketGroup:
     type_ids: tuple[int, ...]
 
 
+def market_group_id_paths(
+    parents: Mapping[int, int | None],
+) -> dict[int, tuple[int, ...]]:
+    """Derive complete root-to-leaf ID paths, rejecting missing parents and cycles."""
+    paths: dict[int, tuple[int, ...]] = {}
+    for group_id in parents:
+        path: list[int] = []
+        seen: set[int] = set()
+        current: int | None = group_id
+        while current is not None:
+            if current in seen:
+                raise ValueError(f"Market-group cycle at {current}")
+            if current not in parents:
+                raise ValueError(f"Missing market-group parent {current}")
+            seen.add(current)
+            path.append(current)
+            current = parents[current]
+        paths[group_id] = tuple(reversed(path))
+    return paths
+
+
 def argus_market_paths(
     snapshot: ArgusSnapshot, *, types: Mapping[int, TypeRecord] | None = None
 ) -> dict[int, DerivedMarketGroup]:
