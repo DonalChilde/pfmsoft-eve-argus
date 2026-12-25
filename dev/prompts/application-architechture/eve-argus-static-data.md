@@ -28,10 +28,10 @@ Atomic publication and persistent failure reports were completed earlier in
 
 The types-export, map-dataset, price-summary, history-summary, planetary
 operations, market-order file-selection, hub-trades, station-trades,
-corporation-blueprint and corporation-jobs slices are complete. Format-5
-imports also include industry activities and type materials. Next migrate the
-scrapmetal reports. Keep the legacy path available during migration. Commit
-verified steps and update this record.
+corporation-blueprint, corporation-jobs and scrapmetal slices are complete.
+Format-5 imports also include industry activities and type materials. Inspect
+the remaining callers and select the next bounded migration. Keep the legacy
+path available during migration. Commit verified steps and update this record.
 
 Inspect each remaining caller before choosing its dataset scope. Do not remove
 the old snapshot or its dynamic-resource coordination while callers still
@@ -124,6 +124,14 @@ This handoff requests continued development, not another investigation of that
 completion issue.
 
 ### Implementation progress
+
+**2026-12-25: scrapmetal reports migrated behind an opt-in flag.** The CLI
+`reports scrapmetal --argus-static` and Python
+`collect_scrapmetal_reports(..., argus_static=True)` use localized Argus types,
+fixed type materials and market paths from one generation. Randomized
+materials remain excluded from calculations. History is still optional. The
+legacy path remains the default; the Argus path does not fall back or take
+the legacy lifecycle write lock. Formats 1 through 4 need a new import.
 
 **2026-12-25: type materials dataset implemented.** Format-5 generations store
 ordered fixed and randomized materials, including the distinction between an

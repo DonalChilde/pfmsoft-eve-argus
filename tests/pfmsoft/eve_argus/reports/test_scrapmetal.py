@@ -859,6 +859,120 @@ def test_scrapmetal_api_collects_deals_and_price_points(
     )
 
 
+@pytest.mark.parametrize("with_history", [False, True])
+def test_argus_scrapmetal_matches_legacy_without_write_lock(
+    environment: Environment,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    with_history: bool,
+) -> None:
+    """Keep deal calculations and price points pinned to one Argus generation."""
+    from pfmsoft.eve_argus.application.scrapmetal import (
+        ScrapmetalEvent,
+        ScrapmetalStarted,
+        collect_scrapmetal_reports,
+    )
+    from pfmsoft.eve_argus.static import import_release
+    from pfmsoft.eve_argus.static.metadata import supported_schemas
+    from pfmsoft.eve_argus.static.source import SdeReleaseSource
+
+    save_orders(environment)
+    if with_history:
+        save_history(environment)
+    legacy = collect_scrapmetal_reports(
+        environment.settings, options=OPTIONS, generated_at=GENERATED
+    )
+    assert isinstance(environment.settings, Mock)
+    environment.settings.language = "en"
+    datasets = static_datasets()
+    gun_materials = next(
+        row for row in datasets["typeMaterials"][1] if row["typeID"] == 100
+    )
+    gun_materials["randomizedMaterials"] = [
+        {"materialTypeID": 36, "quantityMin": 50, "quantityMax": 100}
+    ]
+    for dataset in ("types", "marketGroups"):
+        for item in datasets[dataset][1]:
+            names = item["name"]
+            assert isinstance(names, dict)
+            names["de"] = f"DE {names['en']}"
+    source = Mock(spec=SdeReleaseSource)
+    source.release_id = "argus-release"
+    source.build_number = 1
+    source.tenant = "tranquility"
+    source.schema.side_effect = supported_schemas().__getitem__
+    source.records.side_effect = {
+        "categories": [
+            {"categoryID": 1, "name": {"en": "Category"}, "published": True}
+        ],
+        "groups": [{"groupID": 1, "categoryID": 1, "name": {"en": "Group"}}],
+        "metaGroups": [],
+        "marketGroups": datasets["marketGroups"][1],
+        "types": datasets["types"][1],
+        "typeMaterials": datasets["typeMaterials"][1],
+        "industryActivities": [],
+        "mapRegions": [],
+        "mapSolarSystems": [],
+    }.__getitem__
+    import_release(environment.settings, source=source)
+    legacy_open = Mock(side_effect=AssertionError("Legacy source must not be opened"))
+    monkeypatch.setattr(
+        "pfmsoft.eve_argus.application.scrapmetal.open_snapshot", legacy_open
+    )
+
+    def event_callback(event: ScrapmetalEvent) -> None:
+        if isinstance(event, ScrapmetalStarted):
+            with closing(
+                sqlite3.connect(environment.dynamic_path, timeout=0)
+            ) as writer:
+                writer.execute("BEGIN IMMEDIATE")
+                writer.rollback()
+
+    result = collect_scrapmetal_reports(
+        environment.settings,
+        options=OPTIONS,
+        generated_at=GENERATED,
+        on_event=event_callback,
+        argus_static=True,
+    )
+    assert result.history_available == legacy.history_available
+    assert result.deals == tuple(
+        replace(report, static_release_id="argus-release") for report in legacy.deals
+    )
+    assert result.price_points == replace(
+        legacy.price_points, static_release_id="argus-release"
+    )
+    environment.settings.language = "de"
+    output = tmp_path / "argus-scrapmetal"
+    cli = invoke(environment, output, "--argus-static", "--quiet")
+    assert cli.exit_code == 0, (cli.output, cli.exception)
+    deals = json.loads(next(output.glob("scrapmetal-deals-Jita-*.json")).read_text())
+    prices = json.loads(next(output.glob("scrapmetal-price-points-*.json")).read_text())
+    assert deals["static_release_id"] == prices["static_release_id"] == "argus-release"
+    assert any(row["type_name"] == "DE Scrap | Gun" for row in deals["records"])
+    assert any(row["type_name"] == "DE Scrap | Gun" for row in prices["records"])
+    if not with_history:
+        assert "history database not found" in cli.output
+    legacy_open.assert_not_called()
+
+
+def test_cli_missing_argus_scrapmetal_never_falls_back(
+    environment: Environment, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep a missing catalog visible when quiet and do not write files."""
+    save_orders(environment)
+    legacy = Mock(side_effect=AssertionError("Legacy source must not be opened"))
+    monkeypatch.setattr(
+        "pfmsoft.eve_argus.application.scrapmetal.open_snapshot", legacy
+    )
+    output = tmp_path / "missing-scrapmetal"
+    result = invoke(environment, output, "--argus-static", "--quiet")
+    assert result.exit_code == 1
+    assert "Static catalog" in result.output
+    assert not output.exists()
+    legacy.assert_not_called()
+
+
 def test_scrapmetal_preflight_failure_skips_books_and_releases_lock(
     environment: Environment, monkeypatch: pytest.MonkeyPatch
 ) -> None:

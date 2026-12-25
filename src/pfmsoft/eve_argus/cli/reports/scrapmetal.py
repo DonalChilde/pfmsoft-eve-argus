@@ -63,6 +63,13 @@ def scrapmetal(
         bool,
         typer.Option("--quiet", help="Suppress progress, not errors or data warnings."),
     ] = False,
+    argus_static: Annotated[
+        bool,
+        typer.Option(
+            "--argus-static",
+            help="Read the active Argus generation; never fall back to Eve-SD.",
+        ),
+    ] = False,
     yield_percent: Annotated[
         float, _percent_option("Reprocessing yield percent.")
     ] = 55.0,
@@ -111,8 +118,16 @@ def scrapmetal(
             options=options,
             messenger=Console(stderr=True, quiet=quiet),
             errors=errors,
+            argus_static=argus_static,
         )
-    except (OSError, sqlite3.Error, SdeError, ValueError) as error:
+    except (
+        OSError,
+        sqlite3.Error,
+        SdeError,
+        ValueError,
+        LookupError,
+        RuntimeError,
+    ) as error:
         logger.error("Scrapmetal report failed: %s", error)
         errors.print(f"Error: {error}", markup=False, soft_wrap=True)
         raise typer.Exit(code=1) from error
@@ -208,6 +223,7 @@ def _generate_reports(
     options: ScrapmetalOptions,
     messenger: Console,
     errors: Console,
+    argus_static: bool,
 ) -> None:
     """Preflight every hub, render all outputs, then write without refreshing data."""
     if destination.exists() and not destination.is_dir():
@@ -268,7 +284,11 @@ def _generate_reports(
             )
 
     result = collect_scrapmetal_reports(
-        settings, options=options, generated_at=generated_at, on_event=report_progress
+        settings,
+        options=options,
+        generated_at=generated_at,
+        on_event=report_progress,
+        argus_static=argus_static,
     )
     if result.history_available:
         for source in result.price_points.hubs:
