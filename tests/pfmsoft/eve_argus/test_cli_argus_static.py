@@ -206,7 +206,22 @@ def test_static_source_options_are_available_across_commands(
 
 @pytest.mark.parametrize(
     "command",
-    [("static", "init"), ("export", "types", "--to", "unused")],
+    [
+        ("static", "init"),
+        ("export", "types", "--to", "unused"),
+        ("export", "market-groups", "--to", "unused"),
+        ("fetch", "market-orders"),
+        ("fetch", "market-history"),
+        ("reports", "price-summaries", "--to", "unused"),
+        ("reports", "history-summary", "--to", "unused"),
+        ("reports", "planetary-operations", "--to", "unused"),
+        ("reports", "hub-trades", "--to", "unused"),
+        ("reports", "station-trades", "--to", "unused"),
+        ("reports", "scrapmetal", "--to", "unused"),
+        ("reports", "industry", "--to", "unused", "--system-id", "1"),
+        ("reports", "corporation-blueprints", "--to", "unused"),
+        ("reports", "corporation-jobs", "--to", "unused"),
+    ],
 )
 @pytest.mark.parametrize(
     "flags",
