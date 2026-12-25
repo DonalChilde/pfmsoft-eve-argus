@@ -170,11 +170,22 @@ def _argus_rows(
     categories = snapshot.categories(language=language)
     meta_groups = snapshot.meta_groups(language=language)
     market_groups = snapshot.market_groups(language=language)
-    paths = {
-        group_id: snapshot.market_group_path(group_id, language=language)[1]
-        for group_id in {record.market_group_id for record in types.values()}
-        if group_id is not None and group_id in market_groups
+    group_ids = {
+        record.market_group_id
+        for record in types.values()
+        if record.market_group_id is not None
+        and record.market_group_id in market_groups
     }
+    paths = (
+        {
+            group_id: path_names
+            for group_id, (_, path_names) in snapshot.market_group_paths(
+                group_ids=group_ids, language=language
+            ).items()
+        }
+        if group_ids
+        else {}
+    )
     return [
         _build_argus_row(
             record=record,

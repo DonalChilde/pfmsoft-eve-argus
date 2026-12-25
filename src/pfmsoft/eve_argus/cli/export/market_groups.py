@@ -106,12 +106,14 @@ def _export_market_groups(
         with open_static_snapshot(settings) as argus_snapshot:
             release_id = argus_snapshot.release_id
             dataset: dict[int, _ExportMarketGroup] = {}
-            for group_id, record in argus_snapshot.market_groups(
-                language=language
-            ).items():
-                path_ids, path_names = argus_snapshot.market_group_path(
-                    group_id, language=language
-                )
+            groups = argus_snapshot.market_groups(language=language)
+            paths = (
+                argus_snapshot.market_group_paths(group_ids=groups, language=language)
+                if groups
+                else {}
+            )
+            for group_id, record in groups.items():
+                path_ids, path_names = paths[group_id]
                 dataset[group_id] = _ExportMarketGroup(
                     market_group_id=group_id,
                     description=(

@@ -187,6 +187,40 @@ assert dataset["9"]["types"] == [587]
     )
 
 
+def test_argus_export_reads_paths_in_one_batch(
+    argus_settings: EveArgusSettings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Export multiple groups with a single localized path query."""
+    statements: list[str] = []
+    with open_static_snapshot(argus_settings) as snapshot:
+        snapshot._connection.set_trace_callback(statements.append)
+        monkeypatch.setattr(
+            "pfmsoft.eve_argus.cli.export.market_groups.open_static_snapshot",
+            lambda settings: nullcontext(snapshot),
+        )
+        result = CliRunner().invoke(
+            app,
+            [
+                "export",
+                "market-groups",
+                "--argus-static",
+                "--language",
+                "de",
+                "--to",
+                str(tmp_path / "batch"),
+            ],
+            obj={SETTINGS_KEY: argus_settings},
+        )
+        assert result.exit_code == 0, result.output
+    queries = [
+        statement
+        for statement in statements
+        if "FROM market_group_paths p LEFT JOIN market_group_translations l"
+        in statement
+    ]
+    assert len(queries) == 1
+
+
 def test_argus_export_does_not_fall_back_when_catalog_is_missing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

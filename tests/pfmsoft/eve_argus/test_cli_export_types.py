@@ -23,6 +23,7 @@ from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings, get_setti
 from pfmsoft.eve_argus.static.derived_market_groups import DerivedMarketGroup
 from pfmsoft.eve_argus.static.importer import import_release
 from pfmsoft.eve_argus.static.metadata import supported_schemas
+from pfmsoft.eve_argus.static.read_snapshot import open_static_snapshot
 from pfmsoft.eve_argus.static.snapshot import StaticSnapshot
 from pfmsoft.eve_argus.static.source import SdeReleaseSource
 
@@ -237,6 +238,56 @@ assert rows[0]["market_group_path"] == "Schiffe/Fregatten"
 """,
         str(tmp_path),
     )
+
+
+def test_argus_types_export_reads_paths_in_one_batch(
+    argus_settings: EveArgusSettings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Resolve multiple types' market paths with one localized query."""
+    statements: list[str] = []
+    with open_static_snapshot(argus_settings) as snapshot:
+        original = snapshot.types()[11]
+        types = {
+            11: original,
+            14: replace(original, type_id=14, market_group_id=10),
+        }
+        monkeypatch.setattr(
+            type(snapshot), "types", lambda self, *, published, language: types
+        )
+        snapshot._connection.set_trace_callback(statements.append)
+        monkeypatch.setattr(
+            "pfmsoft.eve_argus.cli.export.types.open_static_snapshot",
+            lambda settings: nullcontext(snapshot),
+        )
+        destination = tmp_path / "batch"
+        result = CliRunner().invoke(
+            app,
+            [
+                "export",
+                "types",
+                "--argus-static",
+                "--language",
+                "de",
+                "--to",
+                str(destination),
+            ],
+            obj={SETTINGS_KEY: argus_settings},
+        )
+        assert result.exit_code == 0, result.output
+    with (destination / f"types-release-{RELEASE}.csv").open(
+        encoding="utf-8", newline=""
+    ) as stream:
+        assert [row["market_group_path"] for row in csv.DictReader(stream)] == [
+            "Schiffe/Fregatten",
+            "Schiffe",
+        ]
+    queries = [
+        statement
+        for statement in statements
+        if "FROM market_group_paths p LEFT JOIN market_group_translations l"
+        in statement
+    ]
+    assert len(queries) == 1
 
 
 def test_types_language_requires_argus_static(
