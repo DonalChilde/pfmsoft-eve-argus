@@ -721,6 +721,7 @@ def test_planetary_operations_argus_static_uses_one_generation(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     grouped: bool,
+    run_without_legacy_static: Callable[..., None],
 ) -> None:
     """Use native localized paths in all PI reports without the legacy adapter."""
     from pfmsoft.eve_argus.static import import_release
@@ -773,10 +774,29 @@ def test_planetary_operations_argus_static_uses_one_generation(
         "blueprints": [],
     }.__getitem__
     import_release(environment.settings, source=source)
-    legacy = Mock(side_effect=AssertionError("Legacy source must not be opened"))
-    monkeypatch.setattr(
-        "pfmsoft.eve_argus.application.planetary_operations.open_snapshot", legacy
+    run_without_legacy_static(
+        """
+from pathlib import Path
+from unittest.mock import Mock
+
+from pfmsoft.eve_argus.application.planetary_operations import collect_planetary_operations
+from pfmsoft.eve_argus.settings import EveArgusSettings, get_settings
+
+settings = Mock(spec=EveArgusSettings, language="de")
+settings.application_directory = Path(sys.argv[1])
+settings.argus_dynamic_database = Path(sys.argv[2])
+settings.market_history_database = Path(sys.argv[3])
+settings.eve_link_settings = get_settings(settings.application_directory).eve_link_settings
+report = collect_planetary_operations(settings, argus_static=True)
+assert report.jita.static_release_id == "argus-release"
+assert next(row for row in report.jita.records if row.type_id == 2393).type_name.startswith("DE ")
+""",
+        str(environment.settings.application_directory),
+        str(environment.dynamic_path),
+        str(tmp_path / "missing-history.sqlite"),
     )
+    legacy = Mock(side_effect=AssertionError("Legacy source must not be opened"))
+    monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", legacy)
     output = tmp_path / "argus-pi.html"
     result = CliRunner().invoke(
         app,
@@ -815,9 +835,7 @@ def test_planetary_operations_missing_argus_never_falls_back(
     """Keep missing Argus data explicit and leave output untouched."""
     save(environment)
     legacy = Mock(side_effect=AssertionError("Legacy source must not be opened"))
-    monkeypatch.setattr(
-        "pfmsoft.eve_argus.application.planetary_operations.open_snapshot", legacy
-    )
+    monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", legacy)
     output = tmp_path / "missing-argus.html"
     result = CliRunner().invoke(
         app,

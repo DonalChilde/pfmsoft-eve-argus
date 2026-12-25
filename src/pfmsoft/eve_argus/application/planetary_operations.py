@@ -8,7 +8,6 @@ from pfmsoft.eve_argus.application.history_summary import read_history_summary_i
 from pfmsoft.eve_argus.dynamic import read as dynamic_read
 from pfmsoft.eve_argus.dynamic.models import BuySellOrders, MarketOrdersDataset
 from pfmsoft.eve_argus.dynamic.order_summary import calculate_dataset_summaries
-from pfmsoft.eve_argus.eve_sde_msgspec import converters
 from pfmsoft.eve_argus.helpers.connection_helpers import db_connection_manager
 from pfmsoft.eve_argus.pi.catalog import load_catalog
 from pfmsoft.eve_argus.reports.history_summary import (
@@ -20,7 +19,6 @@ from pfmsoft.eve_argus.reports.pi_operations import PiOperationsReport
 from pfmsoft.eve_argus.reports.price_summaries import collect_price_summaries
 from pfmsoft.eve_argus.settings import EveArgusSettings
 from pfmsoft.eve_argus.static import open_static_snapshot
-from pfmsoft.eve_argus.static.snapshot import open_snapshot
 
 
 def collect_planetary_operations(
@@ -87,6 +85,9 @@ def collect_planetary_operations(
             groups = argus.market_group_paths(group_ids=group_ids) if group_ids else {}
             release_id = argus.release_id
         else:
+            from pfmsoft.eve_argus.eve_sde_msgspec import converters
+            from pfmsoft.eve_argus.static.snapshot import open_snapshot
+
             legacy = stack.enter_context(open_snapshot(settings))
             types = {
                 record.typeID: record
