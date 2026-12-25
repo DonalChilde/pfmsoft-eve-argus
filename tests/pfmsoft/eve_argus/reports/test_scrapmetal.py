@@ -874,7 +874,11 @@ def test_argus_scrapmetal_matches_legacy_without_write_lock(
         ScrapmetalStarted,
         collect_scrapmetal_reports,
     )
-    from pfmsoft.eve_argus.static import TypeRecord, import_release
+    from pfmsoft.eve_argus.static import (
+        TypeMaterialsRecord,
+        TypeRecord,
+        import_release,
+    )
     from pfmsoft.eve_argus.static.metadata import supported_schemas
     from pfmsoft.eve_argus.static.source import SdeReleaseSource
 
@@ -896,6 +900,11 @@ def test_argus_scrapmetal_matches_legacy_without_write_lock(
         isinstance(record, TypeRecord)
         for call in collector.call_args_list
         for record in call.kwargs["types"].values()
+    )
+    assert all(
+        isinstance(record, TypeMaterialsRecord)
+        for call in collector.call_args_list
+        for record in call.kwargs["type_materials"].values()
     )
     assert isinstance(environment.settings, Mock)
     environment.settings.language = "en"
