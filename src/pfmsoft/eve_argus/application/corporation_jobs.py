@@ -26,22 +26,19 @@ from pfmsoft.eve_argus.static import (
     TypeRecord,
     open_static_snapshot,
 )
-from pfmsoft.eve_argus.static.market_paths import (
-    DerivedMarketGroup,
-    LegacyNamedMarketType,
-)
+from pfmsoft.eve_argus.static.market_paths import LegacyNamedMarketType
 
 
 @dataclass(slots=True, kw_only=True, frozen=True)
 class PreparedCorporationJobs:
     """Stored jobs and static records from one pinned release.
 
-    Market groups contain native paths for Argus or derived groups for Eve-SD.
+    Market groups contain root-to-leaf paths for either static source.
     """
 
     jobs: CorporationIndustryJobsDataset
     types: Mapping[int, LegacyNamedMarketType | TypeRecord]
-    market_groups: Mapping[int, DerivedMarketGroup | MarketGroupPath]
+    market_groups: Mapping[int, MarketGroupPath]
     industry_activities: Mapping[int, LegacyIndustryActivity | IndustryActivityRecord]
     static_release_id: str
     language: Language | None = None
@@ -103,7 +100,7 @@ def prepare_corporation_jobs(
             from pfmsoft.eve_argus.eve_sde_msgspec import converters
 
             assert legacy is not None
-            market_groups = legacy.market_groups()
+            market_groups = legacy.market_group_paths()
             types = {}
             for key, record in legacy.records("types", converter=converters.types):
                 if not isinstance(key, int):

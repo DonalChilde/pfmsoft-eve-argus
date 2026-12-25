@@ -726,6 +726,10 @@ def test_argus_corporation_jobs_match_legacy_without_write_lock(
     prepared = operation.prepare_corporation_jobs(
         settings, corporation_id=jobs.corporation_id
     )
+    assert prepared.market_groups == {
+        1: ((1,), ("Blueprints",)),
+        10: ((1, 10), ("Blueprints", "Components")),
+    }
     legacy_report = asyncio.run(
         operation.collect_prepared_corporation_jobs(
             prepared, esi_link=Mock(spec=EveLink), generated_at=clock

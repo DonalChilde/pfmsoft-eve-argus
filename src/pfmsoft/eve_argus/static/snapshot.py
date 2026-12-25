@@ -18,6 +18,7 @@ from pfmsoft.eve_argus.static.market_group_cache import (
     MarketGroupCache,
     open_market_group_cache,
 )
+from pfmsoft.eve_argus.static.models import MarketGroupPath
 
 
 @contextmanager
@@ -88,6 +89,13 @@ class StaticSnapshot:
             raise ValueError(
                 f"{error}. Rebuild derived data using 'eve-argus static sync'."
             ) from error
+
+    def market_group_paths(self) -> dict[int, MarketGroupPath]:
+        """Return the legacy release's paths in the Argus snapshot format."""
+        return {
+            group_id: (group.path_ids, group.path_names)
+            for group_id, group in self.market_groups().items()
+        }
 
 
 @contextmanager

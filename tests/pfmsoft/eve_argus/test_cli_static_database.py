@@ -125,10 +125,12 @@ def test_static_application_lifecycle(
     with open_snapshot(settings) as snapshot:
         assert snapshot.release_id == first.name
         assert snapshot.market_groups()[1].path_names == ("Old",)
+        assert snapshot.market_group_paths() == {1: ((1,), ("Old",))}
     reset_static(settings, source=lambda _: nullcontext(second))
     with open_snapshot(settings) as snapshot:
         assert snapshot.release_id == second.name
         assert snapshot.market_groups()[1].path_names == ("New",)
+        assert snapshot.market_group_paths() == {1: ((1,), ("New",))}
 
 
 def test_static_application_reports_published_release_on_rebuild_failure(

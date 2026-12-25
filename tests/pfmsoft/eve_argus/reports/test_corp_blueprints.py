@@ -685,6 +685,10 @@ def test_blueprint_application_prepares_and_collects(
     snapshot.release_id = RELEASE
     snapshot.records.return_value = list(inputs.types.items())
     snapshot.market_groups.return_value = inputs.groups
+    snapshot.market_group_paths.return_value = {
+        group_id: (group.path_ids, group.path_names)
+        for group_id, group in inputs.groups.items()
+    }
     manager = Mock()
     manager.__enter__ = Mock(return_value=snapshot)
     manager.__exit__ = Mock(return_value=False)
@@ -704,6 +708,10 @@ def test_blueprint_application_prepares_and_collects(
         corporation_id=response.corporation_id,
         on_selected=seen.append,
     )
+    assert prepared.market_groups == {
+        group_id: (group.path_ids, group.path_names)
+        for group_id, group in inputs.groups.items()
+    }
     assert seen == [response]
     assert (
         reader.call_args.kwargs["response_metadata_id"] == response.response_metadata_id
