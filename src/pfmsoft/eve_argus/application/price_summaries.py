@@ -23,7 +23,6 @@ from pfmsoft.eve_argus.reports.price_summaries import (
 )
 from pfmsoft.eve_argus.settings import EveArgusSettings
 from pfmsoft.eve_argus.static import open_static_snapshot
-from pfmsoft.eve_argus.static.market_paths import argus_market_paths
 from pfmsoft.eve_argus.static.snapshot import open_snapshot
 
 
@@ -265,7 +264,14 @@ def collect_regional_price_summaries(
             on_event(PriceSummariesPrepared(sources=sources))
         if argus is not None:
             types = argus.types()
-            market_groups = argus_market_paths(argus, types=types)
+            group_ids = {
+                record.market_group_id
+                for record in types.values()
+                if record.market_group_id is not None
+            }
+            market_groups = (
+                argus.market_group_paths(group_ids=group_ids) if group_ids else {}
+            )
         else:
             assert legacy is not None
             types = {

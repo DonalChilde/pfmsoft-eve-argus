@@ -20,7 +20,6 @@ from pfmsoft.eve_argus.reports.pi_operations import PiOperationsReport
 from pfmsoft.eve_argus.reports.price_summaries import collect_price_summaries
 from pfmsoft.eve_argus.settings import EveArgusSettings
 from pfmsoft.eve_argus.static import open_static_snapshot
-from pfmsoft.eve_argus.static.market_paths import argus_market_paths
 from pfmsoft.eve_argus.static.snapshot import open_snapshot
 
 
@@ -80,7 +79,12 @@ def collect_planetary_operations(
         if argus_static:
             argus = stack.enter_context(open_static_snapshot(settings))
             types = argus.types()
-            groups = argus_market_paths(argus, types=types)
+            group_ids = {
+                record.market_group_id
+                for record in types.values()
+                if record.market_group_id is not None
+            }
+            groups = argus.market_group_paths(group_ids=group_ids) if group_ids else {}
             release_id = argus.release_id
         else:
             legacy = stack.enter_context(open_snapshot(settings))

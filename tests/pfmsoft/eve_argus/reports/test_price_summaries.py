@@ -332,11 +332,19 @@ def argus_environment(environment: Environment) -> Environment:
 def test_price_summaries_argus_static_reads_localized_generation(
     argus_environment: Environment, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Produce region and system reports without opening the legacy snapshot."""
+    """Produce localized reports without the legacy snapshot or path adapter."""
+    from pfmsoft.eve_argus.application import price_summaries
+
     hub = MARKET_HUBS[0]
     legacy = Mock(side_effect=AssertionError("Legacy source must not be opened"))
     monkeypatch.setattr(
         "pfmsoft.eve_argus.application.price_summaries.open_snapshot", legacy
+    )
+    monkeypatch.setattr(
+        price_summaries,
+        "argus_market_paths",
+        Mock(side_effect=AssertionError("Derived-group adapter used")),
+        raising=False,
     )
     destination = tmp_path / "argus-price"
     result = invoke_price_summaries(
@@ -688,10 +696,15 @@ def test_planetary_operations_uses_real_release_snapshot(
     assert any(row["type_id"] == 2393 for row in reports["jita"]["records"])
 
 
+@pytest.mark.parametrize("grouped", [True, False])
 def test_planetary_operations_argus_static_uses_one_generation(
-    environment: Environment, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    environment: Environment,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    grouped: bool,
 ) -> None:
-    """Keep the PI price and history reports pinned to Argus without Eve-SD."""
+    """Use native localized paths in all PI reports without the legacy adapter."""
+    from pfmsoft.eve_argus.application import planetary_operations
     from pfmsoft.eve_argus.static import import_release
     from pfmsoft.eve_argus.static.metadata import supported_schemas
     from pfmsoft.eve_argus.static.source import SdeReleaseSource
@@ -714,13 +727,24 @@ def test_planetary_operations_argus_static_uses_one_generation(
         ],
         "groups": [{"groupID": 1, "categoryID": 1, "name": {"en": "Group"}}],
         "metaGroups": [],
-        "marketGroups": [],
+        "marketGroups": (
+            [
+                {
+                    "marketGroupID": 10,
+                    "name": {"en": "Materials", "de": "Materialien"},
+                    "hasTypes": True,
+                }
+            ]
+            if grouped
+            else []
+        ),
         "types": [
             {
                 "typeID": type_id,
                 "groupID": 1,
                 "name": {"en": material.name, "de": f"DE {material.name}"},
                 "published": True,
+                **({"marketGroupID": 10} if grouped and type_id == 2393 else {}),
             }
             for type_id, material in load_catalog().items()
         ],
@@ -734,6 +758,12 @@ def test_planetary_operations_argus_static_uses_one_generation(
     legacy = Mock(side_effect=AssertionError("Legacy source must not be opened"))
     monkeypatch.setattr(
         "pfmsoft.eve_argus.application.planetary_operations.open_snapshot", legacy
+    )
+    monkeypatch.setattr(
+        planetary_operations,
+        "argus_market_paths",
+        Mock(side_effect=AssertionError("Derived-group adapter used")),
+        raising=False,
     )
     output = tmp_path / "argus-pi.html"
     result = CliRunner().invoke(
@@ -757,6 +787,9 @@ def test_planetary_operations_argus_static_uses_one_generation(
     } == {"argus-release"}
     mineral = next(row for row in reports["jita"]["records"] if row["type_id"] == 2393)
     assert mineral["type_name"].startswith("DE ")
+    for key in ("jita", "forge-prices", "forge-history"):
+        row = next(row for row in reports[key]["records"] if row["type_id"] == 2393)
+        assert row["market_path_names"] == (["Materialien"] if grouped else None)
     assert all(
         row["average_price"] is None for row in reports["forge-history"]["records"]
     )
