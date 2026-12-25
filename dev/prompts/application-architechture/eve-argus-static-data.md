@@ -14,6 +14,17 @@ Recent completed steps include:
 
 | Commit | Completed step |
 | --- | --- |
+| `2adcee1` | Share history selection's blueprint and material candidate logic |
+| `a482770` | Normalize legacy history-selection regions |
+| `440ac52` | Normalize legacy history-selection types |
+| `a06eb51` | Normalize legacy scrapmetal materials |
+| `9c765b5` | Normalize legacy types in trade and scrapmetal reports |
+| `8375087` | Normalize legacy types in summary and planetary reports |
+| `3dc7348` | Normalize corporation types and industry activities |
+| `8f8aa5f` | Use static paths for industry inputs |
+| `46eca1b` | Use static paths for trade and scrapmetal reports |
+| `c2288dd` | Use static paths for summary and planetary reports |
+| `57e367a` | Add legacy path adapter and use it for corporation inputs |
 | `959eaf3` | Verify native market-group import and queries need no legacy cache |
 | `35562a3` | Distinguish JSON Booleans from numbers in schema comparison |
 | `95e897d` | Correct batched market export validation and language overrides |
@@ -52,16 +63,24 @@ and consolidating legacy lifecycle commands. Keep the legacy path available
 until its callers and dynamic-resource coordination have migrated. Commit
 verified steps and update this record.
 
+Next, inspect the remaining legacy snapshot consumers and lifecycle commands.
+Plan their coordinated default cutover before removing the legacy cache or
+its dynamic-database lock. Preserve history selection's legacy membership
+validation until that cutover.
+
 Static import, validation and snapshot path reads now share market-path logic
 without loading the legacy generated-model adapter. The temporary Argus
-report-path adapter has been removed. Legacy reports retain their derived-group
-interface, and the legacy snapshot retains its locking. Snapshots provide a
-batch `market_group_paths()` query for all or selected groups.
+report-path adapter has been removed. Report applications use the same path
+shape for native and legacy data, and the legacy snapshot retains its locking.
+Snapshots provide a batch `market_group_paths()` query for all or selected
+groups.
 Shared path resolution no longer imports the legacy generated-model adapter;
 the legacy module re-exports it for compatibility.
 History and price summary, station and hub trade, corporation blueprint and
-jobs, and scrapmetal collectors no longer import generated Eve-SD models. They
-accept legacy records through structural protocols until the cutover.
+jobs, and scrapmetal collectors no longer import generated Eve-SD models.
+Their applications convert legacy types and scrapmetal materials to Argus
+records. The collectors still accept legacy records through structural
+protocols until the cutover.
 The history-summary, price-summary, planetary-operations, station-trades,
 hub-trades, scrapmetal, corporation-blueprints, corporation-jobs,
 market-history-selection and industry applications load their legacy adapters
@@ -69,10 +88,13 @@ only when the legacy path is selected.
 History summaries, price summaries, planetary operations, corporation jobs,
 corporation blueprints, station trades, hub trades, scrapmetal, industry inputs
 and market-history selection pass native market paths directly on the Argus
-path. Their legacy inputs remain supported.
+path. Their legacy inputs remain supported. History selection normalizes
+types, regions, blueprints and materials, and shares candidate extraction
+between sources. It still validates legacy cached group memberships and uses
+them for selection; preserve that behavior until the coordinated cutover.
 
-The maintained suite passed 1,581 tests after schema-comparison and
-market-group export fixes. It excludes
+The maintained suite passed 1,585 tests after the record normalization work.
+It excludes
 `tests/test_market_order_summary_performance_proof.py`, whose historical proof
 module is absent. Project-wide Ruff reports 28 existing issues in unrelated
 files; project-wide format check reports an existing Python example in this
