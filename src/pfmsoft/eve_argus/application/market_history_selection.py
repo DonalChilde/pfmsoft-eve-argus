@@ -12,8 +12,10 @@ from pfmsoft.eve_argus.helpers.market_groups import filter_type_ids_by_market_pa
 from pfmsoft.eve_argus.models.types import Language
 from pfmsoft.eve_argus.settings import EveArgusSettings
 from pfmsoft.eve_argus.static import (
+    BlueprintRecord,
     MarketGroupPath,
     RegionRecord,
+    TypeMaterialsRecord,
     TypeRecord,
     open_static_snapshot,
 )
@@ -219,6 +221,24 @@ def _market_group_id(record: SelectionType) -> object:
     )
 
 
+def _industry_type_ids(blueprints: Mapping[int, BlueprintRecord]) -> set[int]:
+    result: set[int] = set()
+    for blueprint in blueprints.values():
+        result.add(blueprint.blueprint_type_id)
+        for activity in blueprint.activities.values():
+            result.update(item.type_id for item in activity.materials or ())
+            result.update(item.type_id for item in activity.products or ())
+    return result
+
+
+def _material_type_ids(materials: Mapping[int, TypeMaterialsRecord]) -> set[int]:
+    return set(materials) | {
+        material.material_type_id
+        for record in materials.values()
+        for material in record.materials
+    }
+
+
 def _validate_regions(
     request: HistorySelectionRequest,
     regions: Mapping[int, RegionRecord],
@@ -281,28 +301,14 @@ def _prepare_argus_selection(
                 raise HistorySelectionError(
                     "Static blueprints dataset must be populated."
                 )
-            for blueprint in blueprints.values():
-                industry_ids.add(blueprint.blueprint_type_id)
-                for activity in blueprint.activities.values():
-                    industry_ids.update(
-                        item.type_id for item in activity.materials or ()
-                    )
-                    industry_ids.update(
-                        item.type_id for item in activity.products or ()
-                    )
+            industry_ids = _industry_type_ids(blueprints)
         if request.mode is SelectionMode.SCRAPMETAL:
             materials = snapshot.type_materials()
             if not materials:
                 raise HistorySelectionError(
                     "Static type materials dataset must be populated."
                 )
-            material_ids = set(materials)
-            material_ids.update(
-                material.material_type_id
-                for record in materials.values()
-                for material in record.materials
-            )
-            selected_ids &= material_ids
+            selected_ids &= _material_type_ids(materials)
         return HistoryStaticSelection(
             release_id=snapshot.release_id,
             request=request,
@@ -349,12 +355,11 @@ def prepare_history_selection(
         )
     if argus_static:
         return _prepare_argus_selection(settings, request=request)
+    from pfmsoft.eve_argus.application._legacy_industry_inputs import legacy_blueprint
+    from pfmsoft.eve_argus.application._legacy_materials import legacy_materials
     from pfmsoft.eve_argus.application._legacy_regions import legacy_region
     from pfmsoft.eve_argus.application._legacy_types import legacy_type
     from pfmsoft.eve_argus.eve_sde_msgspec import converters
-    from pfmsoft.eve_argus.eve_sde_msgspec.models import TypeMaterialsRecord
-    from pfmsoft.eve_argus.helpers.type_materials import types_in_type_materials
-    from pfmsoft.eve_argus.static.helpers import types_in_blueprint
     from pfmsoft.eve_argus.static.snapshot import open_snapshot
 
     with open_snapshot(settings) as snapshot:
@@ -404,17 +409,21 @@ def prepare_history_selection(
         }
         industry_ids: set[int] = set()
         if request.mode is SelectionMode.INDUSTRY:
-            blueprints = snapshot.records("blueprints", converter=converters.blueprints)
-            if not blueprints:
+            blueprint_records = snapshot.records(
+                "blueprints", converter=converters.blueprints
+            )
+            if not blueprint_records:
                 raise HistorySelectionError(
                     "Static blueprints dataset must be populated."
                 )
-            for key, blueprint in blueprints:
+            blueprints: dict[int, BlueprintRecord] = {}
+            for key, blueprint in blueprint_records:
                 if key != blueprint.blueprintTypeID:
                     raise ValueError(
                         f"Static blueprint key {key!r} disagrees with record ID."
                     )
-                industry_ids.update(types_in_blueprint(blueprint))
+                blueprints[blueprint.blueprintTypeID] = legacy_blueprint(blueprint)
+            industry_ids = _industry_type_ids(blueprints)
         if request.mode is SelectionMode.SCRAPMETAL:
             material_records = snapshot.records(
                 "typeMaterials", converter=converters.typeMaterials
@@ -425,12 +434,12 @@ def prepare_history_selection(
                     raise ValueError(
                         f"Static type-material key {key!r} disagrees with record ID."
                     )
-                type_materials[record.typeID] = record
+                type_materials[record.typeID] = legacy_materials(record)
             if not type_materials:
                 raise HistorySelectionError(
                     "Static type materials dataset must be populated."
                 )
-            selected_ids &= types_in_type_materials(type_materials)
+            selected_ids &= _material_type_ids(type_materials)
         return HistoryStaticSelection(
             release_id=snapshot.release_id,
             request=request,

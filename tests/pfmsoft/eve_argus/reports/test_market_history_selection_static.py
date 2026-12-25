@@ -226,6 +226,53 @@ def test_legacy_region_conversion_preserves_fields() -> None:
     )
 
 
+def test_static_history_candidates_use_materials_and_products_not_skills() -> None:
+    """Include blueprint activities and fixed materials, not unrelated inputs."""
+    from pfmsoft.eve_argus.static import (
+        Blueprint_Activity,
+        Blueprint_Material,
+        Blueprint_Product,
+        Blueprint_Skill,
+        BlueprintRecord,
+        TypeMaterials_Material,
+        TypeMaterials_RandomizedMaterial,
+        TypeMaterialsRecord,
+    )
+
+    blueprint = BlueprintRecord(
+        blueprint_type_id=10,
+        max_production_limit=1,
+        activities={
+            "manufacturing": Blueprint_Activity(
+                time=1,
+                materials=(Blueprint_Material(type_id=11, quantity=1),),
+                products=(Blueprint_Product(type_id=12, quantity=1),),
+                skills=(Blueprint_Skill(type_id=13, level=1),),
+            ),
+            "copying": Blueprint_Activity(
+                time=1,
+                materials=(Blueprint_Material(type_id=14, quantity=1),),
+                products=None,
+                skills=None,
+            ),
+            "research_time": Blueprint_Activity(
+                time=1, materials=None, products=None, skills=None
+            ),
+        },
+    )
+    material = TypeMaterialsRecord(
+        type_id=20,
+        materials=(TypeMaterials_Material(material_type_id=21, quantity=1),),
+        randomized_materials=(
+            TypeMaterials_RandomizedMaterial(
+                material_type_id=22, quantity_min=0, quantity_max=1
+            ),
+        ),
+    )
+    assert selection._industry_type_ids({10: blueprint}) == {10, 11, 12, 14}
+    assert selection._material_type_ids({20: material}) == {20, 21}
+
+
 @pytest.mark.parametrize(
     ("mode", "ids", "expected"),
     [
