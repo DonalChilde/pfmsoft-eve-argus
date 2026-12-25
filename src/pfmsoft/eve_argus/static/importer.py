@@ -5,9 +5,10 @@ import json
 import math
 import sqlite3
 from collections.abc import Iterable, Mapping
-from pathlib import Path
 from typing import Protocol
 from uuid import uuid4
+
+from pfmsoft.eve_sd.errors import SdeError
 
 from pfmsoft.eve_argus.settings import EveArgusSettings
 from pfmsoft.eve_argus.static.catalog import (
@@ -15,6 +16,7 @@ from pfmsoft.eve_argus.static.catalog import (
     maintenance,
     save_report,
     timestamp,
+    write_report,
 )
 from pfmsoft.eve_argus.static.database import create_database, open_database
 from pfmsoft.eve_argus.static.localization import prepare_translations
@@ -30,17 +32,27 @@ class ReleaseSource(Protocol):
     """Pinned official source boundary, owned by the caller."""
 
     @property
-    def release_id(self) -> str: ...
+    def release_id(self) -> str:
+        """Pinned official release identity."""
+        ...
 
     @property
-    def build_number(self) -> int: ...
+    def build_number(self) -> int:
+        """Pinned official build number."""
+        ...
 
     @property
-    def tenant(self) -> str: ...
+    def tenant(self) -> str:
+        """Official source tenant."""
+        ...
 
-    def schema(self, dataset: str) -> dict[str, object]: ...
+    def schema(self, dataset: str) -> dict[str, object]:
+        """Read an official dataset schema from the pinned release."""
+        ...
 
-    def records(self, dataset: str) -> Iterable[Mapping[str, object]]: ...
+    def records(self, dataset: str) -> Iterable[Mapping[str, object]]:
+        """Read raw records without generated source models."""
+        ...
 
 
 _GROUP_COLUMNS = {
@@ -132,7 +144,12 @@ def _insert_dataset(
     fallbacks: list[TranslationFallback],
 ) -> str:
     table, translation_table, columns, identifier = (
-        ("market_groups", "market_group_translations", _GROUP_COLUMNS, "market_group_id")
+        (
+            "market_groups",
+            "market_group_translations",
+            _GROUP_COLUMNS,
+            "market_group_id",
+        )
         if dataset == "marketGroups"
         else ("types", "type_translations", _TYPE_COLUMNS, "type_id")
     )
@@ -140,6 +157,11 @@ def _insert_dataset(
     for record in source.records(dataset):
         values = _values(record, dataset=dataset, columns=columns)
         record_id = values[identifier]
+        connection.execute(
+            f"INSERT INTO {table} ({', '.join(values)}) "
+            f"VALUES ({', '.join('?' for _ in values)})",
+            tuple(values.values()),
+        )
         names = _translations(
             record,
             dataset=dataset,
@@ -157,11 +179,6 @@ def _insert_dataset(
             )
             if "description" in record
             else {}
-        )
-        connection.execute(
-            f"INSERT INTO {table} ({', '.join(values)}) "
-            f"VALUES ({', '.join('?' for _ in values)})",
-            tuple(values.values()),
         )
         connection.executemany(
             f"INSERT INTO {translation_table} VALUES (?, ?, ?, ?)",
@@ -200,7 +217,10 @@ def _derive_paths(connection: sqlite3.Connection) -> None:
             current = parents[current]
         connection.executemany(
             "INSERT INTO market_group_paths VALUES (?, ?, ?)",
-            [(group_id, position, ancestor) for position, ancestor in enumerate(reversed(path))],
+            [
+                (group_id, position, ancestor)
+                for position, ancestor in enumerate(reversed(path))
+            ],
         )
 
 
@@ -226,7 +246,13 @@ def import_release(
                 "INSERT INTO import_reports "
                 "(import_id, source_release_id, source_build_number, tenant, "
                 "started_at, status) VALUES (?, ?, ?, ?, ?, 'in_progress')",
-                (import_id, source.release_id, source.build_number, source.tenant, timestamp()),
+                (
+                    import_id,
+                    source.release_id,
+                    source.build_number,
+                    source.tenant,
+                    timestamp(),
+                ),
             )
         try:
             schemas = {dataset: source.schema(dataset) for dataset in counts}
@@ -257,8 +283,13 @@ def import_release(
                         ),
                     )
                 _derive_paths(connection)
-                if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
-                    raise ValueError("Static import has unresolved record relationships")
+                if (
+                    connection.execute("PRAGMA foreign_key_check").fetchone()
+                    is not None
+                ):
+                    raise ValueError(
+                        "Static import has unresolved record relationships"
+                    )
                 source_hash = hashlib.sha256(
                     json.dumps(dataset_hashes, sort_keys=True).encode()
                 ).hexdigest()
@@ -302,10 +333,22 @@ def import_release(
                     "UPDATE import_reports SET generation_id=? WHERE import_id=?",
                     (generation_id, import_id),
                 )
-            save_report(
-                paths, import_id=import_id, status="completed", counts=counts, fallbacks=fallbacks
-            )
-        except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, RuntimeError) as error:
+                write_report(
+                    catalog,
+                    import_id=import_id,
+                    status="completed",
+                    counts=counts,
+                    fallbacks=fallbacks,
+                )
+        except (
+            OSError,
+            sqlite3.Error,
+            SdeError,
+            ValueError,
+            TypeError,
+            KeyError,
+            RuntimeError,
+        ) as error:
             save_report(
                 paths,
                 import_id=import_id,

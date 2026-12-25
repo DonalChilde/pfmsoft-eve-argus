@@ -1,16 +1,25 @@
 """End-to-end tests for offline Argus static imports and pinned reads."""
 
+import sqlite3
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
+from pfmsoft.eve_sd.errors import SdeError
 
 from pfmsoft.eve_argus.settings import EveArgusSettings, get_settings
-from pfmsoft.eve_argus.static.catalog import import_report, rollback_release
+from pfmsoft.eve_argus.static.catalog import (
+    import_report,
+    list_import_reports,
+    maintenance,
+    rollback_release,
+)
+from pfmsoft.eve_argus.static.database import open_database
 from pfmsoft.eve_argus.static.importer import import_release
 from pfmsoft.eve_argus.static.metadata import supported_schemas
 from pfmsoft.eve_argus.static.read_snapshot import open_static_snapshot
+from pfmsoft.eve_argus.static.settings import StaticSettings
 
 
 @dataclass
@@ -42,17 +51,29 @@ class Source:
                     "marketGroupID": 20,
                     "volume": 0.01,
                 },
-                {"typeID": 35, "groupID": 1, "name": {"en": "Hidden"}, "published": False},
+                {
+                    "typeID": 35,
+                    "groupID": 1,
+                    "name": {"en": "Hidden"},
+                    "published": False,
+                },
                 {"typeID": 36, "groupID": 1, "name": {}},
-                {"typeID": 37, "groupID": 1, "name": {"en": "Other"}, "published": True},
+                {
+                    "typeID": 37,
+                    "groupID": 1,
+                    "name": {"en": "Other"},
+                    "published": True,
+                },
             ],
         }
     )
 
     def schema(self, dataset: str) -> dict[str, object]:
+        """Return a controlled official schema."""
         return self.schemas[dataset]
 
     def records(self, dataset: str) -> Iterable[Mapping[str, object]]:
+        """Iterate raw test records."""
         return iter(self.data[dataset])
 
 
@@ -64,6 +85,14 @@ def test_import_localization_publication_and_report(tmp_path: Path) -> None:
     assert report.status == "completed"
     assert report.dataset_counts == {"marketGroups": 2, "types": 4}
     assert len(report.fallbacks) == 48
+    paths = StaticSettings.from_application(settings)
+    with open_database(paths.catalog) as catalog:
+        summary = catalog.execute(
+            "SELECT SUM(english_fallback_count), SUM(undefined_fallback_count) "
+            "FROM import_dataset_reports WHERE import_id=?",
+            (result.import_id,),
+        ).fetchone()
+        assert tuple(summary) == (40, 8)
     with open_static_snapshot(settings) as snapshot:
         assert snapshot.type(34).name == "Mineral"
         assert snapshot.type(34, language="de").name == "Mineral DE"
@@ -74,7 +103,9 @@ def test_import_localization_publication_and_report(tmp_path: Path) -> None:
         assert tuple(snapshot.types(published=False)) == (35,)
         assert len(snapshot.types()) == 4
         assert snapshot.published_type_ids() == (34, 37)
-        assert snapshot.market_group(20, language="de").description == "Ship descriptions"
+        assert (
+            snapshot.market_group(20, language="de").description == "Ship descriptions"
+        )
         assert snapshot.market_group(10).description is None
         assert snapshot.resolve_type_market_path(34, language="de") == (
             (10, 20),
@@ -84,7 +115,7 @@ def test_import_localization_publication_and_report(tmp_path: Path) -> None:
         with pytest.raises(LookupError, match="999"):
             snapshot.type(999)
         with pytest.raises(ValueError, match="language"):
-            snapshot.type(34, language="unknown")  # type: ignore[arg-type]
+            snapshot.type(34, language="unknown")  # ty: ignore[invalid-argument-type]
     with pytest.raises(RuntimeError, match="closed"):
         snapshot.types()
 
@@ -99,8 +130,6 @@ def test_failed_import_preserves_active_and_retains_report(tmp_path: Path) -> No
         import_release(settings, source=broken)
     with open_static_snapshot(settings) as snapshot:
         assert snapshot.generation_id == first.generation_id
-    from pfmsoft.eve_argus.static.catalog import list_import_reports
-
     reports = list_import_reports(settings)
     assert {r.status for r in reports} == {"completed", "failed"}
     failed = next(r for r in reports if r.status == "failed")
@@ -153,3 +182,115 @@ def test_capture_language_and_missing_read(tmp_path: Path) -> None:
     with open_static_snapshot(german) as snapshot:
         assert snapshot.type(34).name == "Mineral DE"
         assert snapshot.type(34, language="en").name == "Mineral"
+
+
+@pytest.mark.parametrize("stage", ["registration", "activation", "report", "fallbacks"])
+def test_publication_failure_is_atomic(tmp_path: Path, stage: str) -> None:
+    """Roll back registration, activation and completion if any catalog write fails."""
+    settings = get_settings(tmp_path)
+    first = import_release(settings, source=Source())
+    paths = StaticSettings.from_application(settings)
+    trigger = {
+        "registration": "BEFORE INSERT ON releases",
+        "activation": "BEFORE UPDATE ON active_release",
+        "report": "BEFORE UPDATE OF status ON import_reports WHEN NEW.status='completed'",
+        "fallbacks": (
+            "BEFORE INSERT ON import_fallbacks WHEN "
+            "(SELECT status FROM import_reports WHERE import_id=NEW.import_id)='completed'"
+        ),
+    }[stage]
+    with open_database(paths.catalog, read_only=False) as catalog:
+        catalog.execute(
+            f"CREATE TRIGGER fail_publication {trigger} "
+            "BEGIN SELECT RAISE(ABORT, 'injected publication failure'); END"
+        )
+    with pytest.raises(sqlite3.IntegrityError, match="injected publication failure"):
+        import_release(settings, source=Source())
+    with open_static_snapshot(settings) as snapshot:
+        assert snapshot.generation_id == first.generation_id
+    with open_database(paths.catalog) as catalog:
+        assert catalog.execute("SELECT COUNT(*) FROM releases").fetchone()[0] == 1
+        assert catalog.execute("PRAGMA foreign_key_check").fetchone() is None
+    assert len(tuple(paths.releases.glob("*.sqlite"))) == 2
+    failed = next(
+        report for report in list_import_reports(settings) if report.status == "failed"
+    )
+    assert failed.generation_id is None
+    assert failed.dataset_counts == {"marketGroups": 2, "types": 4}
+    assert len(failed.fallbacks) == 48
+    assert failed.error_message == "injected publication failure"
+
+
+def test_file_publication_failure_keeps_staging_and_active(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Retain failed prepared data for explicit recovery without changing activation."""
+    settings = get_settings(tmp_path)
+    first = import_release(settings, source=Source())
+
+    def fail_rename(self: Path, target: Path) -> Path:
+        raise OSError("injected file publication failure")
+
+    monkeypatch.setattr(Path, "rename", fail_rename)
+    with pytest.raises(OSError, match="injected file publication failure"):
+        import_release(settings, source=Source())
+    with open_static_snapshot(settings) as snapshot:
+        assert snapshot.generation_id == first.generation_id
+    paths = StaticSettings.from_application(settings)
+    assert len(tuple(paths.staging.glob("*.sqlite"))) == 1
+    failed = next(
+        report for report in list_import_reports(settings) if report.status == "failed"
+    )
+    assert failed.generation_id is None
+    assert len(failed.fallbacks) == 48
+
+
+def test_source_read_failure_retains_partial_diagnostics(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Record official source failures instead of leaving attempts in progress."""
+    settings = get_settings(tmp_path)
+    first = import_release(settings, source=Source())
+    source = Source()
+
+    def records(dataset: str) -> Iterable[Mapping[str, object]]:
+        if dataset == "types":
+            raise SdeError("injected source failure")
+        return source.data[dataset]
+
+    monkeypatch.setattr(source, "records", records)
+    with pytest.raises(SdeError, match="injected source failure"):
+        import_release(settings, source=source)
+    failed = next(
+        report for report in list_import_reports(settings) if report.status == "failed"
+    )
+    assert failed.error_message == "injected source failure"
+    assert failed.dataset_counts == {"marketGroups": 2, "types": 0}
+    assert len(failed.fallbacks) == 20
+    with open_static_snapshot(settings) as snapshot:
+        assert snapshot.generation_id == first.generation_id
+
+
+def test_duplicate_source_ids_preserve_failure_report(tmp_path: Path) -> None:
+    """Keep record-constraint failures from colliding with fallback report keys."""
+    settings = get_settings(tmp_path)
+    source = Source()
+    source.data["types"].append(source.data["types"][0].copy())
+    with pytest.raises(sqlite3.IntegrityError, match="types.type_id"):
+        import_release(settings, source=source)
+    (failed,) = list_import_reports(settings)
+    assert failed.status == "failed"
+    assert failed.generation_id is None
+    assert failed.error_message and "types.type_id" in failed.error_message
+    assert len(failed.fallbacks) == 48
+
+
+def test_maintenance_lock_rejects_another_attempt(tmp_path: Path) -> None:
+    """Reject overlapping maintenance and release the lock after normal exit."""
+    settings = get_settings(tmp_path)
+    with maintenance(settings):
+        with pytest.raises(RuntimeError, match="already running"):
+            import_release(settings, source=Source())
+    assert list_import_reports(settings) == ()
+    result = import_release(settings, source=Source())
+    assert import_report(settings, import_id=result.import_id).status == "completed"

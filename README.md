@@ -55,8 +55,18 @@ return dictionaries keyed by record ID. `types(published=True)` filters in SQL;
 database in bounded pages. It pins every schema and record read to one release
 and owns the source connection. It performs no download or release switch.
 
-**Migration in progress:** the offline importer and catalog publication
-workflow are not ready for production use. No new import command is registered.
+The Python offline import API is `import_release(settings, source=source)` in
+`pfmsoft.eve_argus.static.importer`. Use an owned `open_release_source()` context
+for the source. The application must be stopped during import and restarted
+afterwards. Import stages and verifies a release database before registering
+it, completing its report and selecting it in one catalog transaction.
+
+Catalog reports retain dataset counts, fallback summary counts and every
+translation fallback. Failed publication preserves the previous active
+generation. Staging files or unregistered release files may remain after
+failure; recovery and retention are explicit future maintenance work.
+
+**Migration in progress:** no new import command is registered.
 Existing CLI commands and reports still use the Eve-SD-backed snapshot.
 See the [static implementation plan](dev/prompts/application-architechture/eve-argus-static-data.md)
 for the current boundary and next steps.

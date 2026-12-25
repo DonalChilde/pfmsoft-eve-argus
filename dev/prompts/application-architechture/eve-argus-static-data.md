@@ -35,15 +35,29 @@ The maintained regression run passed 1,318 tests after excluding the
 uncommitted importer tests and the experimental performance-proof test file.
 The latter has 15 setup errors because its proof module is absent.
 
-**Blocked work:** the importer and catalog workflow remain an uncommitted
-draft. An approval limit prevented making release publication and report
-completion atomic. Do not use the draft importer in production. Ordinary
-success/failure tests passed, but they do not establish publication safety.
-Complete that transaction before registering a new import command.
+**2026-12-25: offline import publication implemented.** Following authorization,
+release registration, the active pointer and completed reports now commit in
+one catalog transaction. Started attempts are stored separately. Expected
+source, conversion, database and file failures retain failed reports without
+changing the previous active release.
 
-Next: complete and fault-test atomic publication, then add explicit offline
-CLI operations and migrate existing callers. Retention, recovery and removal
-of the old snapshot remain pending.
+Fault-injection tests cover release registration, activation, report status,
+fallback rows and file publication. They verify unchanged activation, rolled
+back registration, retained row counts and complete fallback diagnostics.
+Source-read failures and duplicate source IDs also preserve their diagnostics.
+Overlapping offline maintenance is rejected without starting another attempt.
+
+Publication validation: all 1,333 maintained tests passed, excluding only the
+experimental performance-proof file whose module is absent. Changed importer,
+catalog and test files passed lint, format and type checks. Importer and catalog
+files also passed Pylance syntax checks.
+
+Files can remain in staging, or as unregistered immutable releases, after a
+failure. Process interruption can leave an in-progress report. Do not infer
+automatic recovery, pruning or cleanup from the publication guarantees.
+
+Next: add explicit offline CLI operations, then migrate existing callers.
+Retention, recovery and removal of the old snapshot remain pending.
 
 This prompt defines the first implementation slice from the architecture work
 in

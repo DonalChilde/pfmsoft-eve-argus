@@ -2,7 +2,7 @@
 
 import fcntl
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -39,7 +39,7 @@ class ImportedRelease:
 
 
 @contextmanager
-def maintenance(settings: EveArgusSettings) -> Iterator[StaticSettings]:
+def maintenance(settings: EveArgusSettings) -> Generator[StaticSettings]:
     """Serialize user-requested offline maintenance, without waiting or recovery."""
     paths = StaticSettings.from_application(settings)
     paths.root.mkdir(parents=True, exist_ok=True)
@@ -120,7 +120,9 @@ def select_release(settings: EveArgusSettings, *, generation_id: str) -> None:
                 raise LookupError(f"Unknown static generation: {generation_id}")
             database = paths.releases / row["database_path"]
             with open_database(database) as connection:
-                metadata = connection.execute("SELECT * FROM release_metadata").fetchone()
+                metadata = connection.execute(
+                    "SELECT * FROM release_metadata"
+                ).fetchone()
                 if (
                     metadata is None
                     or metadata["source_content_hash"] != row["source_content_hash"]
@@ -128,7 +130,9 @@ def select_release(settings: EveArgusSettings, *, generation_id: str) -> None:
                 ):
                     raise ValueError(f"Static generation metadata mismatch: {database}")
                 if connection.execute("PRAGMA quick_check").fetchone()[0] != "ok":
-                    raise ValueError(f"Static database integrity check failed: {database}")
+                    raise ValueError(
+                        f"Static database integrity check failed: {database}"
+                    )
             catalog.execute(
                 "INSERT INTO active_release VALUES (1, ?) "
                 "ON CONFLICT(singleton) DO UPDATE SET "
