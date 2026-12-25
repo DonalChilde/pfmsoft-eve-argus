@@ -95,6 +95,63 @@ def test_keyed_records_filters_and_missing_records(settings: EveArgusSettings) -
         snapshot.types()
 
 
+def test_batch_direct_market_group_memberships(settings: EveArgusSettings) -> None:
+    """Return all groups with sorted, directly assigned published type IDs."""
+    database = StaticSettings.from_application(settings).releases / "fixture.sqlite"
+    with open_database(database, read_only=False) as connection:
+        connection.executemany(
+            "INSERT INTO market_groups VALUES (?, 10, 1, NULL, 0)", [(20,), (30,)]
+        )
+        connection.executemany(
+            "INSERT INTO market_group_translations VALUES (?, 'en', ?, NULL)",
+            [(20, "Child"), (30, "Empty")],
+        )
+        connection.execute(
+            "UPDATE types SET market_group_id=10, published=1 WHERE type_id=35"
+        )
+        connection.execute(
+            "UPDATE types SET market_group_id=20, published=NULL WHERE type_id=36"
+        )
+        connection.executemany(
+            "INSERT INTO types (type_id, group_id, published, market_group_id, "
+            "description_present) VALUES (?, 1, ?, ?, 0)",
+            [(38, True, 20), (37, True, 20), (39, False, 20), (40, True, None)],
+        )
+    with open_static_snapshot(settings) as snapshot:
+        assert snapshot.market_group_memberships() == {
+            10: (34, 35),
+            20: (37, 38),
+            30: (),
+        }
+        assert snapshot.market_group_type_ids(10, descendants=False) == (34, 35)
+    with pytest.raises(RuntimeError, match="closed"):
+        snapshot.market_group_memberships()
+
+
+def test_batch_market_memberships_reject_missing_translation(
+    settings: EveArgusSettings,
+) -> None:
+    """Do not omit a group with an invalid default-language translation."""
+    database = StaticSettings.from_application(settings).releases / "fixture.sqlite"
+    with open_database(database, read_only=False) as connection:
+        connection.execute("DELETE FROM market_group_translations WHERE language='en'")
+    with open_static_snapshot(settings) as snapshot:
+        with pytest.raises(ValueError, match="translation"):
+            snapshot.market_group_memberships()
+
+
+def test_batch_market_memberships_reject_missing_group(
+    settings: EveArgusSettings,
+) -> None:
+    """Report a corrupt published type reference rather than dropping it."""
+    database = StaticSettings.from_application(settings).releases / "fixture.sqlite"
+    with sqlite3.connect(database) as connection:
+        connection.execute("UPDATE types SET market_group_id=999 WHERE type_id=34")
+    with open_static_snapshot(settings) as snapshot:
+        with pytest.raises(ValueError, match="34.*999"):
+            snapshot.market_group_memberships()
+
+
 def test_static_path_reads_do_not_import_legacy_models(
     settings: EveArgusSettings,
 ) -> None:
@@ -254,6 +311,7 @@ def test_no_active_release_and_empty_collections(settings: EveArgusSettings) -> 
         assert snapshot.types() == {}
         assert snapshot.market_groups() == {}
         assert snapshot.market_group_paths() == {}
+        assert snapshot.market_group_memberships() == {}
         assert snapshot.published_type_ids() == ()
 
 

@@ -60,6 +60,9 @@ all market groups. Pass `group_ids` to select groups and `language` to override
 the snapshot language. Each path has the `MarketGroupPath` type: a pair of ID
 and name tuples. An unknown group or invalid path raises an error.
 
+`market_group_memberships()` returns the directly assigned published type IDs
+for every market group. Groups without published types have empty tuples.
+
 `open_release_source(database, release=None)` in
 `pfmsoft.eve_argus.static.source` reads raw records from an existing Eve-SD
 database in bounded pages. It pins every schema and record read to one release

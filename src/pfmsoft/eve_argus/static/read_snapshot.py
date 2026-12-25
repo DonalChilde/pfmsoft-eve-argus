@@ -654,6 +654,31 @@ class ArgusSnapshot:
             )
         return tuple(row[0] for row in self._connection.execute(query, (group_id,)))
 
+    def market_group_memberships(self) -> dict[int, tuple[int, ...]]:
+        """Return sorted, directly assigned published type IDs for every group.
+
+        Groups without published types map to an empty tuple. Descendants are
+        not included. The captured language must have valid group translations.
+
+        Raises:
+            ValueError: If a published type references a missing market group
+                or a required group translation is invalid.
+        """
+        members: dict[int, list[int]] = {
+            group_id: [] for group_id in self.market_groups()
+        }
+        for group_id, type_id in self._connection.execute(
+            "SELECT market_group_id, type_id FROM types "
+            "WHERE published=1 AND market_group_id IS NOT NULL "
+            "ORDER BY market_group_id, type_id"
+        ):
+            if group_id not in members:
+                raise ValueError(
+                    f"Type {type_id} refers to missing market group {group_id}"
+                )
+            members[group_id].append(type_id)
+        return {group_id: tuple(type_ids) for group_id, type_ids in members.items()}
+
 
 @contextmanager
 def open_static_snapshot(settings: EveArgusSettings) -> Generator[ArgusSnapshot]:

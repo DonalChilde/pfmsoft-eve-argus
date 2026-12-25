@@ -112,6 +112,7 @@ def _export_market_groups(
                 if groups
                 else {}
             )
+            memberships = argus_snapshot.market_group_memberships() if groups else {}
             for group_id, record in groups.items():
                 path_ids, path_names = paths[group_id]
                 dataset[group_id] = _ExportMarketGroup(
@@ -127,7 +128,7 @@ def _export_market_groups(
                     name=record.name,
                     parent_group_id=record.parent_group_id,
                     str_path=path_names,
-                    types=argus_snapshot.market_group_type_ids(group_id),
+                    types=memberships[group_id],
                 )
     else:
         if language is not None:

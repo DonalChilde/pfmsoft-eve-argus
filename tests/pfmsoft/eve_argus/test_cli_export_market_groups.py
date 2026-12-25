@@ -219,6 +219,14 @@ def test_argus_export_reads_paths_in_one_batch(
         in statement
     ]
     assert len(queries) == 1
+    membership_queries = [
+        statement
+        for statement in statements
+        if "FROM types" in statement
+        and "market_group_id" in statement
+        and "published=1" in statement
+    ]
+    assert len(membership_queries) == 1
 
 
 def test_argus_export_does_not_fall_back_when_catalog_is_missing(
