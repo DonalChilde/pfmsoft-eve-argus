@@ -1090,6 +1090,14 @@ def test_validate_missing_catalog_or_generation_does_not_initialize(
         validate_generation(settings, generation_id="missing")
 
 
+def test_activation_does_not_initialize_missing_catalog(tmp_path: Path) -> None:
+    """Activation needs an existing catalog and must not create one on failure."""
+    settings = get_settings(tmp_path)
+    with pytest.raises(LookupError, match="catalog"):
+        select_release(settings, generation_id="missing")
+    assert not StaticSettings.from_application(settings).root.exists()
+
+
 @pytest.mark.parametrize(
     ("version", "datasets"),
     [

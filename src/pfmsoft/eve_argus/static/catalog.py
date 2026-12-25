@@ -110,6 +110,8 @@ def maintenance(
 ) -> Generator[StaticSettings]:
     """Serialize user-requested offline maintenance, without waiting or recovery."""
     paths = StaticSettings.from_application(settings)
+    if not initialize_catalog and not paths.catalog.is_file():
+        raise LookupError(f"Static catalog does not exist: {paths.catalog}")
     paths.root.mkdir(parents=True, exist_ok=True)
     with (paths.root / "maintenance.lock").open("a") as lock:
         try:
@@ -186,7 +188,7 @@ def list_import_reports(settings: EveArgusSettings) -> tuple[ImportReport, ...]:
 
 def select_release(settings: EveArgusSettings, *, generation_id: str) -> None:
     """Switch to a verified retained generation during offline maintenance."""
-    with maintenance(settings) as paths:
+    with maintenance(settings, initialize_catalog=False) as paths:
         validate_generation(settings, generation_id=generation_id)
         with open_database(paths.catalog, read_only=False) as catalog:
             catalog.execute(

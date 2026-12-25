@@ -101,7 +101,7 @@ Validation checks a retained generation's identity, SQLite integrity and
 relationships, schema hashes, translations and derived market paths. It does
 not authenticate the source data or switch generations. Activation runs the
 same checks before switching and leaves the current generation active if any
-check fails.
+check fails. It requires an existing catalog and does not initialize one.
 Pruning removes exactly one inactive generation. It preserves import diagnostics
 and records the removed ID as `retired_generation_id`. It never removes the
 active generation. If file removal fails after catalog update, recovery lists
