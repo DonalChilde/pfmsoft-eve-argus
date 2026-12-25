@@ -39,7 +39,11 @@ from pfmsoft.eve_argus.static.derived_market_groups import (
     DerivedMarketGroup,
     resolve_market_path,
 )
-from pfmsoft.eve_argus.static.models import TypeMaterials_Material, TypeRecord
+from pfmsoft.eve_argus.static.models import (
+    MarketGroupPath,
+    TypeMaterials_Material,
+    TypeRecord,
+)
 from pfmsoft.eve_argus.static.models import (
     TypeMaterialsRecord as ArgusTypeMaterialsRecord,
 )
@@ -460,7 +464,7 @@ def eligible_input_ids(
     *,
     types: Mapping[int, StaticType],
     type_materials: Mapping[int, StaticMaterials],
-    market_groups: dict[int, DerivedMarketGroup],
+    market_groups: Mapping[int, DerivedMarketGroup | MarketGroupPath],
 ) -> list[int]:
     """Select published, market-listed, non-raw-material types with fixed materials."""
     eligible: list[int] = []
@@ -798,7 +802,7 @@ def collect_scrapmetal_deals(
     summaries: OrderSummaryDataset,
     types: Mapping[int, StaticType],
     type_materials: Mapping[int, StaticMaterials],
-    market_groups: dict[int, DerivedMarketGroup],
+    market_groups: Mapping[int, DerivedMarketGroup | MarketGroupPath],
     history: HistoryLookup | None,
     options: ScrapmetalOptions,
     static_release_id: str,
@@ -813,7 +817,7 @@ def collect_scrapmetal_deals(
         summaries: Hub-system order summaries calculated from the same orders.
         types: Static types, including unpublished material types.
         type_materials: Static fixed reprocessing materials.
-        market_groups: Static market groups.
+        market_groups: Native static paths or legacy derived market groups.
         history: Optional regional history lookup for context flags.
         options: Calculation options.
         static_release_id: Release from which the static inputs were read.
@@ -934,7 +938,7 @@ def collect_scrapmetal_price_points(
     hubs: Sequence[HubPriceInputs],
     types: Mapping[int, StaticType],
     type_materials: Mapping[int, StaticMaterials],
-    market_groups: dict[int, DerivedMarketGroup],
+    market_groups: Mapping[int, DerivedMarketGroup | MarketGroupPath],
     yield_percent: Decimal,
     static_release_id: str,
     generated_at: Instant,
