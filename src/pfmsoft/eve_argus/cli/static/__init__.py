@@ -31,6 +31,7 @@ from pfmsoft.eve_argus.static import (
     import_release,
     import_report,
     import_report_summary,
+    initialize_storage,
     list_generations,
     list_import_report_summaries,
     list_import_reports,
@@ -151,17 +152,32 @@ def init(
         str | None,
         typer.Option("--tenant", help="Tenant; defaults to eve-sd settings."),
     ] = None,
+    argus_static: Annotated[
+        bool,
+        typer.Option("--argus-static", help="Initialize an empty Argus-owned catalog."),
+    ] = False,
+    offline: OfflineOption = False,
     indent: IndentOption = DEFAULT_INDENT,
 ) -> None:
-    """Create an empty Argus static database without replacing an existing file."""
-    if tenant is None:
-        tenant = get_eve_argus_settings_from_context(
-            ctx
-        ).eve_link_settings.eve_sd_settings.default_tenant
+    """Initialize a legacy database or an Argus-owned catalog without replacement."""
     with report_errors():
-        result = initialize_static(
-            get_eve_argus_settings_from_context(ctx), tenant=tenant
-        )
+        if argus_static:
+            if tenant is not None:
+                raise ValueError(
+                    "--tenant applies only to legacy init; configure the application "
+                    "tenant before importing an Argus generation."
+                )
+            _require_offline(offline)
+            result = {
+                "catalog": initialize_storage(get_eve_argus_settings_from_context(ctx))
+            }
+        else:
+            if offline:
+                raise ValueError("--offline requires --argus-static for init.")
+            settings = get_eve_argus_settings_from_context(ctx)
+            if tenant is None:
+                tenant = settings.eve_link_settings.eve_sd_settings.default_tenant
+            result = initialize_static(settings, tenant=tenant)
         write_json(result, indent=indent)
 
 

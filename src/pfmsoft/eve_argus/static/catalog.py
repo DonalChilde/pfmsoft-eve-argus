@@ -125,7 +125,10 @@ def active_generation(settings: EveArgusSettings) -> RetainedGeneration:
 
 @contextmanager
 def maintenance(
-    settings: EveArgusSettings, *, initialize_catalog: bool = True
+    settings: EveArgusSettings,
+    *,
+    initialize_catalog: bool = True,
+    require_new_catalog: bool = False,
 ) -> Generator[StaticSettings]:
     """Serialize user-requested offline maintenance, without waiting or recovery."""
     paths = StaticSettings.from_application(settings)
@@ -138,13 +141,25 @@ def maintenance(
         except BlockingIOError as error:
             raise RuntimeError("Static maintenance is already running") from error
         try:
-            if not paths.catalog.exists():
+            if require_new_catalog:
+                create_database(paths.catalog, kind="catalog")
+            elif not paths.catalog.exists():
                 if not initialize_catalog:
                     raise LookupError(f"Static catalog does not exist: {paths.catalog}")
                 create_database(paths.catalog, kind="catalog")
             yield paths
         finally:
             fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+def initialize_storage(settings: EveArgusSettings) -> Path:
+    """Create an empty catalog offline without replacing existing storage.
+
+    Stop database users first and restart them afterwards. The catalog has no
+    active generation until a source is imported.
+    """
+    with maintenance(settings, require_new_catalog=True) as paths:
+        return paths.catalog
 
 
 def import_report(settings: EveArgusSettings, *, import_id: str) -> ImportReport:

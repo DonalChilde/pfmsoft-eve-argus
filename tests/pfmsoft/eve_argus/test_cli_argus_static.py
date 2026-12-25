@@ -56,6 +56,70 @@ def _source(*, name: str = "Mineral") -> Mock:
     return source
 
 
+def test_initialize_argus_storage_offline_without_replacing_catalog(
+    tmp_path: Path,
+) -> None:
+    """Create an empty Argus catalog and refuse to replace it on a second init."""
+    settings = get_settings(tmp_path)
+    paths = StaticSettings.from_application(settings)
+    runner = CliRunner()
+    args = ["static", "init", "--argus-static", "--offline"]
+    result = runner.invoke(app, args, obj={SETTINGS_KEY: settings})
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout) == {"catalog": str(paths.catalog)}
+    assert "restart" in result.stderr.lower()
+    before = paths.catalog.read_bytes()
+    second = runner.invoke(app, args, obj={SETTINGS_KEY: settings})
+    assert second.exit_code == 1
+    assert second.stdout == ""
+    assert paths.catalog.read_bytes() == before
+    assert not settings.argus_dynamic_database.exists()
+    assert not settings.eve_link_settings.eve_sd_settings.sde_database_file.exists()
+
+    from pfmsoft.eve_argus.static import import_release, list_generations
+
+    assert list_generations(settings) == ()
+    imported = import_release(settings, source=_source())
+    assert list_generations(settings)[0].generation_id == imported.generation_id
+    after_import = runner.invoke(app, args, obj={SETTINGS_KEY: settings})
+    assert after_import.exit_code == 1
+    assert list_generations(settings)[0].generation_id == imported.generation_id
+
+
+def test_initialize_help_describes_argus_offline_option(tmp_path: Path) -> None:
+    """Advertise Argus initialization without creating storage."""
+    settings = get_settings(tmp_path)
+    result = CliRunner().invoke(
+        app, ["static", "init", "--help"], obj={SETTINGS_KEY: settings}
+    )
+    assert result.exit_code == 0
+    assert "--argus-static" in result.stdout
+    assert "--offline" in result.stdout
+    assert not StaticSettings.from_application(settings).root.exists()
+
+
+@pytest.mark.parametrize(
+    "options,expected",
+    [
+        (["--argus-static"], "--offline"),
+        (["--argus-static", "--offline", "--tenant", "tranquility"], "--tenant"),
+        (["--offline"], "--argus-static"),
+    ],
+)
+def test_initialize_rejects_ambiguous_options_without_side_effects(
+    tmp_path: Path, options: list[str], expected: str
+) -> None:
+    """Reject missing offline confirmation and options for the wrong store."""
+    settings = get_settings(tmp_path)
+    result = CliRunner().invoke(
+        app, ["static", "init", *options], obj={SETTINGS_KEY: settings}
+    )
+    assert result.exit_code == 1
+    assert expected in result.stderr
+    assert not StaticSettings.from_application(settings).root.exists()
+    assert not settings.argus_dynamic_database.exists()
+
+
 def test_import_inspect_and_activate_argus_generations(tmp_path: Path) -> None:
     """Operate on retained Argus generations without changing legacy source storage."""
     settings = get_settings(tmp_path)

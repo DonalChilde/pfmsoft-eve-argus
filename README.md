@@ -80,6 +80,7 @@ Use the explicit Argus-owned commands during offline maintenance:
 uv run eve-argus static supported
 uv run eve-argus static check-schema
 uv run eve-argus static check-schema --against-active
+uv run eve-argus static init --argus-static --offline
 uv run eve-argus static import --offline
 # Or import a retained release from another existing Eve-SD database:
 uv run eve-argus static import --from /path/to/source.sqlite --release RELEASE_ID --offline
@@ -96,7 +97,11 @@ uv run eve-argus static prune --generation GENERATION_ID --offline
 ```
 
 `--offline` confirms that all database users are stopped. Restart them after
-import, activation, recovery or pruning. These commands do not synchronize or
+initialization, import, activation, recovery or pruning. Argus initialization
+creates an empty catalog without replacing an existing one; import also
+initializes a missing catalog automatically. Without `--argus-static`, `init`
+continues to initialize the legacy database. Configure the application tenant
+before importing an Argus generation. These commands do not synchronize or
 mutate the Eve-SD source database. Read commands do not initialize a missing
 catalog.
 Recovery marks interrupted imports as failed and lists staged and unregistered

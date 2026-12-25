@@ -122,6 +122,8 @@ depend on it.
 - `static check-schema --against-active` also compares all source schemas with
   the active generation without importing. Its opt-in JSON output separates
   baseline and active results; either confirmed difference exits nonzero.
+- `static init --argus-static --offline` initializes an empty Argus catalog
+  without replacement. The existing `static init` remains the legacy default.
 - `export market-groups --argus-static` is temporary. Legacy export remains the
   default until migration is complete.
 
