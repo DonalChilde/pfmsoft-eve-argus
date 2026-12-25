@@ -175,6 +175,57 @@ def _mock_downloads(
     return requests
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        ("static", "init"),
+        ("export", "types"),
+        ("export", "market-groups"),
+        ("fetch", "market-orders"),
+        ("fetch", "market-history"),
+        ("reports", "price-summaries"),
+        ("reports", "history-summary"),
+        ("reports", "planetary-operations"),
+        ("reports", "hub-trades"),
+        ("reports", "station-trades"),
+        ("reports", "scrapmetal"),
+        ("reports", "industry"),
+        ("reports", "corporation-blueprints"),
+        ("reports", "corporation-jobs"),
+    ],
+)
+def test_static_source_options_are_available_across_commands(
+    command: tuple[str, str],
+) -> None:
+    """Every migrating command lets users explicitly select either source."""
+    result = CliRunner().invoke(app, [*command, "--help"])
+    assert result.exit_code == 0, result.output
+    assert "--argus-static" in result.output
+    assert "--legacy-static" in result.output
+
+
+@pytest.mark.parametrize(
+    "command",
+    [("static", "init"), ("export", "types", "--to", "unused")],
+)
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ("--argus-static", "--legacy-static"),
+        ("--legacy-static", "--argus-static"),
+    ],
+)
+def test_static_source_options_reject_conflicts(
+    command: tuple[str, ...], flags: tuple[str, str], tmp_path: Path
+) -> None:
+    """Reject contradictory source choices before touching either database."""
+    settings = get_settings(tmp_path / "application")
+    result = CliRunner().invoke(app, [*command, *flags], obj={SETTINGS_KEY: settings})
+    assert result.exit_code == 2
+    assert "--argus-static cannot be combined with --legacy-static" in result.output
+    assert not settings.application_directory.exists()
+
+
 def test_real_source_upgrade_preserves_active_generation_on_schema_mismatch(
     tmp_path: Path,
 ) -> None:

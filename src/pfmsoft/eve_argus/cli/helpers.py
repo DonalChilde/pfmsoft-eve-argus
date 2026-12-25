@@ -1,11 +1,23 @@
 """Helpers for the CLI."""
 
 import sys
-from typing import cast
+from typing import Annotated, cast
 
 import typer
 
 from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings
+
+LegacyStaticOption = Annotated[
+    bool, typer.Option("--legacy-static", help="Use the legacy static database.")
+]
+
+
+def validate_static_source_options(*, argus_static: bool, legacy_static: bool) -> None:
+    """Reject conflicting explicit static-source choices."""
+    if argus_static and legacy_static:
+        raise typer.BadParameter(
+            "--argus-static cannot be combined with --legacy-static."
+        )
 
 
 def get_stdin() -> str:

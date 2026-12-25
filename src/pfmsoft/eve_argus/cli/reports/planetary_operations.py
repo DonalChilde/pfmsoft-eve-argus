@@ -13,7 +13,11 @@ from rich.console import Console
 from pfmsoft.eve_argus.application.planetary_operations import (
     collect_planetary_operations,
 )
-from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
+from pfmsoft.eve_argus.cli.helpers import (
+    LegacyStaticOption,
+    get_eve_argus_settings_from_context,
+    validate_static_source_options,
+)
 from pfmsoft.eve_argus.reports.pi_operations import render_pi_operations
 
 logger = logging.getLogger(__name__)
@@ -39,8 +43,12 @@ def planetary_operations(
             help="Read the active Argus-owned generation; never fall back to Eve-SD.",
         ),
     ] = False,
+    legacy_static: LegacyStaticOption = False,
 ) -> None:
     """Generate an offline PI operations report without refreshing market data."""
+    validate_static_source_options(
+        argus_static=argus_static, legacy_static=legacy_static
+    )
     errors = Console(stderr=True)
     messenger = Console(stderr=True, quiet=quiet)
     try:

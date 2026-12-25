@@ -12,7 +12,11 @@ from pfmsoft.eve_sd import SdeClient
 from pfmsoft.eve_sd.errors import SdeError
 from pfmsoft.eve_sd.models import DownloadProgress
 
-from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
+from pfmsoft.eve_argus.cli.helpers import (
+    LegacyStaticOption,
+    get_eve_argus_settings_from_context,
+    validate_static_source_options,
+)
 from pfmsoft.eve_argus.static import (
     SUPPORTED_DATASETS,
     SUPPORTED_SDE_BUILD_NUMBER,
@@ -149,12 +153,19 @@ def init(
     ] = None,
     argus_static: Annotated[
         bool,
-        typer.Option("--argus-static", help="Initialize an empty Argus-owned catalog."),
+        typer.Option(
+            "--argus-static",
+            help="Initialize an empty Argus-owned catalog.",
+        ),
     ] = False,
+    legacy_static: LegacyStaticOption = False,
     offline: OfflineOption = False,
     indent: IndentOption = DEFAULT_INDENT,
 ) -> None:
     """Initialize a legacy database or an Argus-owned catalog without replacement."""
+    validate_static_source_options(
+        argus_static=argus_static, legacy_static=legacy_static
+    )
     with report_errors():
         if argus_static:
             if tenant is not None:

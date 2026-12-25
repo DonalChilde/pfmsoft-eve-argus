@@ -471,14 +471,21 @@ def settings(snapshot: Mock) -> EveArgusSettings:
     return Mock(spec=EveArgusSettings)
 
 
+@pytest.mark.parametrize("legacy_option", [False, True])
 def test_exports_type_fields_and_linked_names(
-    settings: EveArgusSettings, tmp_path: Path
+    settings: EveArgusSettings, tmp_path: Path, legacy_option: bool
 ) -> None:
     """Export linked names, a market-group path, and description as the final field."""
     destination = tmp_path / "output"
     result = CliRunner().invoke(
         app,
-        ["export", "types", "--to", str(destination)],
+        [
+            "export",
+            "types",
+            "--to",
+            str(destination),
+            *(["--legacy-static"] if legacy_option else []),
+        ],
         obj={SETTINGS_KEY: settings},
     )
     assert result.exit_code == 0, result.output

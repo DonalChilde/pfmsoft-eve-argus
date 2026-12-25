@@ -17,7 +17,11 @@ from pfmsoft.eve_argus.cli.export._helpers import (
     check_output_paths,
     write_outputs,
 )
-from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
+from pfmsoft.eve_argus.cli.helpers import (
+    LegacyStaticOption,
+    get_eve_argus_settings_from_context,
+    validate_static_source_options,
+)
 from pfmsoft.eve_argus.models.types import Language
 from pfmsoft.eve_argus.settings import EveArgusSettings
 from pfmsoft.eve_argus.static import (
@@ -58,6 +62,7 @@ def types(
             help="Read the active Argus-owned generation; never fall back to Eve-SD.",
         ),
     ] = False,
+    legacy_static: LegacyStaticOption = False,
     language: Annotated[
         Language | None,
         typer.Option(
@@ -67,6 +72,9 @@ def types(
     ] = None,
 ) -> None:
     """Export types from the configured Argus static database, offline."""
+    validate_static_source_options(
+        argus_static=argus_static, legacy_static=legacy_static
+    )
     settings = get_eve_argus_settings_from_context(ctx)
     try:
         _export_types(

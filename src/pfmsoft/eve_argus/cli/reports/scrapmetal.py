@@ -22,7 +22,11 @@ from pfmsoft.eve_argus.application.scrapmetal import (
     ScrapmetalStarted,
     collect_scrapmetal_reports,
 )
-from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
+from pfmsoft.eve_argus.cli.helpers import (
+    LegacyStaticOption,
+    get_eve_argus_settings_from_context,
+    validate_static_source_options,
+)
 from pfmsoft.eve_argus.helpers.file_safe_string import file_safe_string
 from pfmsoft.eve_argus.reports.scrapmetal import (
     HISTORY_STALE_DAYS,
@@ -70,6 +74,7 @@ def scrapmetal(
             help="Read the active Argus generation; never fall back to Eve-SD.",
         ),
     ] = False,
+    legacy_static: LegacyStaticOption = False,
     yield_percent: Annotated[
         float, _percent_option("Reprocessing yield percent.")
     ] = 55.0,
@@ -99,6 +104,9 @@ def scrapmetal(
     Writes per-hub deal reports (Markdown, CSV, JSON) and one price-point list
     (CSV, JSON) from the latest stored orders and history, without fetching data.
     """
+    validate_static_source_options(
+        argus_static=argus_static, legacy_static=legacy_static
+    )
     settings = get_eve_argus_settings_from_context(ctx)
     errors = Console(stderr=True)
     try:

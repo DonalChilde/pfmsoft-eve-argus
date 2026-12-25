@@ -125,8 +125,9 @@ uv run eve-argus static prune --generation GENERATION_ID --offline
 initialization, import, activation, recovery or pruning. Argus initialization
 creates an empty catalog without replacing an existing one; import also
 initializes a missing catalog automatically. Without `--argus-static`, `init`
-continues to initialize the legacy database. Configure the application tenant
-before importing an Argus generation. These commands do not synchronize or
+continues to initialize the legacy database. Use `--legacy-static` to select
+it explicitly. Configure the application tenant before importing an Argus
+generation. These commands do not synchronize or
 mutate an existing Eve-SD source database. `--download` fetches one manifest
 for the configured tenant and checks all required schemas before downloading
 the required JSONL datasets. It removes temporary files after success or a
@@ -275,7 +276,10 @@ and stored market paths. Market-group export includes direct published-type
 memberships. Omit `--language` to use the application setting. Missing Argus
 storage or datasets are errors, not requests to fall back to Eve-SD. Without
 `--argus-static`, exports retain their old behavior; the migration flag is
-temporary until all callers use Argus storage.
+temporary until all callers use Argus storage. Export, report and fetch
+commands that support `--argus-static` also accept `--legacy-static` to
+select the existing source explicitly. Do not combine the two options. The
+default has not changed.
 
 Price summaries, history summaries, planetary operations, hub trades, station
 trades, scrapmetal and industry reports offer an opt-in Argus path:

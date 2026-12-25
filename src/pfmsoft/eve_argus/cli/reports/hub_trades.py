@@ -19,7 +19,11 @@ from pfmsoft.eve_argus.application.hub_trades import (
     InvalidHubTradeMarketGroupError,
     collect_hub_trade_reports,
 )
-from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
+from pfmsoft.eve_argus.cli.helpers import (
+    LegacyStaticOption,
+    get_eve_argus_settings_from_context,
+    validate_static_source_options,
+)
 from pfmsoft.eve_argus.cli.reports._hub_snapshots import (
     option_decimal,
     percent_option,
@@ -61,6 +65,7 @@ def hub_trades(
             help="Read the active Argus generation; never fall back to Eve-SD.",
         ),
     ] = False,
+    legacy_static: LegacyStaticOption = False,
     sales_tax: Annotated[
         float, percent_option("Sales tax percent of the gross sale value.")
     ] = 0.0,
@@ -93,6 +98,9 @@ def hub_trades(
     stored regional orders, without fetching data. Quantities walk both order
     books; rows are ranked by net profit after sales tax and transport.
     """
+    validate_static_source_options(
+        argus_static=argus_static, legacy_static=legacy_static
+    )
     try:
         options = HubTradesOptions(
             sales_tax_percent=option_decimal(sales_tax),

@@ -16,7 +16,11 @@ from pfmsoft.eve_argus.application.history_summary import (
     InvalidHistoryRegionError,
     collect_history_summaries,
 )
-from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
+from pfmsoft.eve_argus.cli.helpers import (
+    LegacyStaticOption,
+    get_eve_argus_settings_from_context,
+    validate_static_source_options,
+)
 from pfmsoft.eve_argus.helpers.file_safe_string import file_safe_string
 from pfmsoft.eve_argus.models.market_hubs import MARKET_HUBS
 from pfmsoft.eve_argus.reports.history_summary import HistorySummaryReport
@@ -73,8 +77,12 @@ def history_summary(
             help="Read the active Argus-owned generation; never fall back to Eve-SD.",
         ),
     ] = False,
+    legacy_static: LegacyStaticOption = False,
 ) -> None:
     """Summarize stored regional market history over a date window."""
+    validate_static_source_options(
+        argus_static=argus_static, legacy_static=legacy_static
+    )
     if not region_id and not hubs:
         raise typer.BadParameter("Select at least one --region-id or use --hubs.")
     if start_date is not None:

@@ -188,9 +188,18 @@ def test_static_cli_source_and_progress(
         client.__exit__.assert_called_once()
 
 
-def test_init_creates_empty_argus_database(settings: EveArgusSettings) -> None:
+@pytest.mark.parametrize("legacy_option", [False, True])
+def test_init_creates_empty_argus_database(
+    settings: EveArgusSettings, legacy_option: bool
+) -> None:
     """Initialize the fixed database path with the selected tenant."""
-    result = _invoke(settings, "init", "--tenant", "test-tenant")
+    result = _invoke(
+        settings,
+        "init",
+        "--tenant",
+        "test-tenant",
+        *(["--legacy-static"] if legacy_option else []),
+    )
     path = settings.eve_link_settings.eve_sd_settings.sde_database_file
 
     assert result.exit_code == 0, result.output

@@ -19,7 +19,11 @@ from pfmsoft.eve_argus.application.price_summaries import (
     PriceSummaryStarted,
     collect_regional_price_summaries,
 )
-from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
+from pfmsoft.eve_argus.cli.helpers import (
+    LegacyStaticOption,
+    get_eve_argus_settings_from_context,
+    validate_static_source_options,
+)
 from pfmsoft.eve_argus.dynamic.order_summary import (
     FILTER_FACTOR_DEFAULT,
     validate_summary_options,
@@ -77,8 +81,12 @@ def price_summaries(
             help="Read the active Argus-owned generation; never fall back to Eve-SD.",
         ),
     ] = False,
+    legacy_static: LegacyStaticOption = False,
 ) -> None:
     """Export region- or system-scoped prices from the latest stored orders."""
+    validate_static_source_options(
+        argus_static=argus_static, legacy_static=legacy_static
+    )
     if not region_id and not system_id and not hubs:
         raise typer.BadParameter(
             "Select at least one --region-id, --system-id, or use --hubs."

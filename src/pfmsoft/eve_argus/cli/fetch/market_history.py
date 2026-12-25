@@ -43,7 +43,11 @@ from pfmsoft.eve_argus.cli.fetch._helpers import (
     report_update_result,
 )
 from pfmsoft.eve_argus.cli.fetch._selection_file import load_selection_file
-from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
+from pfmsoft.eve_argus.cli.helpers import (
+    LegacyStaticOption,
+    get_eve_argus_settings_from_context,
+    validate_static_source_options,
+)
 from pfmsoft.eve_argus.eve_argus import EveArgusResources
 from pfmsoft.eve_argus.fetch_esi import market_history_bulk as bulk
 from pfmsoft.eve_argus.fetch_esi.update import UpdateStatus
@@ -195,6 +199,7 @@ def fetch_market_history(
             help="Read the active Argus generation; never fall back to Eve-SD.",
         ),
     ] = False,
+    legacy_static: LegacyStaticOption = False,
 ) -> None:
     """Fetch history using exactly one type-selection mode, region by region.
 
@@ -204,6 +209,9 @@ def fetch_market_history(
     region has an independent failure budget. --stale-after-days adds a received-age
     gate after selection without overriding existing expiration checks.
     """
+    validate_static_source_options(
+        argus_static=argus_static, legacy_static=legacy_static
+    )
     region_ids = list(region_id or ())
     file_type_ids: tuple[int, ...] = ()
     if from_file is not None:

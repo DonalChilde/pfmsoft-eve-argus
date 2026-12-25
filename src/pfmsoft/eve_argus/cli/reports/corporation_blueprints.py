@@ -15,7 +15,11 @@ from pfmsoft.eve_argus.application.corporation_blueprints import (
     collect_prepared_corporation_blueprints,
     prepare_corporation_blueprints,
 )
-from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
+from pfmsoft.eve_argus.cli.helpers import (
+    LegacyStaticOption,
+    get_eve_argus_settings_from_context,
+    validate_static_source_options,
+)
 from pfmsoft.eve_argus.dynamic.models import CorporationBlueprintsResponse
 from pfmsoft.eve_argus.eve_argus import EveArgusResources
 from pfmsoft.eve_argus.helpers.file_safe_string import file_safe_string
@@ -62,8 +66,12 @@ def corporation_blueprints(
             help="Read the active Argus generation; never fall back to Eve-SD.",
         ),
     ] = False,
+    legacy_static: LegacyStaticOption = False,
 ) -> None:
     """Report all owned blueprints and missing originals without refreshing inventory."""
+    validate_static_source_options(
+        argus_static=argus_static, legacy_static=legacy_static
+    )
     settings = get_eve_argus_settings_from_context(ctx)
     resolved_id = settings.corporation_id if corporation_id is None else corporation_id
     if resolved_id is None or resolved_id <= 0:

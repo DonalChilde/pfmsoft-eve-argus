@@ -20,7 +20,11 @@ from pfmsoft.eve_argus.application.station_trades import (
     StationTradesStarted,
     collect_station_trade_reports,
 )
-from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
+from pfmsoft.eve_argus.cli.helpers import (
+    LegacyStaticOption,
+    get_eve_argus_settings_from_context,
+    validate_static_source_options,
+)
 from pfmsoft.eve_argus.cli.reports._hub_snapshots import (
     option_decimal,
     percent_option,
@@ -66,6 +70,7 @@ def station_trades(
             help="Read the active Argus generation; never fall back to Eve-SD.",
         ),
     ] = False,
+    legacy_static: LegacyStaticOption = False,
     buy_broker_fee: Annotated[
         float, percent_option("Broker fee percent on the proposed buy order.")
     ] = 0.0,
@@ -100,6 +105,9 @@ def station_trades(
     regional orders and history, without fetching data. Rows are ranked by an
     estimated daily net profit from a share of regional traded volume.
     """
+    validate_static_source_options(
+        argus_static=argus_static, legacy_static=legacy_static
+    )
     try:
         options = StationTradesOptions(
             participation_percent=option_decimal(participation_percent),
