@@ -20,15 +20,15 @@ from pfmsoft.eve_argus.esi.models import (
     PostUniverseNamesDetail,
 )
 from pfmsoft.eve_argus.models.types import Language
+from pfmsoft.eve_argus.static import (
+    IndustryActivityRecord,
+    MarketGroupPath,
+    TypeRecord,
+)
 from pfmsoft.eve_argus.static.market_paths import (
     DerivedMarketGroup,
     LegacyNamedMarketType,
     resolve_market_path,
-)
-from pfmsoft.eve_argus.static.models import (
-    IndustryActivityRecord,
-    MarketGroupPath,
-    TypeRecord,
 )
 
 

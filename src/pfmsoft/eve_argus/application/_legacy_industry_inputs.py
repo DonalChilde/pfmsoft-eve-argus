@@ -8,7 +8,7 @@ from pfmsoft.eve_argus.eve_sde_msgspec.models import (
     blueprints_InventionActivity,
     blueprints_ProductionActivity,
 )
-from pfmsoft.eve_argus.static.models import (
+from pfmsoft.eve_argus.static import (
     Blueprint_Activity,
     Blueprint_Material,
     Blueprint_Product,

@@ -49,7 +49,7 @@ from pfmsoft.eve_argus.fetch_esi import market_history_bulk as bulk
 from pfmsoft.eve_argus.fetch_esi.update import UpdateStatus
 from pfmsoft.eve_argus.models.market_hubs import MARKET_HUBS
 from pfmsoft.eve_argus.settings import EveArgusSettings
-from pfmsoft.eve_argus.static.models import RegionRecord
+from pfmsoft.eve_argus.static import RegionRecord
 
 logger = logging.getLogger(__name__)
 app = typer.Typer(no_args_is_help=True)

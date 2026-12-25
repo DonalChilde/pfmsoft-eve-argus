@@ -29,18 +29,18 @@ from pfmsoft.eve_argus.dynamic.models import (
 )
 from pfmsoft.eve_argus.market_history.models import HistorySummaryRecord
 from pfmsoft.eve_argus.models.market_hubs import MarketHub
-from pfmsoft.eve_argus.static.market_paths import (
-    DerivedMarketGroup,
-    LegacyPublishedMarketType,
-    resolve_market_path,
-)
-from pfmsoft.eve_argus.static.models import (
+from pfmsoft.eve_argus.static import (
     MarketGroupPath,
     TypeMaterials_Material,
     TypeRecord,
 )
-from pfmsoft.eve_argus.static.models import (
+from pfmsoft.eve_argus.static import (
     TypeMaterialsRecord as ArgusTypeMaterialsRecord,
+)
+from pfmsoft.eve_argus.static.market_paths import (
+    DerivedMarketGroup,
+    LegacyPublishedMarketType,
+    resolve_market_path,
 )
 
 

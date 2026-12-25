@@ -20,9 +20,8 @@ from pfmsoft.eve_argus.reports.corp_blueprints import (
     collect_corporation_blueprints_report,
 )
 from pfmsoft.eve_argus.settings import EveArgusSettings
-from pfmsoft.eve_argus.static import open_static_snapshot
+from pfmsoft.eve_argus.static import MarketGroupPath, TypeRecord, open_static_snapshot
 from pfmsoft.eve_argus.static.market_paths import DerivedMarketGroup
-from pfmsoft.eve_argus.static.models import MarketGroupPath, TypeRecord
 
 
 @dataclass(slots=True, kw_only=True, frozen=True)

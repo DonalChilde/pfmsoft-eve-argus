@@ -8,8 +8,8 @@ from whenever import Instant
 
 from pfmsoft.eve_argus.fetch_esi.update import Expirable, UpdateResult, UpdateStatus
 from pfmsoft.eve_argus.settings import EveArgusSettings
+from pfmsoft.eve_argus.static import TypeRecord
 from pfmsoft.eve_argus.static.market_paths import LegacyPublishedMarketType
-from pfmsoft.eve_argus.static.models import TypeRecord
 
 
 def report_market_history_failure(

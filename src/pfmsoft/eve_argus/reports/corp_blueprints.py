@@ -20,12 +20,12 @@ from pfmsoft.eve_argus.esi.models import (
     PostUniverseNamesDetail,
 )
 from pfmsoft.eve_argus.models.types import Language
+from pfmsoft.eve_argus.static import MarketGroupPath, TypeRecord
 from pfmsoft.eve_argus.static.market_paths import (
     DerivedMarketGroup,
     LegacyPublishedMarketType,
     resolve_market_path,
 )
-from pfmsoft.eve_argus.static.models import MarketGroupPath, TypeRecord
 
 
 class LegacyBlueprintMarketType(LegacyPublishedMarketType, Protocol):

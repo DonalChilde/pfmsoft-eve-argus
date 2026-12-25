@@ -12,13 +12,17 @@ from pfmsoft.eve_argus.esi import validate as EsiValidate
 from pfmsoft.eve_argus.helpers.market_groups import filter_type_ids_by_market_path
 from pfmsoft.eve_argus.models.types import Language
 from pfmsoft.eve_argus.settings import EveArgusSettings
-from pfmsoft.eve_argus.static import open_static_snapshot
+from pfmsoft.eve_argus.static import (
+    MarketGroupPath,
+    RegionRecord,
+    TypeRecord,
+    open_static_snapshot,
+)
 from pfmsoft.eve_argus.static.market_paths import (
     DerivedMarketGroup,
     LegacyLocalizedName,
     LegacyPublishedMarketType,
 )
-from pfmsoft.eve_argus.static.models import MarketGroupPath, RegionRecord, TypeRecord
 
 type SelectionType = LegacyPublishedMarketType | TypeRecord
 

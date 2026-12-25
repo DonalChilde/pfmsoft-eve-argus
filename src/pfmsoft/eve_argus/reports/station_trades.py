@@ -36,12 +36,12 @@ from pfmsoft.eve_argus.market_history.history_summary import (
 )
 from pfmsoft.eve_argus.market_history.models import MarketHistoryRecord
 from pfmsoft.eve_argus.models.market_hubs import MarketHub
+from pfmsoft.eve_argus.static import MarketGroupPath, TypeRecord
 from pfmsoft.eve_argus.static.market_paths import (
     DerivedMarketGroup,
     LegacyPublishedMarketType,
     resolve_market_path,
 )
-from pfmsoft.eve_argus.static.models import MarketGroupPath, TypeRecord
 
 SCHEMA_VERSION: Literal[2] = 2
 HISTORY_DAYS = 10

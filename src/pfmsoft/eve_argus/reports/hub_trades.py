@@ -36,11 +36,11 @@ from pfmsoft.eve_argus.reports.station_trades import (
     validate_market_group_ids,
     validate_order_snapshot,
 )
+from pfmsoft.eve_argus.static import MarketGroupPath, TypeRecord
 from pfmsoft.eve_argus.static.market_paths import (
     DerivedMarketGroup,
     LegacyPublishedMarketType,
 )
-from pfmsoft.eve_argus.static.models import MarketGroupPath, TypeRecord
 
 
 class LegacyHubMarketType(LegacyPublishedMarketType, Protocol):

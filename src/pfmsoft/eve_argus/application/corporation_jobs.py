@@ -20,15 +20,15 @@ from pfmsoft.eve_argus.reports.corp_industry_jobs import (
     collect_corporation_jobs_report,
 )
 from pfmsoft.eve_argus.settings import EveArgusSettings
-from pfmsoft.eve_argus.static import open_static_snapshot
-from pfmsoft.eve_argus.static.market_paths import (
-    DerivedMarketGroup,
-    LegacyNamedMarketType,
-)
-from pfmsoft.eve_argus.static.models import (
+from pfmsoft.eve_argus.static import (
     IndustryActivityRecord,
     MarketGroupPath,
     TypeRecord,
+    open_static_snapshot,
+)
+from pfmsoft.eve_argus.static.market_paths import (
+    DerivedMarketGroup,
+    LegacyNamedMarketType,
 )
 
 

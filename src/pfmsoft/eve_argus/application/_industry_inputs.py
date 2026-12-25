@@ -34,14 +34,14 @@ from pfmsoft.eve_argus.reports.industry import (
     Unavailable,
 )
 from pfmsoft.eve_argus.settings import EveArgusSettings
-from pfmsoft.eve_argus.static import open_static_snapshot
-from pfmsoft.eve_argus.static.market_paths import resolve_market_path
-from pfmsoft.eve_argus.static.models import (
+from pfmsoft.eve_argus.static import (
     BlueprintRecord,
     CategoryRecord,
     GroupRecord,
     TypeRecord,
+    open_static_snapshot,
 )
+from pfmsoft.eve_argus.static.market_paths import resolve_market_path
 
 D = Decimal
 
