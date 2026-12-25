@@ -95,6 +95,33 @@ def test_keyed_records_filters_and_missing_records(settings: EveArgusSettings) -
         snapshot.types()
 
 
+@pytest.mark.parametrize(
+    ("attribute", "replacement"),
+    [
+        ("generation_id", "another-generation"),
+        ("release_id", "another-release"),
+        ("database", Path("another.sqlite")),
+    ],
+)
+def test_snapshot_identity_cannot_change(
+    settings: EveArgusSettings, attribute: str, replacement: str | Path
+) -> None:
+    """Keep record provenance tied to the opened generation and database."""
+    with open_static_snapshot(settings) as snapshot:
+        original = (snapshot.generation_id, snapshot.release_id, snapshot.database)
+        with pytest.raises(AttributeError):
+            setattr(snapshot, attribute, replacement)
+        assert (
+            snapshot.generation_id,
+            snapshot.release_id,
+            snapshot.database,
+        ) == original
+        assert snapshot.type(34).name == "34 en"
+        assert snapshot.market_group_paths() == {10: ((10,), ("Root",))}
+    with pytest.raises(RuntimeError, match="closed"):
+        snapshot.type(34)
+
+
 def test_batch_direct_market_group_memberships(settings: EveArgusSettings) -> None:
     """Return all groups with sorted, directly assigned published type IDs."""
     database = StaticSettings.from_application(settings).releases / "fixture.sqlite"

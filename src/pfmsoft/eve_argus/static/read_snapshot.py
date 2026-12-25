@@ -5,7 +5,7 @@ import sqlite3
 from collections import defaultdict
 from collections.abc import Collection, Generator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from pfmsoft.eve_argus.models.types import Language
@@ -116,7 +116,14 @@ def _group_record(row: sqlite3.Row) -> MarketGroupRecord:
     )
 
 
-@dataclass(slots=True, kw_only=True)
+@dataclass(slots=True)
+class _SnapshotState:
+    closed: bool = False
+    paths_validated: bool = False
+    schemas_checked: bool = False
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class ArgusSnapshot:
     """One immutable generation and one captured application language.
 
@@ -131,20 +138,20 @@ class ArgusSnapshot:
     database: Path
     _language: Language
     _connection: sqlite3.Connection
-    _closed: bool = False
-    _paths_validated: bool = False
-    _schemas_checked: bool = False
+    _state: _SnapshotState = field(
+        default_factory=_SnapshotState, repr=False, compare=False
+    )
 
     def _check_open(self) -> None:
-        if self._closed:
+        if self._state.closed:
             raise RuntimeError("Static snapshot is closed")
 
     def _check(self) -> None:
         self._check_open()
-        if not self._schemas_checked:
+        if not self._state.schemas_checked:
             version = self._connection.execute("PRAGMA user_version").fetchone()[0]
             _validate_supported_schemas(self._connection, version=version)
-            self._schemas_checked = True
+            self._state.schemas_checked = True
 
     def _resolve_language(self, language: Language | None) -> Language:
         self._check()
@@ -155,9 +162,9 @@ class ArgusSnapshot:
 
     def _check_market_paths(self) -> None:
         self._check()
-        if not self._paths_validated:
+        if not self._state.paths_validated:
             validate_market_group_paths(self._connection)
-            self._paths_validated = True
+            self._state.paths_validated = True
 
     def _require_dataset(self, dataset: str, *, version: int) -> None:
         self._check()
@@ -700,4 +707,4 @@ def open_static_snapshot(settings: EveArgusSettings) -> Generator[ArgusSnapshot]
         try:
             yield snapshot
         finally:
-            snapshot._closed = True
+            snapshot._state.closed = True

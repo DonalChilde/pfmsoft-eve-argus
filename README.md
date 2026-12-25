@@ -46,6 +46,7 @@ regenerate application source implicitly during normal startup.
 The new static package provides `open_static_snapshot(settings)` in
 `pfmsoft.eve_argus.static.read_snapshot`. It reads a prepared Argus release
 database without creating files or taking dynamic-database write locks.
+The captured generation ID, release ID and database path cannot be changed.
 Single-record reads raise `LookupError` when no record exists. Collection reads
 return dictionaries keyed by record ID. `types(published=True)` filters in SQL;
 `published_type_ids()` returns sorted IDs without loading complete records.
