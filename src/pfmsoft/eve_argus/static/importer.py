@@ -472,6 +472,7 @@ def _insert_dataset(
     *,
     source: ReleaseSource,
     dataset: str,
+    allowed_fields: frozenset[str],
     counts: dict[str, int],
     fallbacks: list[TranslationFallback],
 ) -> str:
@@ -480,6 +481,9 @@ def _insert_dataset(
     )
     record_hashes: list[bytes] = []
     for record in source.records(dataset):
+        unknown = record.keys() - allowed_fields
+        if unknown:
+            raise ValueError(f"Unexpected {dataset} record fields: {sorted(unknown)}")
         values = _values(
             record,
             dataset=dataset,
@@ -636,6 +640,11 @@ def import_release(
             with open_database(staging, read_only=False) as connection:
                 dataset_hashes = {}
                 for dataset, schema in schemas.items():
+                    properties = schema.get("properties")
+                    if not isinstance(properties, dict) or not all(
+                        isinstance(key, str) for key in properties
+                    ):
+                        raise ValueError(f"Invalid static schema properties: {dataset}")
                     serialized = json.dumps(schema, sort_keys=True, allow_nan=False)
                     schema_hash = hashlib.sha256(serialized.encode()).hexdigest()
                     connection.execute(
@@ -648,6 +657,7 @@ def import_release(
                             connection,
                             source=source,
                             dataset=dataset,
+                            allowed_fields=frozenset(properties),
                             counts=counts,
                             fallbacks=fallbacks,
                         ),

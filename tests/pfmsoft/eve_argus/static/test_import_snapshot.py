@@ -669,6 +669,24 @@ def test_failed_relationship_reports_the_affected_record(tmp_path: Path) -> None
     )
 
 
+@pytest.mark.parametrize("dataset", ["types", "marketGroups", "groups"])
+def test_import_rejects_unexpected_source_fields(tmp_path: Path, dataset: str) -> None:
+    """Do not publish records after silently dropping unknown source fields."""
+    settings = get_settings(tmp_path)
+    first = import_release(settings, source=Source())
+    source = Source(release_id="later")
+    source.data[dataset][0]["unexpectedField"] = "value"
+
+    with pytest.raises(ValueError, match=f"{dataset}.*unexpectedField"):
+        import_release(settings, source=source)
+    with open_static_snapshot(settings) as snapshot:
+        assert snapshot.generation_id == first.generation_id
+    failed = next(
+        report for report in list_import_reports(settings) if report.status == "failed"
+    )
+    assert failed.error_message and "unexpectedField" in failed.error_message
+
+
 @pytest.mark.parametrize(
     ("dataset", "record", "field"),
     [

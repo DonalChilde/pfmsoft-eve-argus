@@ -104,6 +104,8 @@ depend on it.
   silently removing records from a collection.
 - The importer distinguishes absent optional source fields from invalid explicit
   null values in the supported non-nullable schemas.
+- Top-level record fields outside the matched schema fail import instead of
+  being silently discarded. This is not full JSON Schema validation.
 - Collection methods return dictionaries keyed by record ID. Publication
   filtering runs in SQL and preserves missing flags as `None`.
 - Preflight is advisory. It checks official `afterBuildNumber` thresholds and
