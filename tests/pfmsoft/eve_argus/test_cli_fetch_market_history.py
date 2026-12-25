@@ -76,6 +76,7 @@ def test_fetch_reports_success(
         [
             "fetch",
             "market-history",
+            "--legacy-static",
             "--region-id",
             "10000002",
             "--type-id",
@@ -119,6 +120,7 @@ def test_fetch_failure_is_visible(
         [
             "fetch",
             "market-history",
+            "--legacy-static",
             "--region-id",
             "10000002",
             "--type-id",
@@ -151,7 +153,16 @@ def test_fetch_requires_both_integer_ids(
     """Invalid or missing IDs are rejected before acquiring external resources."""
     result = CliRunner().invoke(
         app,
-        ["fetch", "market-history", *arguments],
+        [
+            "fetch",
+            "market-history",
+            *(
+                []
+                if "--argus-static" in arguments or "--legacy-static" in arguments
+                else ["--legacy-static"]
+            ),
+            *arguments,
+        ],
         obj={SETTINGS_KEY: environment.settings},
     )
 

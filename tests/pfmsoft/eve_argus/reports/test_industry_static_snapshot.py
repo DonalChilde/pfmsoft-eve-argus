@@ -45,4 +45,5 @@ def test_unknown_system_is_checked_in_current_release(
             corporation_id=7,
             system_id=999,
             generated_at=datetime(2026, 1, 12, tzinfo=UTC),
+            argus_static=False,
         )

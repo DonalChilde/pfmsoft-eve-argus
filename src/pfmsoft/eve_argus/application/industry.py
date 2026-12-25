@@ -66,7 +66,7 @@ def collect_industry_report(
     options: IndustryOptions,
     generated_at: datetime | None = None,
     on_event: Callable[[IndustryEvent], None] | None = None,
-    argus_static: bool = False,
+    argus_static: bool = True,
 ) -> Report:
     """Collect a structured report without fetching data or writing files.
 

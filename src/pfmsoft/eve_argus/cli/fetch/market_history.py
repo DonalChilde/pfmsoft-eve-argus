@@ -46,7 +46,7 @@ from pfmsoft.eve_argus.cli.fetch._selection_file import load_selection_file
 from pfmsoft.eve_argus.cli.helpers import (
     LegacyStaticOption,
     get_eve_argus_settings_from_context,
-    validate_static_source_options,
+    use_argus_static,
 )
 from pfmsoft.eve_argus.eve_argus import EveArgusResources
 from pfmsoft.eve_argus.fetch_esi import market_history_bulk as bulk
@@ -80,7 +80,7 @@ class HistoryFetchOptions:
     progress: ProgressStyle
     quiet: bool
     stale_after_days: int = 6
-    argus_static: bool = False
+    argus_static: bool = True
 
     @property
     def single_pair(self) -> bool:
@@ -209,7 +209,7 @@ def fetch_market_history(
     region has an independent failure budget. --stale-after-days adds a received-age
     gate after selection without overriding existing expiration checks.
     """
-    validate_static_source_options(
+    argus_static = use_argus_static(
         argus_static=argus_static, legacy_static=legacy_static
     )
     region_ids = list(region_id or ())

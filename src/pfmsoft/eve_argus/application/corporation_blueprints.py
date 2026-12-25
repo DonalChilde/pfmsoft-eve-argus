@@ -41,7 +41,7 @@ def prepare_corporation_blueprints(
     *,
     corporation_id: int,
     on_selected: Callable[[CorporationBlueprintsResponse], None] | None = None,
-    argus_static: bool = False,
+    argus_static: bool = True,
 ) -> PreparedCorporationBlueprints:
     """Read the latest corporation inventory and its release-pinned static data.
 

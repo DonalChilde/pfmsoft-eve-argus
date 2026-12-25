@@ -47,7 +47,7 @@ def prepare_corporation_jobs(
     *,
     corporation_id: int,
     on_selected: Callable[[CorporationIndustryJobsResponse], None] | None = None,
-    argus_static: bool = False,
+    argus_static: bool = True,
 ) -> PreparedCorporationJobs:
     """Read the latest corporation jobs and release-pinned static data.
 

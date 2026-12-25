@@ -112,7 +112,7 @@ def collect_station_trade_reports(
     options: StationTradesOptions,
     generated_at: Instant | None = None,
     on_event: Callable[[StationTradesEvent], None] | None = None,
-    argus_static: bool = False,
+    argus_static: bool = True,
 ) -> StationTradesResult:
     """Collect one report per hub without fetching or writing report files.
 

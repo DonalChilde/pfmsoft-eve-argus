@@ -60,7 +60,7 @@ def collect_hub_trade_reports(
     options: HubTradesOptions,
     generated_at: Instant | None = None,
     on_event: Callable[[HubTradesEvent], None] | None = None,
-    argus_static: bool = False,
+    argus_static: bool = True,
 ) -> tuple[HubTradesReport, ...]:
     """Collect one report per configured source hub without fetching or writing.
 

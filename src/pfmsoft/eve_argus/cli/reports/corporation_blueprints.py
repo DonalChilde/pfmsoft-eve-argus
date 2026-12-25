@@ -18,7 +18,7 @@ from pfmsoft.eve_argus.application.corporation_blueprints import (
 from pfmsoft.eve_argus.cli.helpers import (
     LegacyStaticOption,
     get_eve_argus_settings_from_context,
-    validate_static_source_options,
+    use_argus_static,
 )
 from pfmsoft.eve_argus.dynamic.models import CorporationBlueprintsResponse
 from pfmsoft.eve_argus.eve_argus import EveArgusResources
@@ -69,7 +69,7 @@ def corporation_blueprints(
     legacy_static: LegacyStaticOption = False,
 ) -> None:
     """Report all owned blueprints and missing originals without refreshing inventory."""
-    validate_static_source_options(
+    argus_static = use_argus_static(
         argus_static=argus_static, legacy_static=legacy_static
     )
     settings = get_eve_argus_settings_from_context(ctx)

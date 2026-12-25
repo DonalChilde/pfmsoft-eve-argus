@@ -163,7 +163,7 @@ def collect_regional_price_summaries(
     filter_factor: Decimal = FILTER_FACTOR_DEFAULT,
     generated_at: Instant | None = None,
     on_event: Callable[[PriceSummaryEvent], None] | None = None,
-    argus_static: bool = False,
+    argus_static: bool = True,
 ) -> tuple[PriceSummariesReport, ...]:
     """Collect selected prices without refreshing data or writing report files.
 

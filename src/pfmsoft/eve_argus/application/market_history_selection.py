@@ -326,14 +326,14 @@ def prepare_history_selection(
     settings: EveArgusSettings,
     *,
     request: HistorySelectionRequest,
-    argus_static: bool = False,
+    argus_static: bool = True,
 ) -> HistoryStaticSelection:
     """Copy and validate selection inputs under one short-lived release lock.
 
     Explicit IDs are unrestricted; validated IDs must be published and
     market-listed. A single explicit pair may refer to an unknown region.
     No ESI requests are made, and the static lock is released before returning.
-    The opt-in Argus path does not acquire the legacy lock or fall back to Eve-SD.
+    The default Argus path does not acquire the legacy lock or fall back to Eve-SD.
 
     Raises:
         HistorySelectionError: If selection options or requested IDs are invalid.

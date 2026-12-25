@@ -239,7 +239,7 @@ def read_inputs(
     te: int = 20,
     history_stale_days: int = 7,
     build_pi: bool = False,
-    argus_static: bool = False,
+    argus_static: bool = True,
 ) -> tuple[Inputs, tuple[int, ...]]:
     """Read selected snapshots without fetching, migration, or schema initialization.
 

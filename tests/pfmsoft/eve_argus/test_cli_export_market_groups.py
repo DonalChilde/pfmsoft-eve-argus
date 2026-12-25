@@ -313,6 +313,7 @@ def test_language_option_requires_argus_storage(
         [
             "export",
             "market-groups",
+            "--legacy-static",
             "--language",
             "de",
             "--to",
@@ -321,7 +322,7 @@ def test_language_option_requires_argus_storage(
         obj={SETTINGS_KEY: get_settings(tmp_path)},
     )
     assert result.exit_code == 1
-    assert "--language requires --argus-static" in result.stderr
+    assert "--language is not supported with --legacy-static" in result.stderr
     snapshot.assert_not_called()
 
 
@@ -381,7 +382,7 @@ def test_exports_complete_dataset_in_both_formats(
     destination = tmp_path / "output"
     result = CliRunner().invoke(
         app,
-        ["export", "market-groups", "--to", str(destination)],
+        ["export", "market-groups", "--legacy-static", "--to", str(destination)],
         obj={SETTINGS_KEY: settings},
     )
     assert result.exit_code == 0, result.output
@@ -436,7 +437,7 @@ def test_csv_is_sorted_by_rendered_string_path(
     destination = tmp_path / "output"
     result = CliRunner().invoke(
         app,
-        ["export", "market-groups", "--to", str(destination)],
+        ["export", "market-groups", "--legacy-static", "--to", str(destination)],
         obj={SETTINGS_KEY: settings},
     )
     assert result.exit_code == 0, result.output
@@ -457,7 +458,14 @@ def test_quiet_export(settings: EveArgusSettings, tmp_path: Path) -> None:
     destination = tmp_path / "output"
     result = CliRunner().invoke(
         app,
-        ["export", "market-groups", "--to", str(destination), "--quiet"],
+        [
+            "export",
+            "market-groups",
+            "--legacy-static",
+            "--to",
+            str(destination),
+            "--quiet",
+        ],
         obj={SETTINGS_KEY: settings},
     )
     assert result.exit_code == 0, result.output
@@ -476,7 +484,7 @@ def test_mismatched_groups_are_reported(
     destination = tmp_path / "output"
     result = CliRunner().invoke(
         app,
-        ["export", "market-groups", "--to", str(destination)],
+        ["export", "market-groups", "--legacy-static", "--to", str(destination)],
         obj={SETTINGS_KEY: settings},
     )
     assert result.exit_code == 1
@@ -496,7 +504,7 @@ def test_existing_output_requires_overwrite(
     destination.mkdir()
     existing = destination / filename
     existing.write_text("keep me")
-    args = ["export", "market-groups", "--to", str(destination)]
+    args = ["export", "market-groups", "--legacy-static", "--to", str(destination)]
     result = CliRunner().invoke(app, args, obj={SETTINGS_KEY: settings})
     assert result.exit_code == 1
     assert "--overwrite" in result.output
@@ -518,7 +526,7 @@ def test_empty_dataset_retains_headers(
     destination = tmp_path / "output"
     result = CliRunner().invoke(
         app,
-        ["export", "market-groups", "--to", str(destination)],
+        ["export", "market-groups", "--legacy-static", "--to", str(destination)],
         obj={SETTINGS_KEY: settings},
     )
     assert result.exit_code == 0, result.output
@@ -562,7 +570,14 @@ def test_errors_are_visible_without_outputs(
             pytest.fail(f"Unhandled failure case: {failure}")
     result = CliRunner().invoke(
         app,
-        ["export", "market-groups", "--to", str(destination), "--quiet"],
+        [
+            "export",
+            "market-groups",
+            "--legacy-static",
+            "--to",
+            str(destination),
+            "--quiet",
+        ],
         obj={SETTINGS_KEY: settings},
     )
     assert result.exit_code == 1
@@ -583,7 +598,14 @@ def test_overwrite_rejects_output_directory(
     existing.mkdir(parents=True)
     result = CliRunner().invoke(
         app,
-        ["export", "market-groups", "--to", str(destination), "--overwrite"],
+        [
+            "export",
+            "market-groups",
+            "--legacy-static",
+            "--to",
+            str(destination),
+            "--overwrite",
+        ],
         obj={SETTINGS_KEY: settings},
     )
     assert result.exit_code == 1
@@ -601,7 +623,14 @@ def test_filesystem_failure_is_reported(
     )
     result = CliRunner().invoke(
         app,
-        ["export", "market-groups", "--to", str(destination), "--quiet"],
+        [
+            "export",
+            "market-groups",
+            "--legacy-static",
+            "--to",
+            str(destination),
+            "--quiet",
+        ],
         obj={SETTINGS_KEY: settings},
     )
     assert result.exit_code == 1

@@ -198,7 +198,16 @@ def test_fetch_selected_regions(
     """Fetch each selected region once, in explicit-then-hub order."""
     result = CliRunner().invoke(
         app,
-        ["fetch", "market-orders", *arguments],
+        [
+            "fetch",
+            "market-orders",
+            *(
+                []
+                if "--argus-static" in arguments or "--legacy-static" in arguments
+                else ["--legacy-static"]
+            ),
+            *arguments,
+        ],
         obj={SETTINGS_KEY: environment.settings},
     )
 
@@ -233,6 +242,7 @@ def test_fetch_cached_orders(environment: CommandEnvironment, *, quiet: bool) ->
         [
             "fetch",
             "market-orders",
+            "--legacy-static",
             "--region-id",
             "42",
             *(["--quiet"] if quiet else []),
@@ -256,7 +266,9 @@ def test_fetch_cached_orders(environment: CommandEnvironment, *, quiet: bool) ->
 def test_fetch_requires_selection(environment: CommandEnvironment) -> None:
     """Missing selection fails before acquiring resources."""
     result = CliRunner().invoke(
-        app, ["fetch", "market-orders"], obj={SETTINGS_KEY: environment.settings}
+        app,
+        ["fetch", "market-orders", "--legacy-static"],
+        obj={SETTINGS_KEY: environment.settings},
     )
 
     assert result.exit_code == 2
@@ -295,6 +307,7 @@ def test_fetch_failure_stops_regions(
         [
             "fetch",
             "market-orders",
+            "--legacy-static",
             "--region-id",
             "42",
             "--region-id",
@@ -319,7 +332,7 @@ def test_fetch_missing_response_reports_error_when_quiet(
     environment.updater.return_value = UpdateResult(status=status, previous_state=None)
     result = CliRunner().invoke(
         app,
-        ["fetch", "market-orders", "--region-id", "42", "--quiet"],
+        ["fetch", "market-orders", "--legacy-static", "--region-id", "42", "--quiet"],
         obj={SETTINGS_KEY: environment.settings},
     )
 
@@ -388,7 +401,16 @@ def test_from_file_regions_follow_explicit_and_precede_hubs(
     path = _selection_file(tmp_path, {"region_ids": [44, 42, 43]})
     result = CliRunner().invoke(
         app,
-        ["fetch", "market-orders", "--region-id", "42", "--from", str(path), "--hubs"],
+        [
+            "fetch",
+            "market-orders",
+            "--legacy-static",
+            "--region-id",
+            "42",
+            "--from",
+            str(path),
+            "--hubs",
+        ],
         obj={SETTINGS_KEY: environment.settings},
     )
 
@@ -416,7 +438,7 @@ def test_from_file_alone(
     path = _selection_file(tmp_path, {"region_ids": [42], "type_ids": [1]})
     result = CliRunner().invoke(
         app,
-        ["fetch", "market-orders", "--from", str(path)],
+        ["fetch", "market-orders", "--legacy-static", "--from", str(path)],
         obj={SETTINGS_KEY: environment.settings},
     )
 
@@ -441,7 +463,7 @@ def test_from_file_unknown_regions_fail_before_fetching(
     path = _selection_file(tmp_path, {"region_ids": [42, 7]})
     result = CliRunner().invoke(
         app,
-        ["fetch", "market-orders", "--from", str(path)],
+        ["fetch", "market-orders", "--legacy-static", "--from", str(path)],
         obj={SETTINGS_KEY: environment.settings},
     )
 
@@ -526,7 +548,7 @@ def test_from_file_missing_argus_never_falls_back(
     path = _selection_file(tmp_path, {"region_ids": [42]})
     result = CliRunner().invoke(
         app,
-        ["fetch", "market-orders", "--from", str(path), "--argus-static", "--quiet"],
+        ["fetch", "market-orders", "--from", str(path), "--quiet"],
         obj={SETTINGS_KEY: environment.settings},
     )
     assert result.exit_code == 1
@@ -573,7 +595,7 @@ def test_from_file_incompatible_static_data_is_reported(
     path = _selection_file(tmp_path, {"region_ids": [42]})
     result = CliRunner().invoke(
         app,
-        ["fetch", "market-orders", "--from", str(path), "--quiet"],
+        ["fetch", "market-orders", "--legacy-static", "--from", str(path), "--quiet"],
         obj={SETTINGS_KEY: environment.settings},
     )
 
@@ -593,7 +615,7 @@ def test_from_file_malformed_fails_before_resources(
     path.write_text(content if isinstance(content, str) else json.dumps(content))
     result = CliRunner().invoke(
         app,
-        ["fetch", "market-orders", "--from", str(path)],
+        ["fetch", "market-orders", "--legacy-static", "--from", str(path)],
         obj={SETTINGS_KEY: environment.settings},
     )
 
@@ -608,7 +630,13 @@ def test_from_missing_file_fails(
     """A missing selection file is a usage error."""
     result = CliRunner().invoke(
         app,
-        ["fetch", "market-orders", "--from", str(tmp_path / "missing.json")],
+        [
+            "fetch",
+            "market-orders",
+            "--legacy-static",
+            "--from",
+            str(tmp_path / "missing.json"),
+        ],
         obj={SETTINGS_KEY: environment.settings},
     )
 

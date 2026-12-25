@@ -728,7 +728,7 @@ def test_argus_corporation_jobs_match_legacy_without_write_lock(
     settings.language = "en"
     clock = Instant.parse_iso("2026-10-18T00:00:00Z")
     prepared = operation.prepare_corporation_jobs(
-        settings, corporation_id=jobs.corporation_id
+        settings, corporation_id=jobs.corporation_id, argus_static=False
     )
     assert prepared.market_groups == {
         1: ((1,), ("Blueprints",)),
@@ -799,7 +799,6 @@ assert prepared.industry_activities[4].name == "ME research"
         settings,
         corporation_id=jobs.corporation_id,
         on_selected=preflight,
-        argus_static=True,
     )
     assert prepared.market_groups[1] == ((1,), ("Blueprints",))
     assert prepared.market_groups[10] == ((1, 10), ("Blueprints", "Components"))
@@ -823,7 +822,6 @@ assert prepared.industry_activities[4].name == "ME research"
             "corporation-jobs",
             "--to",
             str(output),
-            "--argus-static",
             "--quiet",
         ],
         obj={SETTINGS_KEY: settings},
@@ -964,7 +962,7 @@ def test_cli_end_to_end_with_real_collection_and_renderers(
             return name_responses
 
         names_fetch.side_effect = lookup_without_static_lock
-        args = ["reports", "corporation-jobs", "--to", str(tmp_path)]
+        args = ["reports", "corporation-jobs", "--legacy-static", "--to", str(tmp_path)]
         result = CliRunner().invoke(
             app,
             args,

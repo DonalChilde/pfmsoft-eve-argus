@@ -188,17 +188,14 @@ def test_static_cli_source_and_progress(
         client.__exit__.assert_called_once()
 
 
-@pytest.mark.parametrize("legacy_option", [False, True])
-def test_init_creates_empty_argus_database(
-    settings: EveArgusSettings, legacy_option: bool
-) -> None:
-    """Initialize the fixed database path with the selected tenant."""
+def test_init_creates_empty_legacy_database(settings: EveArgusSettings) -> None:
+    """Initialize the fixed legacy database path with the selected tenant."""
     result = _invoke(
         settings,
         "init",
         "--tenant",
         "test-tenant",
-        *(["--legacy-static"] if legacy_option else []),
+        "--legacy-static",
     )
     path = settings.eve_link_settings.eve_sd_settings.sde_database_file
 
@@ -214,7 +211,7 @@ def test_init_does_not_replace_existing_database(settings: EveArgusSettings) -> 
     path = settings.eve_link_settings.eve_sd_settings.sde_database_file
     path.write_bytes(b"existing data")
 
-    result = _invoke(settings, "init")
+    result = _invoke(settings, "init", "--legacy-static")
 
     assert result.exit_code != 0
     assert result.stdout == ""
@@ -224,7 +221,7 @@ def test_init_does_not_replace_existing_database(settings: EveArgusSettings) -> 
 
 def test_init_defaults_and_lists_empty_releases(settings: EveArgusSettings) -> None:
     """Use the eve-sd default tenant and return an empty release list."""
-    init_result = _invoke(settings, "init")
+    init_result = _invoke(settings, "init", "--legacy-static")
     releases_result = _invoke(settings, "releases")
 
     assert init_result.exit_code == 0, init_result.output
@@ -240,14 +237,14 @@ def test_init_uses_embedded_tenant(settings: EveArgusSettings) -> None:
         'default_tenant = "test-tenant"\n', encoding="utf-8"
     )
     settings = get_settings(settings.application_directory)
-    result = _invoke(settings, "init")
+    result = _invoke(settings, "init", "--legacy-static")
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout)["tenant"] == "test-tenant"
 
 
 def test_init_rejects_empty_tenant(settings: EveArgusSettings) -> None:
     """Report invalid tenants without creating a database."""
-    result = _invoke(settings, "init", "--tenant", "")
+    result = _invoke(settings, "init", "--legacy-static", "--tenant", "")
 
     assert result.exit_code != 0
     assert result.stdout == ""
@@ -425,7 +422,7 @@ def test_sync_initializes_derived_data_after_init(
 ) -> None:
     """Populate an empty database and its derived cache through sync."""
     source = _release(tmp_path, day=1, group_name="Old")
-    assert _invoke(settings, "init").exit_code == 0
+    assert _invoke(settings, "init", "--legacy-static").exit_code == 0
 
     result = _invoke(settings, "sync", "--from", str(source))
 
@@ -538,7 +535,7 @@ def test_static_read_refuses_locked_dynamic_database(
     settings: EveArgusSettings,
 ) -> None:
     """Serialize static CLI readers with release-changing operations."""
-    assert _invoke(settings, "init").exit_code == 0
+    assert _invoke(settings, "init", "--legacy-static").exit_code == 0
 
     with closing(sqlite3.connect(settings.argus_dynamic_database)) as connection:
         connection.execute("BEGIN IMMEDIATE")
@@ -692,7 +689,14 @@ def test_market_group_export_uses_current_release_and_derived_data(
     def export() -> Result:
         return CliRunner().invoke(
             app,
-            ["export", "market-groups", "--to", str(destination), "--quiet"],
+            [
+                "export",
+                "market-groups",
+                "--legacy-static",
+                "--to",
+                str(destination),
+                "--quiet",
+            ],
             obj={SETTINGS_KEY: settings},
         )
 
@@ -737,7 +741,14 @@ def test_market_group_export_refuses_stale_cache_without_writing(
 
     result = CliRunner().invoke(
         app,
-        ["export", "market-groups", "--to", str(destination), "--quiet"],
+        [
+            "export",
+            "market-groups",
+            "--legacy-static",
+            "--to",
+            str(destination),
+            "--quiet",
+        ],
         obj={SETTINGS_KEY: settings},
     )
 
@@ -826,7 +837,7 @@ def test_types_export_uses_validated_records_and_release(
     destination = tmp_path / "output"
     database = settings.eve_link_settings.eve_sd_settings.sde_database_file
     before = database.read_bytes()
-    args = ["export", "types", "--to", str(destination)]
+    args = ["export", "types", "--legacy-static", "--to", str(destination)]
 
     result = CliRunner().invoke(app, args, obj={SETTINGS_KEY: settings})
     assert result.exit_code == 0, result.output
@@ -861,7 +872,9 @@ def test_types_export_reports_missing_group(
     destination = tmp_path / "output"
 
     result = CliRunner().invoke(
-        app, ["export", "types", "--to", str(destination)], obj={SETTINGS_KEY: settings}
+        app,
+        ["export", "types", "--legacy-static", "--to", str(destination)],
+        obj={SETTINGS_KEY: settings},
     )
 
     assert result.exit_code != 0
@@ -878,7 +891,9 @@ def test_types_export_reports_missing_category(
     destination = tmp_path / "output"
 
     result = CliRunner().invoke(
-        app, ["export", "types", "--to", str(destination)], obj={SETTINGS_KEY: settings}
+        app,
+        ["export", "types", "--legacy-static", "--to", str(destination)],
+        obj={SETTINGS_KEY: settings},
     )
 
     assert result.exit_code != 0
@@ -898,7 +913,14 @@ def test_types_export_reports_invalid_optional_references(
 
     result = CliRunner().invoke(
         app,
-        ["export", "types", "--to", str(destination), "--include-unpublished"],
+        [
+            "export",
+            "types",
+            "--legacy-static",
+            "--to",
+            str(destination),
+            "--include-unpublished",
+        ],
         obj={SETTINGS_KEY: settings},
     )
 

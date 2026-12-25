@@ -123,7 +123,14 @@ def test_selection_uses_current_release_before_fetching(
 
     result = CliRunner().invoke(
         app,
-        ["fetch", "market-orders", "--from", str(selection), "--quiet"],
+        [
+            "fetch",
+            "market-orders",
+            "--legacy-static",
+            "--from",
+            str(selection),
+            "--quiet",
+        ],
         obj={SETTINGS_KEY: settings},
     )
 
@@ -151,7 +158,14 @@ def test_uninitialized_static_workflow_is_reported_before_fetching(
 
     result = CliRunner().invoke(
         app,
-        ["fetch", "market-orders", "--from", str(selection), "--quiet"],
+        [
+            "fetch",
+            "market-orders",
+            "--legacy-static",
+            "--from",
+            str(selection),
+            "--quiet",
+        ],
         obj={SETTINGS_KEY: settings},
     )
 

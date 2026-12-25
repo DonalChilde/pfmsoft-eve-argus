@@ -21,7 +21,7 @@ from pfmsoft.eve_argus.application.industry import (
 from pfmsoft.eve_argus.cli.helpers import (
     LegacyStaticOption,
     get_eve_argus_settings_from_context,
-    validate_static_source_options,
+    use_argus_static,
 )
 from pfmsoft.eve_argus.helpers.file_safe_string import file_safe_string
 from pfmsoft.eve_argus.reports.industry_render import write_reports
@@ -134,7 +134,7 @@ def industry(
     legacy_static: LegacyStaticOption = False,
 ) -> None:
     """Estimate BPC-based production and sale outcomes without fetching data."""
-    validate_static_source_options(
+    argus_static = use_argus_static(
         argus_static=argus_static, legacy_static=legacy_static
     )
     if sum((owned, not_owned, sample, bool(type_id))) > 1:

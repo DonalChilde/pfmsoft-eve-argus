@@ -812,7 +812,18 @@ def invoke(env: Environment, destination: Path, *args: str) -> Result:
     """Run actual registration, readers, collectors, and renderers."""
     return CliRunner().invoke(
         app,
-        ["reports", "scrapmetal", "--to", str(destination), *args],
+        [
+            "reports",
+            "scrapmetal",
+            *(
+                []
+                if "--argus-static" in args or "--legacy-static" in args
+                else ["--legacy-static"]
+            ),
+            "--to",
+            str(destination),
+            *args,
+        ],
         obj={SETTINGS_KEY: env.settings},
     )
 
@@ -839,6 +850,7 @@ def test_scrapmetal_api_collects_deals_and_price_points(
         options=OPTIONS,
         generated_at=GENERATED,
         on_event=events.append,
+        argus_static=False,
     )
     assert result.history_available is with_history
     assert [report.system_name for report in result.deals] == [
@@ -888,7 +900,10 @@ def test_argus_scrapmetal_matches_legacy_without_write_lock(
     collector = Mock(wraps=operation.collect_scrapmetal_deals)
     monkeypatch.setattr(operation, "collect_scrapmetal_deals", collector)
     legacy = collect_scrapmetal_reports(
-        environment.settings, options=OPTIONS, generated_at=GENERATED
+        environment.settings,
+        options=OPTIONS,
+        generated_at=GENERATED,
+        argus_static=False,
     )
     assert collector.call_count
     assert all(
@@ -978,7 +993,6 @@ assert any(row.type_name == "Scrap | Gun" for row in result.price_points.records
         options=OPTIONS,
         generated_at=GENERATED,
         on_event=event_callback,
-        argus_static=True,
     )
     assert result.history_available == legacy.history_available
     assert result.deals == tuple(
@@ -989,7 +1003,11 @@ assert any(row.type_name == "Scrap | Gun" for row in result.price_points.records
     )
     environment.settings.language = "de"
     output = tmp_path / "argus-scrapmetal"
-    cli = invoke(environment, output, "--argus-static", "--quiet")
+    cli = CliRunner().invoke(
+        app,
+        ["reports", "scrapmetal", "--to", str(output), "--quiet"],
+        obj={SETTINGS_KEY: environment.settings},
+    )
     assert cli.exit_code == 0, (cli.output, cli.exception)
     deals = json.loads(next(output.glob("scrapmetal-deals-Jita-*.json")).read_text())
     prices = json.loads(next(output.glob("scrapmetal-price-points-*.json")).read_text())
@@ -1037,7 +1055,10 @@ def test_scrapmetal_preflight_failure_skips_books_and_releases_lock(
 
     with pytest.raises(ValueError, match="preflight rejected"):
         collect_scrapmetal_reports(
-            environment.settings, options=OPTIONS, on_event=preflight
+            environment.settings,
+            options=OPTIONS,
+            on_event=preflight,
+            argus_static=False,
         )
     read_orders.assert_not_called()
     with closing(sqlite3.connect(environment.dynamic_path, timeout=0)) as writer:

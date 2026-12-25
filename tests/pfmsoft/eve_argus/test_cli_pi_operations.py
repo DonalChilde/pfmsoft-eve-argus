@@ -111,7 +111,14 @@ def test_standalone_report_uses_latest_orders_and_keeps_scope_separate(
     monkeypatch.setattr(operation, "collect_price_summaries", collector)
     original = tmp_path / "index.html"
     original.write_text("existing browser", encoding="utf-8")
-    arguments = ["reports", "planetary-operations", "--to", str(output), "--quiet"]
+    arguments = [
+        "reports",
+        "planetary-operations",
+        "--legacy-static",
+        "--to",
+        str(output),
+        "--quiet",
+    ]
     runner = CliRunner()
     context = {SETTINGS_KEY: settings}
     result = runner.invoke(app, arguments, obj=context)
@@ -227,7 +234,14 @@ def test_missing_orders_does_not_create_output(
     output = tmp_path / "new" / "operations.html"
     result = CliRunner().invoke(
         app,
-        ["reports", "planetary-operations", "--to", str(output), "--quiet"],
+        [
+            "reports",
+            "planetary-operations",
+            "--legacy-static",
+            "--to",
+            str(output),
+            "--quiet",
+        ],
         obj={SETTINGS_KEY: settings},
     )
     assert result.exit_code == 1

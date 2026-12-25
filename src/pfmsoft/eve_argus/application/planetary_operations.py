@@ -25,13 +25,13 @@ def collect_planetary_operations(
     settings: EveArgusSettings,
     *,
     generated_at: Instant | None = None,
-    argus_static: bool = False,
+    argus_static: bool = True,
 ) -> PiOperationsReport:
     """Collect a release-pinned PI report without refreshing or writing data.
 
     Opens and closes its own read-only order/history connections and static
     snapshot. The legacy snapshot holds the dynamic database's static lifecycle
-    write lock during collection. The opt-in Argus snapshot does not take that
+    write lock during collection. The default Argus snapshot does not take that
     lock or fall back to Eve-SD. Missing history produces empty history rows;
     missing regional orders are an error. The optional timestamp controls report
     generation and freshness checks.

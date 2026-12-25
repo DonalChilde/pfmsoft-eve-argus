@@ -296,11 +296,19 @@ def test_types_language_requires_argus_static(
     """Reject a language override rather than silently ignoring it."""
     result = CliRunner().invoke(
         app,
-        ["export", "types", "--language", "de", "--to", str(tmp_path / "output")],
+        [
+            "export",
+            "types",
+            "--legacy-static",
+            "--language",
+            "de",
+            "--to",
+            str(tmp_path / "output"),
+        ],
         obj={SETTINGS_KEY: settings},
     )
     assert result.exit_code == 1
-    assert "--language requires --argus-static" in result.output
+    assert "--language is not supported with --legacy-static" in result.output
     snapshot.records.assert_not_called()
 
 
@@ -315,7 +323,7 @@ def test_argus_types_never_falls_back_on_missing_storage(
     destination = tmp_path / "output"
     result = CliRunner().invoke(
         app,
-        ["export", "types", "--argus-static", "--to", str(destination), "--quiet"],
+        ["export", "types", "--to", str(destination), "--quiet"],
         obj={SETTINGS_KEY: get_settings(tmp_path)},
     )
     assert result.exit_code == 1
@@ -482,6 +490,7 @@ def test_exports_type_fields_and_linked_names(
         [
             "export",
             "types",
+            "--legacy-static",
             "--to",
             str(destination),
             *(["--legacy-static"] if legacy_option else []),
@@ -573,7 +582,14 @@ def test_include_unpublished(settings: EveArgusSettings, tmp_path: Path) -> None
     destination = tmp_path / "output"
     result = CliRunner().invoke(
         app,
-        ["export", "types", "--to", str(destination), "--include-unpublished"],
+        [
+            "export",
+            "types",
+            "--legacy-static",
+            "--to",
+            str(destination),
+            "--include-unpublished",
+        ],
         obj={SETTINGS_KEY: settings},
     )
     assert result.exit_code == 0, result.output
@@ -595,7 +611,7 @@ def test_requires_overwrite_and_quiet_mode(
     destination.mkdir()
     output_path = destination / f"types-release-{RELEASE}.csv"
     output_path.write_text("preserve", encoding="utf-8")
-    args = ["export", "types", "--to", str(destination)]
+    args = ["export", "types", "--legacy-static", "--to", str(destination)]
     result = CliRunner().invoke(app, args, obj={SETTINGS_KEY: settings})
     assert result.exit_code == 1
     assert "--overwrite" in result.output
@@ -617,7 +633,7 @@ def test_missing_dataset_is_reported(
     destination = tmp_path / "output"
     result = CliRunner().invoke(
         app,
-        ["export", "types", "--to", str(destination), "--quiet"],
+        ["export", "types", "--legacy-static", "--to", str(destination), "--quiet"],
         obj={SETTINGS_KEY: settings},
     )
     assert result.exit_code == 1

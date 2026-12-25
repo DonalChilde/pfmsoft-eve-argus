@@ -111,7 +111,16 @@ def invoke(environment: CommandEnvironment, *args: str) -> Result:
     """Run the registered CLI with isolated settings."""
     return CliRunner().invoke(
         app,
-        ["reports", "corporation-jobs", *args],
+        [
+            "reports",
+            "corporation-jobs",
+            *(
+                []
+                if "--argus-static" in args or "--legacy-static" in args
+                else ["--legacy-static"]
+            ),
+            *args,
+        ],
         obj={SETTINGS_KEY: environment.settings},
     )
 
@@ -130,7 +139,10 @@ def test_jobs_application_prepares_and_collects(
     selected = Mock()
     monkeypatch.setattr(environment.settings, "language", "de")
     prepared = operation.prepare_corporation_jobs(
-        environment.settings, corporation_id=98000001, on_selected=selected
+        environment.settings,
+        corporation_id=98000001,
+        on_selected=selected,
+        argus_static=False,
     )
     monkeypatch.setattr(environment.settings, "language", "en")
     selected.assert_called_once()
@@ -158,7 +170,10 @@ def test_jobs_application_preflight_precedes_read(
     reject = Mock(side_effect=ValueError("preflight rejected"))
     with pytest.raises(ValueError, match="preflight rejected"):
         operation.prepare_corporation_jobs(
-            environment.settings, corporation_id=98000001, on_selected=reject
+            environment.settings,
+            corporation_id=98000001,
+            on_selected=reject,
+            argus_static=False,
         )
     reader.assert_not_called()
     environment.collector.assert_not_awaited()

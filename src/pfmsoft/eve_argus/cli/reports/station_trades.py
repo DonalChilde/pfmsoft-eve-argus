@@ -23,7 +23,7 @@ from pfmsoft.eve_argus.application.station_trades import (
 from pfmsoft.eve_argus.cli.helpers import (
     LegacyStaticOption,
     get_eve_argus_settings_from_context,
-    validate_static_source_options,
+    use_argus_static,
 )
 from pfmsoft.eve_argus.cli.reports._hub_snapshots import (
     option_decimal,
@@ -105,7 +105,7 @@ def station_trades(
     regional orders and history, without fetching data. Rows are ranked by an
     estimated daily net profit from a share of regional traded volume.
     """
-    validate_static_source_options(
+    argus_static = use_argus_static(
         argus_static=argus_static, legacy_static=legacy_static
     )
     try:

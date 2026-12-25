@@ -394,7 +394,7 @@ def test_direct_download_feeds_native_consumers_without_legacy_databases(
     for dataset in ("types", "market-groups"):
         result = runner.invoke(
             app,
-            ["export", dataset, "--argus-static", "--to", str(destination), "--quiet"],
+            ["export", dataset, "--to", str(destination), "--quiet"],
             obj=context,
         )
         assert result.exit_code == 0, (result.output, result.exception)
@@ -412,7 +412,6 @@ def test_direct_download_feeds_native_consumers_without_legacy_databases(
         request=HistorySelectionRequest(
             region_ids=(100,), mode=SelectionMode.MARKET, include=frozenset({10})
         ),
-        argus_static=True,
     )
     assert selection.release_id == release.name
     assert selection.selected_ids == {34}
@@ -1023,14 +1022,20 @@ assert Path(json.loads(initialized.stdout)["catalog"]).exists()
     )
 
 
+@pytest.mark.parametrize("explicit", [False, True])
 def test_initialize_argus_storage_offline_without_replacing_catalog(
-    tmp_path: Path,
+    tmp_path: Path, explicit: bool
 ) -> None:
     """Create an empty Argus catalog and refuse to replace it on a second init."""
     settings = get_settings(tmp_path)
     paths = StaticSettings.from_application(settings)
     runner = CliRunner()
-    args = ["static", "init", "--argus-static", "--offline"]
+    args = [
+        "static",
+        "init",
+        "--offline",
+        *(["--argus-static"] if explicit else []),
+    ]
     result = runner.invoke(app, args, obj={SETTINGS_KEY: settings})
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout) == {"catalog": str(paths.catalog)}
@@ -1090,14 +1095,14 @@ def test_legacy_lifecycle_help_identifies_store_and_native_command(
     assert not settings.argus_dynamic_database.exists()
 
 
-def test_import_help_identifies_native_opt_in_readers(tmp_path: Path) -> None:
-    """Explain that imports do not change the default legacy readers."""
+def test_import_help_identifies_default_native_readers(tmp_path: Path) -> None:
+    """Explain that supported commands read imported generations by default."""
     settings = get_settings(tmp_path)
     result = CliRunner().invoke(
         app, ["static", "import", "--help"], obj={SETTINGS_KEY: settings}
     )
     assert result.exit_code == 0
-    assert "--argus-static" in result.stdout
+    assert "by default" in result.stdout
     assert "--download" in result.stdout
     assert "legacy" in result.stdout.lower()
     assert not StaticSettings.from_application(settings).root.exists()
@@ -1106,9 +1111,10 @@ def test_import_help_identifies_native_opt_in_readers(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "options,expected",
     [
+        ([], "--offline"),
         (["--argus-static"], "--offline"),
         (["--argus-static", "--offline", "--tenant", "tranquility"], "--tenant"),
-        (["--offline"], "--argus-static"),
+        (["--legacy-static", "--offline"], "--legacy-static"),
     ],
 )
 def test_initialize_rejects_ambiguous_options_without_side_effects(

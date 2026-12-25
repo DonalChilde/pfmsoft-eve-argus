@@ -20,7 +20,7 @@ from pfmsoft.eve_argus.cli.export._helpers import (
 from pfmsoft.eve_argus.cli.helpers import (
     LegacyStaticOption,
     get_eve_argus_settings_from_context,
-    validate_static_source_options,
+    use_argus_static,
 )
 from pfmsoft.eve_argus.models.types import Language
 from pfmsoft.eve_argus.settings import EveArgusSettings
@@ -67,12 +67,12 @@ def types(
         Language | None,
         typer.Option(
             "--language",
-            help="Language for --argus-static; defaults to the captured application setting.",
+            help="Argus language; defaults to the captured application setting.",
         ),
     ] = None,
 ) -> None:
     """Export types from the configured Argus static database, offline."""
-    validate_static_source_options(
+    argus_static = use_argus_static(
         argus_static=argus_static, legacy_static=legacy_static
     )
     settings = get_eve_argus_settings_from_context(ctx)
@@ -106,7 +106,7 @@ def _export_types(
     include_unpublished: bool,
     overwrite: bool,
     messenger: Console,
-    argus_static: bool = False,
+    argus_static: bool = True,
     language: Language | None = None,
 ) -> None:
     """Render all type rows before writing the CSV file."""
@@ -119,7 +119,7 @@ def _export_types(
             )
     else:
         if language is not None:
-            raise ValueError("--language requires --argus-static")
+            raise ValueError("--language is not supported with --legacy-static")
         from pfmsoft.eve_argus.cli.export._legacy_types import legacy_rows
 
         release_id, rows = legacy_rows(

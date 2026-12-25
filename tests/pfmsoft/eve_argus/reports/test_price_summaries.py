@@ -209,7 +209,18 @@ def invoke_price_summaries(env: Environment, destination: Path, *args: str) -> R
     """Run generalized price-summaries with real SQLite readers."""
     return CliRunner().invoke(
         app,
-        ["reports", "price-summaries", "--to", str(destination), *args],
+        [
+            "reports",
+            "price-summaries",
+            *(
+                []
+                if "--argus-static" in args or "--legacy-static" in args
+                else ["--legacy-static"]
+            ),
+            "--to",
+            str(destination),
+            *args,
+        ],
         obj={SETTINGS_KEY: env.settings},
     )
 
@@ -368,15 +379,20 @@ def test_price_summaries_argus_static_reads_localized_generation(
     legacy = Mock(side_effect=AssertionError("Legacy source must not be opened"))
     monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", legacy)
     destination = tmp_path / "argus-price"
-    result = invoke_price_summaries(
-        argus_environment,
-        destination,
-        "--argus-static",
-        "--region-id",
-        str(hub.region_id),
-        "--system-id",
-        str(hub.system_id),
-        "--quiet",
+    result = CliRunner().invoke(
+        app,
+        [
+            "reports",
+            "price-summaries",
+            "--to",
+            str(destination),
+            "--region-id",
+            str(hub.region_id),
+            "--system-id",
+            str(hub.system_id),
+            "--quiet",
+        ],
+        obj={SETTINGS_KEY: argus_environment.settings},
     )
     assert result.exit_code == 0, result.output
     reports = [json.loads(path.read_text()) for path in destination.glob("*.json")]
@@ -412,6 +428,7 @@ def test_argus_price_summaries_match_legacy_results(
         region_ids=(hub.region_id,),
         system_ids=(hub.system_id,),
         generated_at=generated_at,
+        argus_static=False,
     )
     assert collector.call_count
     assert all(
@@ -429,7 +446,6 @@ def test_argus_price_summaries_match_legacy_results(
         region_ids=(hub.region_id,),
         system_ids=(hub.system_id,),
         generated_at=generated_at,
-        argus_static=True,
     )
     assert (
         tuple(replace(report, static_release_id="argus-release") for report in legacy)
@@ -533,6 +549,7 @@ def test_price_summary_api_selects_unique_scopes_and_reads_each_region_once(
         filter_factor=Decimal("10"),
         generated_at=Instant.parse_iso("2026-10-19T00:00:00Z"),
         on_event=report,
+        argus_static=False,
     )
 
     assert [(item.region_id, item.system_id) for item in reports] == [
@@ -582,7 +599,10 @@ def test_price_summary_api_rejects_invalid_scope(
 
     with pytest.raises(ValueError, match=error):
         collect_regional_price_summaries(
-            environment.settings, region_ids=regions, system_ids=systems
+            environment.settings,
+            region_ids=regions,
+            system_ids=systems,
+            argus_static=False,
         )
 
 
@@ -600,7 +620,9 @@ def test_price_summary_api_requires_all_selected_regions(
         ValueError, match=f"fetch market-orders --region-id {second.region_id}"
     ):
         collect_regional_price_summaries(
-            environment.settings, region_ids=(first.region_id, second.region_id)
+            environment.settings,
+            region_ids=(first.region_id, second.region_id),
+            argus_static=False,
         )
 
 
@@ -616,11 +638,17 @@ def test_price_summary_api_hubs_are_deduplicated_and_factor_is_validated(
 
     with pytest.raises(ValueError, match="filter_factor"):
         collect_regional_price_summaries(
-            environment.settings, hubs=True, filter_factor=Decimal("1")
+            environment.settings,
+            hubs=True,
+            filter_factor=Decimal("1"),
+            argus_static=False,
         )
     save_all(environment)
     reports = collect_regional_price_summaries(
-        environment.settings, system_ids=(MARKET_HUBS[0].system_id,), hubs=True
+        environment.settings,
+        system_ids=(MARKET_HUBS[0].system_id,),
+        hubs=True,
+        argus_static=False,
     )
     assert [report.system_id for report in reports] == [
         hub.system_id for hub in MARKET_HUBS
@@ -650,6 +678,7 @@ def test_price_summary_preflight_callback_failure_releases_static_lock(
             environment.settings,
             region_ids=(MARKET_HUBS[0].region_id,),
             on_event=preflight,
+            argus_static=False,
         )
     read_orders.assert_not_called()
     with closing(sqlite3.connect(environment.dynamic_path, timeout=0)) as connection:
@@ -706,14 +735,21 @@ def test_planetary_operations_uses_real_release_snapshot(
             connection.execute(
                 "UPDATE market_orders SET type_id = 2393 WHERE type_id = 34"
             )
-    report = collect_planetary_operations(settings)
+    report = collect_planetary_operations(settings, argus_static=False)
     assert all(row.average_price is None for row in report.history.records)
     assert not settings.market_history_database.exists()
     output = tmp_path / "operations.html"
 
     result = CliRunner().invoke(
         app,
-        ["reports", "planetary-operations", "--to", str(output), "--quiet"],
+        [
+            "reports",
+            "planetary-operations",
+            "--legacy-static",
+            "--to",
+            str(output),
+            "--quiet",
+        ],
         obj={SETTINGS_KEY: settings},
     )
 
@@ -815,7 +851,6 @@ assert next(row for row in report.jita.records if row.type_id == 2393).type_name
         [
             "reports",
             "planetary-operations",
-            "--argus-static",
             "--to",
             str(output),
             "--quiet",
@@ -939,7 +974,9 @@ def test_planetary_operations_api_collects_history_and_price_scopes(
         history.commit()
     timestamp = Instant.parse_iso("2026-10-18T00:00:00Z")
 
-    report = collect_planetary_operations(settings, generated_at=timestamp)
+    report = collect_planetary_operations(
+        settings, generated_at=timestamp, argus_static=False
+    )
 
     assert len(report.materials) == len(catalog)
     assert {
@@ -974,7 +1011,7 @@ def test_planetary_operations_api_requires_stored_orders(
         with closing(sqlite3.connect(settings.argus_dynamic_database)) as connection:
             connection.executescript(util.load_table_definitions())
     with pytest.raises(ValueError, match="fetch market-orders --region-id 10000002"):
-        collect_planetary_operations(settings)
+        collect_planetary_operations(settings, argus_static=False)
 
 
 def test_price_summaries_region_and_system_are_distinct_scopes(
@@ -1104,7 +1141,13 @@ def test_price_summaries_validation_and_missing_snapshot(
     runner = CliRunner()
     no_selection = runner.invoke(
         app,
-        ["reports", "price-summaries", "--to", str(tmp_path / "none")],
+        [
+            "reports",
+            "price-summaries",
+            "--legacy-static",
+            "--to",
+            str(tmp_path / "none"),
+        ],
         obj={SETTINGS_KEY: environment.settings},
     )
     assert no_selection.exit_code == 2

@@ -15,7 +15,7 @@ from pfmsoft.eve_sd.models import DownloadProgress
 from pfmsoft.eve_argus.cli.helpers import (
     LegacyStaticOption,
     get_eve_argus_settings_from_context,
-    validate_static_source_options,
+    use_argus_static,
 )
 from pfmsoft.eve_argus.static import (
     SUPPORTED_DATASETS,
@@ -155,15 +155,15 @@ def init(
         bool,
         typer.Option(
             "--argus-static",
-            help="Initialize an empty Argus-owned catalog.",
+            help="Initialize an empty Argus catalog (default); requires --offline.",
         ),
     ] = False,
     legacy_static: LegacyStaticOption = False,
     offline: OfflineOption = False,
     indent: IndentOption = DEFAULT_INDENT,
 ) -> None:
-    """Initialize a legacy database or an Argus-owned catalog without replacement."""
-    validate_static_source_options(
+    """Initialize the Argus catalog, or explicitly select the legacy database."""
+    argus_static = use_argus_static(
         argus_static=argus_static, legacy_static=legacy_static
     )
     with report_errors():
@@ -179,7 +179,7 @@ def init(
             }
         else:
             if offline:
-                raise ValueError("--offline requires --argus-static for init.")
+                raise ValueError("--offline cannot be combined with --legacy-static.")
             from pfmsoft.eve_argus.application.static import initialize_static
 
             settings = get_eve_argus_settings_from_context(ctx)
@@ -346,8 +346,7 @@ def import_static(
     """Import and activate an Argus-owned generation offline; restart afterwards.
 
     Retain older generations and complete import reports. Supported report,
-    export and fetch commands read this generation with --argus-static.
-    Without that option, they still use the legacy source by default.
+    export and fetch commands read this generation by default.
     --download uses the configured tenant and never changes the legacy source.
     """
     with report_errors():

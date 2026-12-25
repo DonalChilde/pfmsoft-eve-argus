@@ -800,7 +800,18 @@ def invoke(env: Environment, destination: Path, *args: str) -> Result:
     """Run actual registration, readers, collectors, and renderers."""
     return CliRunner().invoke(
         app,
-        ["reports", "station-trades", "--to", str(destination), *args],
+        [
+            "reports",
+            "station-trades",
+            *(
+                []
+                if "--argus-static" in args or "--legacy-static" in args
+                else ["--legacy-static"]
+            ),
+            "--to",
+            str(destination),
+            *args,
+        ],
         obj={SETTINGS_KEY: env.settings},
     )
 
@@ -835,6 +846,7 @@ def test_station_trades_api_collects_reports_with_optional_history(
         options=ZERO_FEES,
         generated_at=GENERATED,
         on_event=events.append,
+        argus_static=False,
     )
 
     assert result.history_available is with_history
@@ -885,7 +897,10 @@ def test_argus_station_trades_match_legacy_without_write_lock(
     collector = Mock(wraps=operation.collect_station_trades)
     monkeypatch.setattr(operation, "collect_station_trades", collector)
     legacy = collect_station_trade_reports(
-        environment.settings, options=options, generated_at=GENERATED
+        environment.settings,
+        options=options,
+        generated_at=GENERATED,
+        argus_static=False,
     )
     assert collector.call_count
     assert all(
@@ -966,7 +981,6 @@ assert any(row.type_name == "Laser" for row in result.reports[0].records)
         options=options,
         generated_at=GENERATED,
         on_event=event_callback,
-        argus_static=True,
     )
     assert result.history_available == legacy.history_available
     assert result.reports == tuple(
@@ -974,7 +988,11 @@ assert any(row.type_name == "Laser" for row in result.reports[0].records)
     )
     environment.settings.language = "de"
     output = tmp_path / "argus-stations"
-    cli = invoke(environment, output, "--argus-static", "--include", "9", "--quiet")
+    cli = CliRunner().invoke(
+        app,
+        ["reports", "station-trades", "--to", str(output), "--include", "9", "--quiet"],
+        obj={SETTINGS_KEY: environment.settings},
+    )
     assert cli.exit_code == 0, (cli.output, cli.exception)
     payload = json.loads((output / f"{stem(JITA)}.json").read_text())
     assert payload["static_release_id"] == "argus-release"
@@ -1020,7 +1038,10 @@ def test_station_trades_preflight_failure_skips_books_and_releases_lock(
 
     with pytest.raises(ValueError, match="preflight rejected"):
         collect_station_trade_reports(
-            environment.settings, options=ZERO_FEES, on_event=preflight
+            environment.settings,
+            options=ZERO_FEES,
+            on_event=preflight,
+            argus_static=False,
         )
     read_orders.assert_not_called()
     with closing(sqlite3.connect(environment.dynamic_path, timeout=0)) as writer:
@@ -1041,6 +1062,7 @@ def test_station_trades_api_rejects_unknown_market_groups(
         collect_station_trade_reports(
             environment.settings,
             options=StationTradesOptions(include_market_group_ids=(999,)),
+            argus_static=False,
         )
 
 

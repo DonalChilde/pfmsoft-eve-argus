@@ -162,7 +162,16 @@ def _invoke(environment: Environment, *arguments: str) -> Result:
     """Invoke the registered command without application initialization."""
     return CliRunner().invoke(
         app,
-        ["fetch", "market-history", *arguments],
+        [
+            "fetch",
+            "market-history",
+            *(
+                []
+                if "--argus-static" in arguments or "--legacy-static" in arguments
+                else ["--legacy-static"]
+            ),
+            *arguments,
+        ],
         obj={SETTINGS_KEY: environment.settings},
     )
 
@@ -1112,6 +1121,7 @@ def test_interruption_awaits_cleanup_and_stops_regions(
                     failure_limit=2,
                     progress=command.ProgressStyle.LIVE,
                     quiet=False,
+                    argus_static=False,
                 ),
             )
 

@@ -210,7 +210,18 @@ def invoke(environment: ReportEnvironment, destination: Path, *args: str) -> Res
     """Run the registered report command with synthetic configured settings."""
     return CliRunner().invoke(
         app,
-        ["reports", "history-summary", "--to", str(destination), *args],
+        [
+            "reports",
+            "history-summary",
+            *(
+                []
+                if "--argus-static" in args or "--legacy-static" in args
+                else ["--legacy-static"]
+            ),
+            "--to",
+            str(destination),
+            *args,
+        ],
         obj={SETTINGS_KEY: environment.settings},
     )
 
@@ -308,17 +319,22 @@ def test_argus_history_summary_localizes_without_legacy_snapshot(
     legacy = Mock(side_effect=AssertionError("Legacy source must not be opened"))
     monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", legacy)
     destination = tmp_path / "argus-history"
-    result = invoke(
-        argus_environment,
-        destination,
-        "--argus-static",
-        "--region-id",
-        str(REGION_ID),
-        "--period",
-        "3",
-        "--start-date",
-        "2026-10-20",
-        "--quiet",
+    result = CliRunner().invoke(
+        app,
+        [
+            "reports",
+            "history-summary",
+            "--to",
+            str(destination),
+            "--region-id",
+            str(REGION_ID),
+            "--period",
+            "3",
+            "--start-date",
+            "2026-10-20",
+            "--quiet",
+        ],
+        obj={SETTINGS_KEY: argus_environment.settings},
     )
     assert result.exit_code == 0, result.output
     (path,) = destination.glob("*.json")
@@ -375,6 +391,7 @@ def test_argus_history_matches_legacy_and_does_not_hold_dynamic_lock(
         period_days=3,
         start_date="2026-10-20",
         generated_at=generated_at,
+        argus_static=False,
     )
     assert collector.call_count
     assert all(
@@ -405,7 +422,6 @@ def test_argus_history_matches_legacy_and_does_not_hold_dynamic_lock(
         period_days=3,
         start_date="2026-10-20",
         generated_at=generated_at,
-        argus_static=True,
         on_event=observe,
     )
     assert (
@@ -506,6 +522,7 @@ def test_history_summary_api_returns_reports_without_writing_files(
         start_date="2026-10-20",
         generated_at=generated_at,
         on_event=events.append,
+        argus_static=False,
     )
 
     assert [report.region_id for report in reports] == [
@@ -536,7 +553,10 @@ def test_history_summary_api_rejects_unknown_region(
     events = []
     with pytest.raises(InvalidHistoryRegionError, match="999"):
         collect_history_summaries(
-            environment.settings, region_ids=(REGION_ID, 999), on_event=events.append
+            environment.settings,
+            region_ids=(REGION_ID, 999),
+            on_event=events.append,
+            argus_static=False,
         )
     assert events == []
 
@@ -568,6 +588,7 @@ def test_history_summary_api_rejects_invalid_options(
             period_days=period_days,
             start_date=start_date,
             generated_at=Instant.parse_iso("2026-11-02T18:00:00Z"),
+            argus_static=False,
         )
 
 
@@ -770,7 +791,13 @@ def test_history_summary_validation_and_overwrite(
     """Require a selection and protect existing output unless overwrite is set."""
     no_selection = CliRunner().invoke(
         app,
-        ["reports", "history-summary", "--to", str(tmp_path / "none")],
+        [
+            "reports",
+            "history-summary",
+            "--legacy-static",
+            "--to",
+            str(tmp_path / "none"),
+        ],
         obj={SETTINGS_KEY: environment.settings},
     )
     assert no_selection.exit_code == 2

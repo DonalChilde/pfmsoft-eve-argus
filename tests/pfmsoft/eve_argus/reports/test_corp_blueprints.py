@@ -591,6 +591,7 @@ def test_root_cli_four_files_and_latest_snapshot(
         args = [
             "reports",
             "corporation-blueprints",
+            "--legacy-static",
             "--corporation-id",
             "98000001",
             "--to",
@@ -708,6 +709,7 @@ def test_blueprint_application_prepares_and_collects(
         Mock(spec=EveArgusSettings),
         corporation_id=response.corporation_id,
         on_selected=seen.append,
+        argus_static=False,
     )
     assert prepared.market_groups == {
         group_id: (group.path_ids, group.path_names)
@@ -794,7 +796,7 @@ def test_argus_blueprints_match_legacy_and_keep_full_comparison_universe(
     settings.language = "en"
     settings.corporation_id = None
     prepared = operation.prepare_corporation_blueprints(
-        settings, corporation_id=98000001
+        settings, corporation_id=98000001, argus_static=False
     )
     clock = Instant.parse_iso("2026-10-18T00:00:00Z")
     legacy_report = asyncio.run(
@@ -854,7 +856,7 @@ assert prepared.market_groups[20] == ((2, 20), ("Blueprints", "Components"))
             writer.rollback()
 
     prepared = operation.prepare_corporation_blueprints(
-        settings, corporation_id=98000001, on_selected=preflight, argus_static=True
+        settings, corporation_id=98000001, on_selected=preflight
     )
     assert prepared.market_groups[2] == ((2,), ("Blueprints",))
     assert prepared.market_groups[20] == ((2, 20), ("Blueprints", "Components"))
@@ -879,7 +881,6 @@ assert prepared.market_groups[20] == ((2, 20), ("Blueprints", "Components"))
             "98000001",
             "--to",
             str(tmp_path / "argus-blueprints"),
-            "--argus-static",
             "--quiet",
         ],
         obj={SETTINGS_KEY: settings},
@@ -974,6 +975,7 @@ def test_blueprint_application_preflight_precedes_read(
             Mock(spec=EveArgusSettings),
             corporation_id=response.corporation_id,
             on_selected=reject,
+            argus_static=False,
         )
     reader.assert_not_called()
     inputs.names.assert_not_awaited()
@@ -1090,7 +1092,14 @@ def test_cli_errors_are_visible_without_partial_success(
             expected = "--overwrite"
     result = CliRunner().invoke(
         app,
-        ["reports", "corporation-blueprints", "--to", str(destination), "--quiet"],
+        [
+            "reports",
+            "corporation-blueprints",
+            "--legacy-static",
+            "--to",
+            str(destination),
+            "--quiet",
+        ],
         obj={SETTINGS_KEY: settings},
     )
     assert result.exit_code != 0

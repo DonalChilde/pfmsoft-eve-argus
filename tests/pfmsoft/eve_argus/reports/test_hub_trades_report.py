@@ -761,7 +761,18 @@ def invoke(env: Environment, destination: Path, *args: str) -> Result:
     """Run actual registration, readers, collectors, and renderers."""
     return CliRunner().invoke(
         app,
-        ["reports", "hub-trades", "--to", str(destination), *args],
+        [
+            "reports",
+            "hub-trades",
+            *(
+                []
+                if "--argus-static" in args or "--legacy-static" in args
+                else ["--legacy-static"]
+            ),
+            "--to",
+            str(destination),
+            *args,
+        ],
         obj={SETTINGS_KEY: env.settings},
     )
 
@@ -799,7 +810,11 @@ def test_hub_trades_api_collects_reports_and_releases_lock_before_matching(
         events.append(event)
 
     reports = collect_hub_trade_reports(
-        environment.settings, options=NO_COSTS, generated_at=GENERATED, on_event=report
+        environment.settings,
+        options=NO_COSTS,
+        generated_at=GENERATED,
+        on_event=report,
+        argus_static=False,
     )
 
     assert [item.source.hub.system_name for item in reports] == [
@@ -840,7 +855,10 @@ def test_argus_hub_trades_match_legacy_and_do_not_take_write_lock(
     collector = Mock(wraps=operation.collect_hub_trades)
     monkeypatch.setattr(operation, "collect_hub_trades", collector)
     legacy = collect_hub_trade_reports(
-        environment.settings, options=options, generated_at=GENERATED
+        environment.settings,
+        options=options,
+        generated_at=GENERATED,
+        argus_static=False,
     )
     assert collector.call_count
     assert all(
@@ -855,7 +873,10 @@ def test_argus_hub_trades_match_legacy_and_do_not_take_write_lock(
     )
     empty_options = HubTradesOptions(include_market_group_ids=(777,))
     legacy_empty = collect_hub_trade_reports(
-        environment.settings, options=empty_options, generated_at=GENERATED
+        environment.settings,
+        options=empty_options,
+        generated_at=GENERATED,
+        argus_static=False,
     )
     assert isinstance(environment.settings, Mock)
     environment.settings.language = "en"
@@ -923,7 +944,6 @@ assert any(row.type_name == "Laser" for row in reports[0].records)
         options=options,
         generated_at=GENERATED,
         on_event=event_callback,
-        argus_static=True,
     )
     assert reports == tuple(
         replace(report, static_release_id="argus-release") for report in legacy
@@ -939,13 +959,18 @@ assert any(row.type_name == "Laser" for row in reports[0].records)
         replace(report, static_release_id="argus-release") for report in legacy_empty
     )
     environment.settings.language = "de"
-    result = invoke(
-        environment,
-        tmp_path / "argus-hubs",
-        "--argus-static",
-        "--include",
-        "9",
-        "--quiet",
+    result = CliRunner().invoke(
+        app,
+        [
+            "reports",
+            "hub-trades",
+            "--to",
+            str(tmp_path / "argus-hubs"),
+            "--include",
+            "9",
+            "--quiet",
+        ],
+        obj={SETTINGS_KEY: environment.settings},
     )
     assert result.exit_code == 0, (result.output, result.exception)
     payload = json.loads((tmp_path / "argus-hubs" / f"{stem(JITA)}.json").read_text())
@@ -980,7 +1005,9 @@ def test_hub_trades_api_requires_every_source(
 
     save_orders(environment, hubs=MARKET_HUBS[:-1])
     with pytest.raises(ValueError, match="Rens"):
-        collect_hub_trade_reports(environment.settings, options=NO_COSTS)
+        collect_hub_trade_reports(
+            environment.settings, options=NO_COSTS, argus_static=False
+        )
 
 
 def test_hub_trades_api_rejects_unknown_market_groups(environment: Environment) -> None:
@@ -994,6 +1021,7 @@ def test_hub_trades_api_rejects_unknown_market_groups(environment: Environment) 
         collect_hub_trade_reports(
             environment.settings,
             options=HubTradesOptions(include_market_group_ids=(999,)),
+            argus_static=False,
         )
 
 
@@ -1018,7 +1046,10 @@ def test_hub_trades_preflight_failure_skips_books_and_releases_lock(
 
     with pytest.raises(ValueError, match="preflight rejected"):
         collect_hub_trade_reports(
-            environment.settings, options=NO_COSTS, on_event=preflight
+            environment.settings,
+            options=NO_COSTS,
+            on_event=preflight,
+            argus_static=False,
         )
     read_orders.assert_not_called()
     with closing(sqlite3.connect(environment.dynamic_path, timeout=0)) as writer:

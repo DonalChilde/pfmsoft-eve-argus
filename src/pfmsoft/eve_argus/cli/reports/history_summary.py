@@ -19,7 +19,7 @@ from pfmsoft.eve_argus.application.history_summary import (
 from pfmsoft.eve_argus.cli.helpers import (
     LegacyStaticOption,
     get_eve_argus_settings_from_context,
-    validate_static_source_options,
+    use_argus_static,
 )
 from pfmsoft.eve_argus.helpers.file_safe_string import file_safe_string
 from pfmsoft.eve_argus.models.market_hubs import MARKET_HUBS
@@ -80,7 +80,7 @@ def history_summary(
     legacy_static: LegacyStaticOption = False,
 ) -> None:
     """Summarize stored regional market history over a date window."""
-    validate_static_source_options(
+    argus_static = use_argus_static(
         argus_static=argus_static, legacy_static=legacy_static
     )
     if not region_id and not hubs:
@@ -196,7 +196,7 @@ def _generate_reports(
     overwrite: bool,
     messenger: Console,
     errors: Console,
-    argus_static: bool = False,
+    argus_static: bool = True,
 ) -> None:
     """Collect and render every selected region before writing any report files."""
     if destination.exists() and not destination.is_dir():

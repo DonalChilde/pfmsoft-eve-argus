@@ -22,7 +22,7 @@ from pfmsoft.eve_argus.application.hub_trades import (
 from pfmsoft.eve_argus.cli.helpers import (
     LegacyStaticOption,
     get_eve_argus_settings_from_context,
-    validate_static_source_options,
+    use_argus_static,
 )
 from pfmsoft.eve_argus.cli.reports._hub_snapshots import (
     option_decimal,
@@ -98,7 +98,7 @@ def hub_trades(
     stored regional orders, without fetching data. Quantities walk both order
     books; rows are ranked by net profit after sales tax and transport.
     """
-    validate_static_source_options(
+    argus_static = use_argus_static(
         argus_static=argus_static, legacy_static=legacy_static
     )
     try:

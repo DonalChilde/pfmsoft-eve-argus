@@ -135,7 +135,14 @@ def test_commands_report_type_names(
         )
     )
     monkeypatch.setattr(bulk, "update_market_history", updater)
-    arguments = ["fetch", "market-history", "--region-id", "10000002", selection]
+    arguments = [
+        "fetch",
+        "market-history",
+        "--legacy-static",
+        "--region-id",
+        "10000002",
+        selection,
+    ]
     if selection == "--type-id":
         arguments.append("28368")
     if quiet:

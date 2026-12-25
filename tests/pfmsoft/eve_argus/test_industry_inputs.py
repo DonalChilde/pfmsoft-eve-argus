@@ -173,6 +173,7 @@ def test_pi_dependency_prices_are_opt_in_and_stop_at_p1(
             generated_at=NOW,
             product_ids=(100,),
             build_pi=enabled,
+            argus_static=False,
         )
         jita_types = {
             call.kwargs["type_id"]
@@ -451,6 +452,7 @@ def test_argus_industry_inputs_match_legacy_and_localize(
         generated_at=NOW,
         product_ids=selected_products,
         selection=selected_mode,
+        argus_static=False,
     )
     assert resolver.call_count
     assert all(
@@ -532,7 +534,6 @@ assert selected == (100,)
         generated_at=NOW,
         product_ids=selected_products,
         selection=selected_mode,
-        argus_static=True,
     )
     assert selected == legacy_selected
     assert argus.static_release_id == "argus-release"
@@ -567,7 +568,6 @@ assert selected == (100,)
                 "999",
                 "--type-id",
                 "100",
-                "--argus-static",
                 "--quiet",
             ],
             obj={SETTINGS_KEY: settings},
@@ -594,7 +594,6 @@ assert selected == (100,)
                 "999",
                 "--type-id",
                 "100",
-                "--argus-static",
                 "--quiet",
             ],
             obj={SETTINGS_KEY: settings},
@@ -622,7 +621,6 @@ def test_argus_industry_missing_catalog_never_falls_back(
             "999",
             "--type-id",
             "100",
-            "--argus-static",
             "--quiet",
         ],
         obj={SETTINGS_KEY: settings},
@@ -653,6 +651,7 @@ def test_industry_application_collects_selected_report(paths: DatabasePaths) -> 
         ),
         generated_at=NOW,
         on_event=events.append,
+        argus_static=False,
     )
     assert report.data.static_release_id == "20260101T000000Z"
     assert report.data.system_name == "Low security"
@@ -691,6 +690,7 @@ def test_industry_application_releases_snapshot_before_calculation(
             options=IndustryOptions(product_ids=(100,)),
             generated_at=NOW,
             on_event=check_lock,
+            argus_static=False,
         )
 
 
@@ -705,6 +705,7 @@ def test_snapshot_scopes_and_selected_system(paths: DatabasePaths) -> None:
         system_id=999,
         generated_at=NOW,
         product_ids=(100,),
+        argus_static=False,
     )
     assert selected == (100,)
     assert data.system_name == "Low security"
@@ -723,6 +724,7 @@ def test_snapshot_scopes_and_selected_system(paths: DatabasePaths) -> None:
         system_id=998,
         generated_at=NOW,
         product_ids=(100,),
+        argus_static=False,
     )
     assert other.indices["manufacturing"] == Decimal("0.09")
     assert [hashlib.sha256(path.read_bytes()).digest() for path in files] == before
@@ -771,6 +773,7 @@ def test_generated_type_classification_and_missing_optional_fields(
         system_id=999,
         generated_at=NOW,
         product_ids=(100,),
+        argus_static=False,
     )
     rig = data.items[200]
     assert rig.family == "t2-ship-rig"
@@ -845,6 +848,7 @@ def test_invention_price_closure_includes_source_and_preparation_inputs(
         system_id=999,
         generated_at=NOW,
         product_ids=(200,),
+        argus_static=False,
     )
     assert selected == (200,)
     assert [call.kwargs["type_id"] for call in summary.call_args_list] == [
@@ -862,7 +866,13 @@ def test_invalid_system_and_missing_history(
 ) -> None:
     """Unknown systems fail; missing history leaves outcomes unavailable with a hint."""
     with pytest.raises(ValueError, match="Unknown solar system"):
-        read_inputs(paths.settings(), corporation_id=7, system_id=1, generated_at=NOW)
+        read_inputs(
+            paths.settings(),
+            corporation_id=7,
+            system_id=1,
+            generated_at=NOW,
+            argus_static=False,
+        )
     paths.history = tmp_path / "absent"
     data, _ = read_inputs(
         paths.settings(),
@@ -870,6 +880,7 @@ def test_invalid_system_and_missing_history(
         system_id=999,
         generated_at=NOW,
         product_ids=(100,),
+        argus_static=False,
     )
     assert data.markets[60003760, 100].history_price is None
     assert any("fetch market-history" in warning for warning in data.warnings)
@@ -889,7 +900,13 @@ def test_missing_skill_reference_is_actionable(paths: DatabasePaths) -> None:
         },
     }
     with pytest.raises(ValueError, match="9999"):
-        read_inputs(paths.settings(), corporation_id=7, system_id=999, generated_at=NOW)
+        read_inputs(
+            paths.settings(),
+            corporation_id=7,
+            system_id=999,
+            generated_at=NOW,
+            argus_static=False,
+        )
 
 
 def test_unpublished_blueprints_are_skipped_before_validation(
@@ -967,6 +984,7 @@ def test_unpublished_blueprints_are_skipped_before_validation(
         system_id=999,
         generated_at=NOW,
         product_ids=(100,),
+        argus_static=False,
     )
     assert selected == (100,)
     assert set(data.blueprints) == {1100}
@@ -983,7 +1001,13 @@ def test_published_blueprint_missing_product_still_fails(paths: DatabasePaths) -
         }
     }
     with pytest.raises(ValueError, match="Blueprint 1100.*9999"):
-        read_inputs(paths.settings(), corporation_id=7, system_id=999, generated_at=NOW)
+        read_inputs(
+            paths.settings(),
+            corporation_id=7,
+            system_id=999,
+            generated_at=NOW,
+            argus_static=False,
+        )
 
 
 def test_snapshot_holds_lifecycle_lock_during_dynamic_reads(
@@ -1005,6 +1029,7 @@ def test_snapshot_holds_lifecycle_lock_during_dynamic_reads(
         system_id=999,
         generated_at=NOW,
         product_ids=(100,),
+        argus_static=False,
     )
     with sqlite3.connect(paths.dynamic, timeout=0) as other:
         other.execute("BEGIN IMMEDIATE")
@@ -1048,6 +1073,7 @@ def test_cli_rejects_stale_or_incompatible_static_data(
         [
             "reports",
             "industry",
+            "--legacy-static",
             "--to",
             str(destination),
             "--system-id",
@@ -1073,6 +1099,7 @@ def test_real_cli_with_synthetic_snapshots(
         [
             "reports",
             "industry",
+            "--legacy-static",
             "--to",
             str(tmp_path / "out"),
             "--system-id",

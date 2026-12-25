@@ -102,7 +102,7 @@ uv run eve-argus static supported
 uv run eve-argus static check-schema
 uv run eve-argus static check-schema --download
 uv run eve-argus static check-schema --against-active
-uv run eve-argus static init --argus-static --offline
+uv run eve-argus static init --offline
 # Download required files and import the latest release:
 uv run eve-argus static import --download --offline
 # Or import from the configured Eve-SD database:
@@ -124,11 +124,12 @@ uv run eve-argus static prune --generation GENERATION_ID --offline
 `--offline` confirms that all database users are stopped. Restart them after
 initialization, import, activation, recovery or pruning. Argus initialization
 creates an empty catalog without replacing an existing one; import also
-initializes a missing catalog automatically. Without `--argus-static`, `init`
-continues to initialize the legacy database. Use `--legacy-static` to select
-it explicitly. Configure the application tenant before importing an Argus
-generation. These commands do not synchronize or
-mutate an existing Eve-SD source database. `--download` fetches one manifest
+initializes a missing catalog automatically. `init` uses Argus storage by default;
+use `--legacy-static` to initialize the legacy database instead. Configure the
+application tenant and import a generation before using the default readers.
+There is no automatic migration or fallback to the legacy database. These commands
+do not synchronize or mutate an existing Eve-SD source database. `--download`
+fetches one manifest
 for the configured tenant and checks all required schemas before downloading
 the required JSONL datasets. It removes temporary files after success or a
 handled failure. Downloads shorter than the declared HTTP content length and
@@ -261,47 +262,45 @@ Dataset records use the `Record` suffix. Nested blueprint models use
 
 **Migration in progress:** the old `static create`, `sync`, `rollback`, `reset`
 and `releases` commands still manage the legacy Eve-SD-backed workflow.
-Most callers still use the Eve-SD-backed snapshot. Market-group and type exports
-offer an explicit Argus-only path:
+Market-group and type exports use the Argus generation by default:
 
 ```bash
-uv run eve-argus export market-groups --argus-static --to ./dev/tmp/market-groups
-uv run eve-argus export market-groups --argus-static --language de --to ./dev/tmp/market-groups-de
-uv run eve-argus export types --argus-static --to ./dev/tmp/types
-uv run eve-argus export types --argus-static --language de --to ./dev/tmp/types-de
+uv run eve-argus export market-groups --to ./dev/tmp/market-groups
+uv run eve-argus export market-groups --language de --to ./dev/tmp/market-groups-de
+uv run eve-argus export types --to ./dev/tmp/types
+uv run eve-argus export types --language de --to ./dev/tmp/types-de
 ```
 
 These paths preserve the existing export fields and use imported translations
 and stored market paths. Market-group export includes direct published-type
 memberships. Omit `--language` to use the application setting. Missing Argus
-storage or datasets are errors, not requests to fall back to Eve-SD. Without
-`--argus-static`, exports retain their old behavior; the migration flag is
-temporary until all callers use Argus storage. Export, report and fetch
-commands that support `--argus-static` also accept `--legacy-static` to
-select the existing source explicitly. Do not combine the two options. The
-default has not changed.
+storage or datasets are errors, not requests to fall back to Eve-SD. Export,
+report and fetch commands accept `--legacy-static` to select the previous
+source explicitly. `--argus-static` also selects the default Argus source; do
+not combine the options. Python application functions use Argus by default
+and accept `argus_static=False` to select the legacy source.
 
 Price summaries, history summaries, planetary operations, hub trades, station
-trades, scrapmetal and industry reports offer an opt-in Argus path:
+trades, scrapmetal and industry reports also use Argus by default:
 
 ```bash
-uv run eve-argus reports price-summaries --argus-static --region-id 10000002 --to ./dev/tmp/prices
-uv run eve-argus reports history-summary --argus-static --region-id 10000002 --to ./dev/tmp/history
-uv run eve-argus reports planetary-operations --argus-static --to ./dev/tmp/operations.html
-uv run eve-argus reports hub-trades --argus-static --to ./dev/tmp/hub-trades
-uv run eve-argus reports station-trades --argus-static --to ./dev/tmp/station-trades
-uv run eve-argus reports scrapmetal --argus-static --to ./dev/tmp/scrapmetal
-uv run eve-argus reports industry --argus-static --system-id 30000142 --type-id 34 --to ./dev/tmp/industry
+uv run eve-argus reports price-summaries --region-id 10000002 --to ./dev/tmp/prices
+uv run eve-argus reports history-summary --region-id 10000002 --to ./dev/tmp/history
+uv run eve-argus reports planetary-operations --to ./dev/tmp/operations.html
+uv run eve-argus reports hub-trades --to ./dev/tmp/hub-trades
+uv run eve-argus reports station-trades --to ./dev/tmp/station-trades
+uv run eve-argus reports scrapmetal --to ./dev/tmp/scrapmetal
+uv run eve-argus reports industry --system-id 30000142 --type-id 34 --to ./dev/tmp/industry
 ```
 
 These paths use the configured application language and do not fall back to
 Eve-SD. They read stored market orders or history without holding the legacy
-static lifecycle lock. Without the flag, reports keep their existing behavior.
+static lifecycle lock.
 
-Market-history selection also supports all modes with `--argus-static`:
+Market-history selection uses Argus for all modes:
 
 ```bash
-uv run eve-argus fetch market-history --argus-static --hubs --industry-types
+uv run eve-argus fetch market-history --hubs --industry-types
 ```
 
 It uses one Argus generation, never falls back to Eve-SD and releases the
@@ -310,15 +309,15 @@ captured with the selection. Industry mode requires blueprints; scrapmetal mode
 requires type materials. Older generations missing these datasets must be
 reimported.
 
-Corporation blueprint and industry-job reports can also use Argus static data:
+Corporation blueprint and industry-job reports also use Argus static data:
 
 ```bash
-uv run eve-argus reports corporation-blueprints --argus-static --corporation-id 98000001 --to ./dev/tmp/blueprints
-uv run eve-argus reports corporation-jobs --argus-static --corporation-id 98000001 --to ./dev/tmp/jobs
+uv run eve-argus reports corporation-blueprints --corporation-id 98000001 --to ./dev/tmp/blueprints
+uv run eve-argus reports corporation-jobs --corporation-id 98000001 --to ./dev/tmp/jobs
 ```
 
 They still resolve corporation and station names through ESI using the
-configured language. Without the flag, they use the legacy static source.
+configured language.
 Market-order fetch requests also carry the configured ESI language; stored
 order data contains no localized names. The same applies to market-history,
 market-price, industry-index and corporation snapshot fetches.
@@ -333,7 +332,7 @@ Argus uses eve-sd through eve-link. The generated msgspec package in
 SDE release `20261217T111834Z`. The legacy lifecycle commands manage
 the configured eve-sd database, rebuild a release-keyed market-group cache,
 and record its identity in the dynamic database. This cache is not used by the
-Argus-owned static path. Market-group and type
+Argus-owned static path. With `--legacy-static`, market-group and type
 exports, market-order and market-history selection, and the price, history, planetary
 operations, station trades, hub trades, scrapmetal, corporation-blueprints,
 corporation-jobs, and industry reports use this Eve-SD database.
@@ -343,7 +342,7 @@ uv run eve-argus static create --download
 # Or create from a complete, previously downloaded release:
 uv run eve-argus static create --from /path/to/release
 # Alternatively initialize an empty database, then populate it:
-uv run eve-argus static init
+uv run eve-argus static init --legacy-static
 uv run eve-argus static sync --from /path/to/release
 uv run eve-argus static sync
 uv run eve-argus static releases
@@ -355,7 +354,7 @@ uv run eve-argus static reset --download
 Create and init refuse to overwrite a database. Reset replaces it with a
 freshly populated database and discards its retained release history. Local
 release files do not identify their tenant; supply files for the database's
-tenant. Use only Argus commands to modify the Argus static database. The
+tenant. Use only Argus commands to modify the legacy static database. The
 standalone eve-sd CLI can still download release files separately.
 
 Argus static CLI commands serialize through the dynamic database. Close other
@@ -964,16 +963,16 @@ uv run eve-argus fetch market-orders --region-id 10000002
 uv run eve-argus fetch market-orders --hubs
 uv run eve-argus fetch market-orders --region-id 10000002 --region-id 10000043 --hubs
 uv run eve-argus fetch market-orders --from ./selection.json
-uv run eve-argus fetch market-orders --from ./selection.json --argus-static
+uv run eve-argus fetch market-orders --from ./selection.json --legacy-static
 ```
 
 Provide at least one `--region-id`, a `--from` [selection file](#selection-files),
 or `--hubs` to select all configured hub regions. Explicit regions are processed
 first, then file regions, then hub regions, with duplicates removed in first-seen
-order. File regions must exist in the static map-regions dataset. Use
-`--argus-static` to validate them against the active Argus generation instead
-of Eve-SD; missing Argus data is an error. This flag only affects file-region
-validation. Each selected region's full order book is fetched, not just the
+order. File regions must exist in the static map-regions dataset. The active
+Argus generation validates them by default; missing Argus data is an error.
+Use `--legacy-static` to validate them against Eve-SD instead. This choice only
+affects file-region validation. Each selected region's full order book is fetched, not just the
 orders within the hub system. Current cached responses
 are reused; a failed update stops the command with a nonzero exit status.
 Each region reports its stored order count (buy and sell orders combined) for
@@ -1346,8 +1345,8 @@ report = await collect_prepared_corporation_blueprints(prepared, esi_link=link)
 Preparation owns and releases its static snapshot; an optional `on_selected`
 callback allows preflight before inventory is read. Name lookup uses the
 caller-owned link after the static lifecycle lock is released.
-With `argus_static=True`, `prepared.market_groups` contains native
-`MarketGroupPath` values. The legacy default returns derived-group values.
+By default, `prepared.market_groups` contains native `MarketGroupPath` values.
+With `argus_static=False`, it contains legacy derived-group values.
 
 ## Industry production report
 
@@ -1616,8 +1615,8 @@ report = await collect_prepared_corporation_jobs(prepared, esi_link=link)
 
 The optional `on_selected` callback allows preflight before jobs are read.
 Preparation releases its static snapshot before name lookup begins.
-With `argus_static=True`, `prepared.market_groups` contains native
-`MarketGroupPath` values. The legacy default returns derived-group values.
+By default, `prepared.market_groups` contains native `MarketGroupPath` values.
+With `argus_static=False`, it contains legacy derived-group values.
 
 The destination directory is created when necessary. All three files use the stem
 `corporation-jobs-<corporation_id>-<file_safe_received_at>`, where `received_at` is

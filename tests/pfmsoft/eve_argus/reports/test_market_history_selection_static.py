@@ -191,7 +191,18 @@ def invoke(environment: Environment, *args: str) -> Result:
     """Invoke the root command with isolated settings."""
     return CliRunner().invoke(
         app,
-        ["fetch", "market-history", "--region-id", "100", *args],
+        [
+            "fetch",
+            "market-history",
+            *(
+                []
+                if "--argus-static" in args or "--legacy-static" in args
+                else ["--legacy-static"]
+            ),
+            "--region-id",
+            "100",
+            *args,
+        ],
         obj={SETTINGS_KEY: environment.settings},
     )
 
@@ -324,6 +335,7 @@ def test_python_selection_uses_one_release_without_cli(
         request=HistorySelectionRequest(
             region_ids=(100,), mode=SelectionMode(mode), type_ids=ids
         ),
+        argus_static=False,
     )
     result = asyncio.run(resolve_history_region(selection, region_id=100))
 
@@ -381,7 +393,9 @@ def test_argus_history_selection_matches_legacy(
         include=frozenset(include),
         exclude=frozenset(exclude),
     )
-    legacy = prepare_history_selection(environment.settings, request=request)
+    legacy = prepare_history_selection(
+        environment.settings, request=request, argus_static=False
+    )
     with open_snapshot(environment.settings) as snapshot:
         datasets = {
             dataset: [
@@ -454,9 +468,7 @@ assert result.market_ids == {10, 11, 12, 14}
         "pfmsoft.eve_argus.static.snapshot.open_snapshot",
         Mock(side_effect=AssertionError("legacy used")),
     )
-    argus = prepare_history_selection(
-        environment.settings, request=request, argus_static=True
-    )
+    argus = prepare_history_selection(environment.settings, request=request)
     legacy_result = asyncio.run(
         resolve_history_region(legacy, region_id=100, esi_link=Mock())
     )
@@ -485,7 +497,11 @@ assert result.market_ids == {10, 11, 12, 14}
         args += ["--include", str(group_id)]
     for group_id in sorted(exclude):
         args += ["--exclude", str(group_id)]
-    result = invoke(environment, *args, "--argus-static")
+    result = CliRunner().invoke(
+        app,
+        ["fetch", "market-history", "--region-id", "100", *args],
+        obj={SETTINGS_KEY: environment.settings},
+    )
     assert result.exit_code == 0, (result.output, result.exception)
     assert "Beispiel" in result.output
     if argus_result.type_ids:
@@ -557,6 +573,7 @@ def test_python_active_selection_releases_static_lock_before_discovery(
             mode=SelectionMode.ACTIVE,
             include=frozenset({2}),
         ),
+        argus_static=False,
     )
 
     environment.settings.language = "en"
@@ -610,7 +627,9 @@ def test_python_selection_rejects_bad_requests_before_static_access(
         ),
     ):
         with pytest.raises(ValueError):
-            prepare_history_selection(environment.settings, request=request)
+            prepare_history_selection(
+                environment.settings, request=request, argus_static=False
+            )
     environment.discovery.assert_not_awaited()
     environment.fetch.assert_not_awaited()
 
@@ -634,6 +653,7 @@ def test_python_selection_rejects_invalid_validated_types_and_stale_cache(
                 mode=SelectionMode.VALIDATED,
                 type_ids=frozenset({14}),
             ),
+            argus_static=False,
         )
     with closing(sqlite3.connect(environment.dynamic_path)) as connection, connection:
         connection.execute("UPDATE sde_market_groups_state SET release_id = 'stale'")
@@ -643,6 +663,7 @@ def test_python_selection_rejects_invalid_validated_types_and_stale_cache(
             request=HistorySelectionRequest(
                 region_ids=(100,), mode=SelectionMode.MARKET
             ),
+            argus_static=False,
         )
 
 
@@ -663,6 +684,7 @@ def test_python_active_selection_requires_selected_region_and_client(
     static = prepare_history_selection(
         environment.settings,
         request=HistorySelectionRequest(region_ids=(100,), mode=SelectionMode.ACTIVE),
+        argus_static=False,
     )
     with pytest.raises(HistorySelectionError, match="not selected"):
         asyncio.run(resolve_history_region(static, region_id=999, esi_link=Mock()))

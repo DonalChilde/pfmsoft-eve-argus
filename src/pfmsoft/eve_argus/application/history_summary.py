@@ -88,14 +88,14 @@ def collect_history_summaries(
     start_date: str | None = None,
     generated_at: Instant | None = None,
     on_event: Callable[[HistorySummaryEvent], None] | None = None,
-    argus_static: bool = False,
+    argus_static: bool = True,
 ) -> tuple[HistorySummaryReport, ...]:
     """Collect ordered regional reports without writing files or producing output.
 
     Opens and closes its own read-only history connection and a release-pinned
     static snapshot. Duplicate regions are processed once in input order.
     Events are delivered synchronously during collection, if requested.
-    The opt-in Argus snapshot never falls back to Eve-SD and does not take
+    The default Argus snapshot never falls back to Eve-SD and does not take
     the legacy dynamic-database lifecycle lock.
 
     Raises:

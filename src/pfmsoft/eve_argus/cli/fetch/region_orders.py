@@ -25,7 +25,7 @@ from pfmsoft.eve_argus.cli.fetch._selection_file import (
 from pfmsoft.eve_argus.cli.helpers import (
     LegacyStaticOption,
     get_eve_argus_settings_from_context,
-    validate_static_source_options,
+    use_argus_static,
 )
 from pfmsoft.eve_argus.eve_argus import EveArgusResources
 from pfmsoft.eve_argus.fetch_esi.update import UpdateStatus
@@ -81,7 +81,7 @@ def fetch_market_orders(
     then hub regions. File regions must exist in the static database. Duplicate
     regions are fetched only once. A failed update stops further processing.
     """
-    validate_static_source_options(
+    argus_static = use_argus_static(
         argus_static=argus_static, legacy_static=legacy_static
     )
     region_ids = list(region_id or ())

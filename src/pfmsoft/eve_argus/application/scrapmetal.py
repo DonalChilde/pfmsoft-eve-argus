@@ -113,7 +113,7 @@ def collect_scrapmetal_reports(
     options: ScrapmetalOptions,
     generated_at: Instant | None = None,
     on_event: Callable[[ScrapmetalEvent], None] | None = None,
-    argus_static: bool = False,
+    argus_static: bool = True,
 ) -> ScrapmetalResult:
     """Collect deals and price points without fetching or writing files.
 

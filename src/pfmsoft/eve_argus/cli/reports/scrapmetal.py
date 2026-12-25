@@ -25,7 +25,7 @@ from pfmsoft.eve_argus.application.scrapmetal import (
 from pfmsoft.eve_argus.cli.helpers import (
     LegacyStaticOption,
     get_eve_argus_settings_from_context,
-    validate_static_source_options,
+    use_argus_static,
 )
 from pfmsoft.eve_argus.helpers.file_safe_string import file_safe_string
 from pfmsoft.eve_argus.reports.scrapmetal import (
@@ -104,7 +104,7 @@ def scrapmetal(
     Writes per-hub deal reports (Markdown, CSV, JSON) and one price-point list
     (CSV, JSON) from the latest stored orders and history, without fetching data.
     """
-    validate_static_source_options(
+    argus_static = use_argus_static(
         argus_static=argus_static, legacy_static=legacy_static
     )
     settings = get_eve_argus_settings_from_context(ctx)
