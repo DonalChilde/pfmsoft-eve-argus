@@ -4,7 +4,7 @@ import logging
 from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
-from typing import Literal
+from typing import Literal, Protocol
 
 from pfmsoft.eve_link import EsiFailure, EsiResult, EveLink
 from whenever import Instant
@@ -19,13 +19,23 @@ from pfmsoft.eve_argus.esi.models import (
     PostUniverseNamesCategory,
     PostUniverseNamesDetail,
 )
-from pfmsoft.eve_argus.eve_sde_msgspec.models import TypesRecord
 from pfmsoft.eve_argus.models.types import Language
 from pfmsoft.eve_argus.static.market_paths import (
     DerivedMarketGroup,
+    LegacyPublishedMarketType,
     resolve_market_path,
 )
 from pfmsoft.eve_argus.static.models import MarketGroupPath, TypeRecord
+
+
+class LegacyBlueprintMarketType(LegacyPublishedMarketType, Protocol):
+    """Legacy market type with the base price used for blueprint valuations."""
+
+    @property
+    def basePrice(self) -> object:
+        """Base price, or an unset value."""
+        ...
+
 
 logger = logging.getLogger(__name__)
 type BlueprintKind = Literal["original", "stack", "copy"]
@@ -119,7 +129,7 @@ def collect_universe_name_ids(blueprints: CorporationBlueprintsDataset) -> set[i
 
 def _comparison_universe(
     *,
-    types: Mapping[int, TypesRecord | TypeRecord],
+    types: Mapping[int, LegacyBlueprintMarketType | TypeRecord],
     market_groups: Mapping[int, DerivedMarketGroup | MarketGroupPath],
 ) -> set[int]:
     root = market_groups.get(2)
@@ -195,7 +205,7 @@ def _summarize_originals(
 async def collect_corporation_blueprints_report(
     *,
     blueprints: CorporationBlueprintsDataset,
-    types: Mapping[int, TypesRecord | TypeRecord],
+    types: Mapping[int, LegacyBlueprintMarketType | TypeRecord],
     market_groups: Mapping[int, DerivedMarketGroup | MarketGroupPath],
     static_release_id: str,
     esi_link: EveLink,
