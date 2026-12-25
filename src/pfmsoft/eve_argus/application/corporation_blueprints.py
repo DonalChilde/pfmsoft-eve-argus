@@ -67,7 +67,6 @@ def prepare_corporation_blueprints(
             legacy = None
             release_id = argus.release_id
         else:
-            from pfmsoft.eve_argus.eve_sde_msgspec import converters
             from pfmsoft.eve_argus.static.snapshot import open_snapshot
 
             legacy = stack.enter_context(open_snapshot(settings))
@@ -93,6 +92,8 @@ def prepare_corporation_blueprints(
             types = argus.types()
             market_groups = argus.market_group_paths()
         else:
+            from pfmsoft.eve_argus.eve_sde_msgspec import converters
+
             assert legacy is not None
             market_groups = legacy.market_groups()
             types = {}

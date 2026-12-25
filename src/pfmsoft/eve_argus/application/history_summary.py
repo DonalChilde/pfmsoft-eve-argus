@@ -159,6 +159,8 @@ def collect_history_summaries(
                 argus.market_group_paths(group_ids=group_ids) if group_ids else {}
             )
         else:
+            from pfmsoft.eve_argus.eve_sde_msgspec import converters
+
             assert legacy is not None
             types = {
                 record.typeID: record

@@ -86,7 +86,6 @@ def collect_hub_trade_reports(
             market_groups = argus.market_group_paths()
             release_id = argus.release_id
         else:
-            from pfmsoft.eve_argus.eve_sde_msgspec import converters
             from pfmsoft.eve_argus.static.snapshot import open_snapshot
 
             legacy = stack.enter_context(open_snapshot(settings))
@@ -109,6 +108,8 @@ def collect_hub_trade_reports(
         if argus is not None:
             types = argus.types()
         else:
+            from pfmsoft.eve_argus.eve_sde_msgspec import converters
+
             assert legacy is not None
             types = {
                 record.typeID: record
