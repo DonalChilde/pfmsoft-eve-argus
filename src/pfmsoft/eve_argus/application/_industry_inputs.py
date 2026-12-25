@@ -328,7 +328,7 @@ def read_inputs(
                     name=record.name.en,
                     published=record.published,
                 )
-            market_groups = legacy.market_groups()
+            market_groups = legacy.market_group_paths()
             english_types = types
             english_groups = groups
             english_market_groups = market_groups

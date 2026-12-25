@@ -239,6 +239,7 @@ def test_argus_industry_inputs_match_legacy_and_localize(
     run_without_legacy_static: Callable[..., None],
 ) -> None:
     """Keep routes and English-dependent classification while localizing output."""
+    from pfmsoft.eve_argus.application import _industry_inputs as operation
     from pfmsoft.eve_argus.static import import_release
     from pfmsoft.eve_argus.static.metadata import supported_schemas
     from pfmsoft.eve_argus.static.source import SdeReleaseSource
@@ -351,6 +352,8 @@ def test_argus_industry_inputs_match_legacy_and_localize(
     settings = paths.settings()
     selected_products = (100,) if selection == "explicit" else ()
     selected_mode = "sample" if selection == "explicit" else selection
+    resolver = Mock(wraps=operation.resolve_market_path)
+    monkeypatch.setattr(operation, "resolve_market_path", resolver)
     legacy, legacy_selected = read_inputs(
         settings,
         corporation_id=7,
@@ -358,6 +361,12 @@ def test_argus_industry_inputs_match_legacy_and_localize(
         generated_at=NOW,
         product_ids=selected_products,
         selection=selected_mode,
+    )
+    assert resolver.call_count
+    assert all(
+        isinstance(path, tuple)
+        for call in resolver.call_args_list
+        for path in call.kwargs["market_groups"].values()
     )
     source = Mock(spec=SdeReleaseSource)
     source.release_id = "argus-release"
