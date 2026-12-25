@@ -1,13 +1,18 @@
 """Tests for the pinned official-source boundary."""
 
+from contextlib import nullcontext
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import MagicMock, Mock, call, patch
 
 import pytest
-from pfmsoft.eve_sd import SdeDatabase
+from pfmsoft.eve_sd import SdeClient, SdeDatabase
 
-from pfmsoft.eve_argus.static.source import open_release_source
+from pfmsoft.eve_argus.static.source import (
+    open_release_source,
+    temporary_release_source,
+)
 
 
 def test_source_pins_identity_and_pages_raw_records(tmp_path: Path) -> None:
@@ -67,3 +72,51 @@ def test_selected_release_and_source_failure(tmp_path: Path) -> None:
     database.get_release.assert_called_once_with("older")
     database.get_schema.assert_called_once_with("types", release="older")
     database.__exit__.assert_called_once()
+
+
+def test_temporary_source_closes_and_removes_storage_after_caller_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep the caller's client open and clean the temporary database on failure."""
+    client = Mock(spec=SdeClient)
+    database = MagicMock(spec=SdeDatabase)
+    database.__enter__.return_value = database
+    database.tenant = "tranquility"
+    database.get_release.return_value = SimpleNamespace(
+        release_id="release", build_number=123
+    )
+    paths: list[Path] = []
+
+    def create(path: Path, **_kwargs: object) -> nullcontext[None]:
+        paths.append(path)
+        path.touch()
+        return nullcontext()
+
+    create_source = Mock(side_effect=create)
+    monkeypatch.setattr(
+        "pfmsoft.eve_argus.static.source.SdeDatabase.create", create_source
+    )
+    monkeypatch.setattr(
+        "pfmsoft.eve_argus.static.source.SdeDatabase.open",
+        Mock(return_value=database),
+    )
+    monkeypatch.setattr(
+        "pfmsoft.eve_argus.static.source.TemporaryDirectory",
+        lambda *, prefix: TemporaryDirectory(prefix=prefix, dir=tmp_path),
+    )
+    progress = Mock()
+    with pytest.raises(ValueError, match="caller failed"):
+        with temporary_release_source(
+            tenant="tranquility", source=client, progress=progress
+        ) as source:
+            assert source.release_id == "release"
+            assert paths[0].is_file()
+            raise ValueError("caller failed")
+    assert not paths[0].parent.exists()
+    create_source.assert_called_once_with(
+        paths[0], tenant="tranquility", source=client, progress=progress
+    )
+    database.__exit__.assert_called_once()
+    client.close.assert_not_called()
+    with pytest.raises(RuntimeError, match="closed"):
+        source.schema("types")

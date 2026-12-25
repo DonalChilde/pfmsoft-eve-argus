@@ -17,6 +17,7 @@ from pfmsoft.eve_argus.static import (
     SUPPORTED_DATASETS,
     SUPPORTED_SDE_BUILD_NUMBER,
     SUPPORTED_SDE_RELEASE_ID,
+    ImportedRelease,
     active_generation,
     check_active_schema,
     check_source_schema,
@@ -32,6 +33,7 @@ from pfmsoft.eve_argus.static import (
     prune_generation,
     recover_imports,
     select_release,
+    temporary_release_source,
     validate_generation,
 )
 
@@ -74,6 +76,15 @@ SourceReleaseOption = Annotated[
     str | None,
     typer.Option("--release", help="Retained source release; defaults to current."),
 ]
+_STATIC_ERRORS = (
+    SdeError,
+    OSError,
+    sqlite3.Error,
+    ValueError,
+    LookupError,
+    RuntimeError,
+    OverflowError,
+)
 
 
 @contextmanager
@@ -81,15 +92,7 @@ def report_errors() -> Generator[None]:
     """Report expected static lifecycle failures as CLI errors."""
     try:
         yield
-    except (
-        SdeError,
-        OSError,
-        sqlite3.Error,
-        ValueError,
-        LookupError,
-        RuntimeError,
-        OverflowError,
-    ) as error:
+    except _STATIC_ERRORS as error:
         typer.echo(f"Error: {error}", err=True)
         raise typer.Exit(code=1) from error
 
@@ -314,6 +317,13 @@ def import_static(
     ctx: typer.Context,
     source: SourceDatabaseOption = None,
     release: SourceReleaseOption = None,
+    download: Annotated[
+        bool,
+        typer.Option(
+            "--download",
+            help="Download the latest release to a temporary source database.",
+        ),
+    ] = False,
     offline: OfflineOption = False,
     indent: IndentOption = DEFAULT_INDENT,
 ) -> None:
@@ -322,17 +332,43 @@ def import_static(
     Retain older generations and complete import reports. Supported report,
     export and fetch commands read this generation with --argus-static.
     Without that option, they still use the legacy source by default.
+    --download uses the configured tenant and never changes the legacy source.
     """
     with report_errors():
         _require_offline(offline)
+        if download and (source is not None or release is not None):
+            raise ValueError("--download cannot be combined with --from or --release.")
         settings = get_eve_argus_settings_from_context(ctx)
-        database = (
-            settings.eve_link_settings.eve_sd_settings.sde_database_file
-            if source is None
-            else source
-        )
-        with open_release_source(database, release=release) as selected:
-            result = import_release(settings, source=selected)
+        if download:
+            tenant = settings.eve_link_settings.eve_sd_settings.default_tenant
+            result: ImportedRelease | None = None
+            try:
+                with (
+                    release_source(tenant, directory=None) as downloaded,
+                    temporary_release_source(
+                        tenant=tenant,
+                        source=downloaded,
+                        progress=show_download_progress,
+                    ) as selected,
+                ):
+                    result = import_release(settings, source=selected)
+            except _STATIC_ERRORS as error:
+                if result is not None:
+                    raise RuntimeError(
+                        f"Generation {result.generation_id} is active, but source "
+                        f"cleanup failed: {error}"
+                    ) from error
+                raise
+            if result is None:
+                raise RuntimeError("The source closed before importing a generation.")
+        else:
+            database = (
+                settings.eve_link_settings.eve_sd_settings.sde_database_file
+                if source is None
+                else source
+            )
+            with open_release_source(database, release=release) as selected:
+                result = import_release(settings, source=selected)
         write_json(result, indent=indent)
 
 

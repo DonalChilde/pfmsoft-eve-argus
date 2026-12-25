@@ -2,13 +2,16 @@
 
 import json
 from collections.abc import Callable
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
+from dataclasses import replace
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 import pytest
 from pfmsoft.eve_sd import SdeDatabase
 from pfmsoft.eve_sd.errors import DatasetNotFoundError
+from pfmsoft.eve_sd.models import DownloadProgress
 from typer.testing import CliRunner
 
 from pfmsoft.eve_argus.cli import app
@@ -178,6 +181,243 @@ def test_real_source_upgrade_preserves_active_generation_on_schema_mismatch(
     assert not settings.argus_dynamic_database.exists()
 
 
+def test_download_import_keeps_active_generation_on_incompatible_source(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    run_without_legacy_static: Callable[..., None],
+) -> None:
+    """Download into temporary source storage without changing legacy databases."""
+    settings = get_settings(tmp_path / "application")
+    runner = CliRunner()
+    context = {SETTINGS_KEY: settings}
+    first = _local_release(
+        tmp_path, release="20261217T111834Z", build=3857798, name="Original"
+    )
+    run_without_legacy_static(
+        """
+import json
+import sys
+from contextlib import nullcontext
+from pathlib import Path
+from unittest.mock import patch
+from typer.testing import CliRunner
+from pfmsoft.eve_argus.cli import app
+from pfmsoft.eve_argus.settings import SETTINGS_KEY, get_settings
+
+settings = get_settings(Path(sys.argv[1]))
+with patch("pfmsoft.eve_argus.cli.static.release_source",
+           return_value=nullcontext(Path(sys.argv[2]))):
+    result = CliRunner().invoke(
+        app, ["static", "import", "--download", "--offline"],
+        obj={SETTINGS_KEY: settings},
+    )
+assert result.exit_code == 0, (result.output, result.exception)
+assert json.loads(result.stdout)["source_release_id"] == "20261217T111834Z"
+assert not settings.argus_dynamic_database.exists()
+assert not settings.eve_link_settings.eve_sd_settings.sde_database_file.exists()
+""",
+        str(tmp_path / "isolated"),
+        str(first),
+    )
+    incompatible = _local_release(
+        tmp_path,
+        release="20261218T111834Z",
+        build=3857799,
+        name="Unsupported",
+        incompatible=True,
+    )
+    source = Mock(side_effect=[nullcontext(first), nullcontext(incompatible)])
+    monkeypatch.setattr("pfmsoft.eve_argus.cli.static.release_source", source)
+    temporary_paths: list[Path] = []
+
+    def temporary_directory(*, prefix: str) -> TemporaryDirectory[str]:
+        directory = TemporaryDirectory(prefix=prefix, dir=tmp_path)
+        temporary_paths.append(Path(directory.name))
+        return directory
+
+    monkeypatch.setattr(
+        "pfmsoft.eve_argus.static.source.TemporaryDirectory", temporary_directory
+    )
+    args = ["static", "import", "--download", "--offline"]
+
+    imported = runner.invoke(app, args, obj=context)
+    assert imported.exit_code == 0, (imported.output, imported.exception)
+    generation_id = json.loads(imported.stdout)["generation_id"]
+    rejected = runner.invoke(app, args, obj=context)
+    assert rejected.exit_code == 1
+    assert "types" in rejected.stderr
+    assert "update Eve Argus" in rejected.stderr
+    assert source.call_count == 2
+    source.assert_called_with("tranquility", directory=None)
+    assert len(temporary_paths) == 2
+    assert all(not path.exists() for path in temporary_paths)
+    from pfmsoft.eve_argus.static import list_import_reports, open_static_snapshot
+
+    assert len(list_import_reports(settings)) == 2
+    source.side_effect = [nullcontext(first)]
+    monkeypatch.setattr(
+        "pfmsoft.eve_argus.static.source.SdeDatabase.create",
+        Mock(side_effect=OSError("download interrupted")),
+    )
+    interrupted = runner.invoke(app, args, obj=context)
+    assert interrupted.exit_code == 1
+    assert "download interrupted" in interrupted.stderr
+    assert len(temporary_paths) == 3
+    assert all(not path.exists() for path in temporary_paths)
+    assert len(list_import_reports(settings)) == 2
+
+    with open_static_snapshot(settings) as snapshot:
+        assert snapshot.generation_id == generation_id
+        assert snapshot.type(34).name == "Original"
+    assert not settings.eve_link_settings.eve_sd_settings.sde_database_file.exists()
+    assert not settings.argus_dynamic_database.exists()
+
+
+def test_download_import_uses_configured_tenant(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Bind the temporary source and imported generation to the configured tenant."""
+    settings = get_settings(tmp_path / "application")
+    link = settings.eve_link_settings
+    settings = replace(
+        settings,
+        eve_link_settings=replace(
+            link,
+            eve_sd_settings=replace(link.eve_sd_settings, default_tenant="singularity"),
+        ),
+    )
+    release = _local_release(
+        tmp_path, release="20261217T111834Z", build=3857798, name="Original"
+    )
+    source = Mock(return_value=nullcontext(release))
+    monkeypatch.setattr("pfmsoft.eve_argus.cli.static.release_source", source)
+    result = CliRunner().invoke(
+        app,
+        ["static", "import", "--download", "--offline"],
+        obj={SETTINGS_KEY: settings},
+    )
+    assert result.exit_code == 0, (result.output, result.exception)
+    source.assert_called_once_with("singularity", directory=None)
+    from pfmsoft.eve_argus.static import list_generations, open_static_snapshot
+
+    assert list_generations(settings)[0].tenant == "singularity"
+    with open_static_snapshot(settings) as snapshot:
+        assert snapshot.type(34).name == "Original"
+
+
+def test_download_import_reports_activation_if_source_cleanup_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Do not imply that publication was rolled back after a cleanup failure."""
+    from collections.abc import Generator
+
+    from pfmsoft.eve_argus.static import (
+        active_generation,
+        temporary_release_source,
+    )
+
+    settings = get_settings(tmp_path / "application")
+    release = _local_release(
+        tmp_path, release="20261217T111834Z", build=3857798, name="Original"
+    )
+    monkeypatch.setattr(
+        "pfmsoft.eve_argus.cli.static.release_source",
+        Mock(return_value=nullcontext(release)),
+    )
+
+    @contextmanager
+    def failed_cleanup(
+        *, tenant: str, source: Path, progress: Callable[[DownloadProgress], None]
+    ) -> Generator[SdeReleaseSource]:
+        with temporary_release_source(
+            tenant=tenant, source=source, progress=progress
+        ) as selected:
+            yield selected
+        raise OSError("source cleanup failed")
+
+    monkeypatch.setattr(
+        "pfmsoft.eve_argus.cli.static.temporary_release_source", failed_cleanup
+    )
+    result = CliRunner().invoke(
+        app,
+        ["static", "import", "--download", "--offline"],
+        obj={SETTINGS_KEY: settings},
+    )
+    assert result.exit_code == 1
+    active = active_generation(settings)
+    assert active.generation_id in result.stderr
+    assert "active" in result.stderr.lower()
+    assert "source cleanup failed" in result.stderr
+    assert result.stdout == ""
+
+
+def test_download_import_keeps_progress_out_of_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep acquisition progress on stderr while stdout contains one JSON result."""
+    settings = get_settings(tmp_path / "application")
+    release = _local_release(
+        tmp_path, release="20261217T111834Z", build=3857798, name="Original"
+    )
+    monkeypatch.setattr(
+        "pfmsoft.eve_argus.cli.static.release_source",
+        Mock(return_value=nullcontext(release)),
+    )
+    create_source = SdeDatabase.create
+
+    def create_with_progress(
+        path: Path,
+        *,
+        tenant: str,
+        source: Path,
+        progress: Callable[[DownloadProgress], None],
+    ) -> SdeDatabase:
+        progress(
+            DownloadProgress(dataset="types", asset_type="schema", completed=1, total=2)
+        )
+        return create_source(path, tenant=tenant, source=source, progress=progress)
+
+    monkeypatch.setattr(
+        "pfmsoft.eve_argus.static.source.SdeDatabase.create", create_with_progress
+    )
+    result = CliRunner().invoke(
+        app,
+        ["static", "import", "--download", "--offline"],
+        obj={SETTINGS_KEY: settings},
+    )
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert json.loads(result.stdout)["source_release_id"] == "20261217T111834Z"
+    assert "[1/2] types (schema)" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("options", "error"),
+    [
+        (["--download"], "--offline"),
+        (["--download", "--offline", "--release", "old"], "--release"),
+        (["--download", "--offline", "--from"], "--from"),
+    ],
+)
+def test_download_import_rejects_ambiguous_options(
+    tmp_path: Path, options: list[str], error: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reject conflicting sources before downloading or initializing storage."""
+    settings = get_settings(tmp_path)
+    if options[-1] == "--from":
+        source = tmp_path / "source.sqlite"
+        source.touch()
+        options = [*options, str(source)]
+    download = Mock(side_effect=AssertionError("unexpected download"))
+    monkeypatch.setattr("pfmsoft.eve_argus.cli.static.release_source", download)
+    result = CliRunner().invoke(
+        app, ["static", "import", *options], obj={SETTINGS_KEY: settings}
+    )
+    assert result.exit_code == 1
+    assert error in result.stderr
+    download.assert_not_called()
+    assert not StaticSettings.from_application(settings).root.exists()
+
+
 def test_argus_static_commands_load_without_legacy_adapters(
     tmp_path: Path, run_without_legacy_static: Callable[..., None]
 ) -> None:
@@ -284,6 +524,7 @@ def test_import_help_identifies_native_opt_in_readers(tmp_path: Path) -> None:
     )
     assert result.exit_code == 0
     assert "--argus-static" in result.stdout
+    assert "--download" in result.stdout
     assert "legacy" in result.stdout.lower()
     assert not StaticSettings.from_application(settings).root.exists()
 

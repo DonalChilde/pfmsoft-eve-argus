@@ -91,6 +91,9 @@ uv run eve-argus static supported
 uv run eve-argus static check-schema
 uv run eve-argus static check-schema --against-active
 uv run eve-argus static init --argus-static --offline
+# Download and import the latest release into an isolated temporary source:
+uv run eve-argus static import --download --offline
+# Or import from the configured Eve-SD database:
 uv run eve-argus static import --offline
 # Or import a retained release from another existing Eve-SD database:
 uv run eve-argus static import --from /path/to/source.sqlite --release RELEASE_ID --offline
@@ -112,8 +115,11 @@ creates an empty catalog without replacing an existing one; import also
 initializes a missing catalog automatically. Without `--argus-static`, `init`
 continues to initialize the legacy database. Configure the application tenant
 before importing an Argus generation. These commands do not synchronize or
-mutate the Eve-SD source database. Read commands do not initialize a missing
-catalog.
+mutate an existing Eve-SD source database. `--download` creates a temporary
+source for the configured tenant. It removes that source after success or a
+handled failure. An interrupted process may leave files in the system
+temporary directory. Source download failures occur before an Argus import
+report is created. Read commands do not initialize a missing catalog.
 Recovery marks interrupted imports as failed and lists staged and unregistered
 entries for inspection. It does not remove, register or activate files.
 Validation checks a retained generation's identity, SQLite integrity and
@@ -170,9 +176,11 @@ Import always checks its actual source against the packaged baseline again.
 Schema comparison distinguishes JSON Booleans from numbers, including in
 nested values.
 When an app update changes a supported schema, download a compatible Eve-SD
-release and import it. Import uses an existing Eve-SD database; it does not
-download the source automatically. A successful import retains the old Argus
+release and import it. Use `--download` to acquire the latest release, or use
+an existing Eve-SD database. A successful import retains the old Argus
 generation. A failed import keeps the previous generation selected.
+If source cleanup fails after publication, the command reports the newly
+active generation rather than claiming the import was rolled back.
 If that generation is incompatible with the current app, its records remain
 unavailable until a compatible import succeeds.
 

@@ -1,11 +1,13 @@
 """Owned, release-pinned reads of raw records from an existing Eve-SD database."""
 
-from collections.abc import Generator, Mapping
+from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
-from pfmsoft.eve_sd import SdeDatabase
+from pfmsoft.eve_sd import SdeClient, SdeDatabase
+from pfmsoft.eve_sd.models import DownloadProgress
 
 _PAGE_SIZE = 500
 
@@ -67,3 +69,25 @@ def open_release_source(
             yield source
         finally:
             source._closed = True
+
+
+@contextmanager
+def temporary_release_source(
+    *,
+    tenant: str,
+    source: Path | SdeClient,
+    progress: Callable[[DownloadProgress], None] | None = None,
+) -> Generator[SdeReleaseSource]:
+    """Prepare an isolated Eve-SD source and remove it after the context closes.
+
+    The caller owns the source client, if provided. Failures before yielding do
+    not start an Argus import or change an existing source database.
+    """
+    with TemporaryDirectory(prefix="eve-argus-source-") as directory:
+        database = Path(directory) / "source.sqlite"
+        with SdeDatabase.create(
+            database, tenant=tenant, source=source, progress=progress
+        ):
+            pass
+        with open_release_source(database) as selected:
+            yield selected

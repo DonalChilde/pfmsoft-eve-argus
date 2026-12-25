@@ -60,7 +60,10 @@ from pfmsoft.eve_argus.static.preflight import (
 )
 from pfmsoft.eve_argus.static.read_snapshot import ArgusSnapshot, open_static_snapshot
 from pfmsoft.eve_argus.static.settings import StaticSettings
-from pfmsoft.eve_argus.static.source import open_release_source
+from pfmsoft.eve_argus.static.source import (
+    open_release_source,
+    temporary_release_source,
+)
 from pfmsoft.eve_argus.static.validation import (
     GenerationValidation,
     validate_generation,
@@ -123,5 +126,6 @@ __all__ = [
     "recover_imports",
     "rollback_release",
     "select_release",
+    "temporary_release_source",
     "validate_generation",
 ]
