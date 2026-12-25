@@ -154,7 +154,7 @@ def environment(
             ),
         },
     )
-    settings = Mock(spec=EveArgusSettings)
+    settings = Mock(spec=EveArgusSettings, language="en")
     settings.application_directory = tmp_path
     settings.argus_dynamic_database = dynamic_path
     settings.eve_link_settings = get_settings(tmp_path).eve_link_settings
@@ -377,6 +377,8 @@ def test_python_active_selection_releases_static_lock_before_discovery(
         resolve_history_region,
     )
 
+    assert isinstance(environment.settings, Mock)
+    environment.settings.language = "de"
     selection = prepare_history_selection(
         environment.settings,
         request=HistorySelectionRequest(
@@ -386,6 +388,7 @@ def test_python_active_selection_releases_static_lock_before_discovery(
         ),
     )
 
+    environment.settings.language = "en"
     discovered = {10, 11, 12, 13, 99}
 
     async def discover(*_args: object, **_kwargs: object) -> set[int]:
@@ -408,6 +411,7 @@ def test_python_active_selection_releases_static_lock_before_discovery(
     assert discovered == {10, 11, 12, 13, 99}
     environment.discovery.assert_awaited_once()
     assert environment.discovery.await_args.kwargs["compatibility_date"] == "2026-01-01"
+    assert environment.discovery.await_args.kwargs["language"] == "de"
 
 
 def test_python_selection_rejects_bad_requests_before_static_access(

@@ -143,7 +143,7 @@ def environment(monkeypatch: pytest.MonkeyPatch) -> Environment:
     monkeypatch.setattr(bulk, "update_market_history", updater)
     discovery = AsyncMock(return_value={10, 11, 12, 13, 99})
     monkeypatch.setattr(selection, "active_type_ids", discovery)
-    settings = Mock(spec=EveArgusSettings)
+    settings = Mock(spec=EveArgusSettings, language="de")
     settings.compatibility_date = None
     return Environment(
         settings=settings,
@@ -827,15 +827,24 @@ def test_active_regions_are_isolated_and_sequential(environment: Environment) ->
     events: list[tuple[str, int, int]] = []
 
     async def discover(
-        *args: object, region_id: int, compatibility_date: str | None = None
+        *args: object,
+        region_id: int,
+        compatibility_date: str | None = None,
+        language: str | None = None,
     ) -> set[int]:
+        assert language == "de"
         events.append(("discover", region_id, 0))
         return {10} if region_id == 200 else {12}
 
     async def update(
-        *args: object, region_id: int, type_id: int, stale_after_days: int
+        *args: object,
+        region_id: int,
+        type_id: int,
+        stale_after_days: int,
+        language: str | None = None,
     ) -> UpdateResult[object]:
         assert stale_after_days == 6
+        assert language == "de"
         events.append(("start", region_id, type_id))
         await asyncio.sleep(0)
         events.append(("finish", region_id, type_id))
@@ -900,8 +909,12 @@ def test_abort_cleanup_precedes_next_region(environment: Environment) -> None:
     started: asyncio.Event | None = None
 
     async def discover(
-        *args: object, region_id: int, compatibility_date: str | None = None
+        *args: object,
+        region_id: int,
+        compatibility_date: str | None = None,
+        language: str | None = None,
     ) -> set[int]:
+        assert language == "de"
         nonlocal started
         if region_id == 100:
             started = asyncio.Event()
@@ -910,10 +923,15 @@ def test_abort_cleanup_precedes_next_region(environment: Environment) -> None:
         return {10, 12}
 
     async def update(
-        *args: object, region_id: int, type_id: int, stale_after_days: int
+        *args: object,
+        region_id: int,
+        type_id: int,
+        stale_after_days: int,
+        language: str | None = None,
     ) -> UpdateResult[object]:
         nonlocal cleaned
         assert stale_after_days == 6
+        assert language == "de"
         assert started is not None
         if region_id == 200:
             return UpdateResult(status=UpdateStatus.SKIPPED, previous_state=None)

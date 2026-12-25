@@ -43,7 +43,7 @@ def environment(monkeypatch: pytest.MonkeyPatch) -> CommandEnvironment:
     updater = AsyncMock()
     monkeypatch.setattr(bulk, "update_market_history", updater)
     return CommandEnvironment(
-        settings=Mock(spec=EveArgusSettings),
+        settings=Mock(spec=EveArgusSettings, language="de"),
         resources=resources,
         manager=manager,
         updater=updater,
@@ -93,6 +93,7 @@ def test_fetch_reports_success(
         type_id=34,
         stale_after_days=6,
         compatibility_date=environment.settings.compatibility_date,
+        language="de",
     )
     environment.manager.__aexit__.assert_awaited_once()
     if quiet:

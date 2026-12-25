@@ -15,6 +15,7 @@ from pfmsoft.eve_argus.fetch_esi.update import (
 )
 from pfmsoft.eve_argus.market_history import read, write
 from pfmsoft.eve_argus.market_history.models import MarketHistoryResponse
+from pfmsoft.eve_argus.models.types import Language
 
 type MarketHistoryUpdateResult = UpdateResult[MarketHistoryResponse]
 
@@ -43,6 +44,7 @@ async def update_market_history(
     type_id: int,
     stale_after_days: int | None = None,
     compatibility_date: str | None = None,
+    language: Language | None = None,
 ) -> MarketHistoryUpdateResult:
     """Update market history for a region and type when stored data expires.
 
@@ -54,6 +56,7 @@ async def update_market_history(
         stale_after_days: Skip responses no older than this many 24-hour days.
             None or zero disables this additional gate; expiry checks still apply.
         compatibility_date: Optional ESI compatibility date.
+        language: Optional ESI response language.
 
     Returns:
         Update outcome with previous metadata and, on success, new metadata.
@@ -86,6 +89,7 @@ async def update_market_history(
             region_id=region_id,
             type_id=type_id,
             compatibility_date=compatibility_date,
+            language=language,
         ),
         store=partial(_store, connection),
     )

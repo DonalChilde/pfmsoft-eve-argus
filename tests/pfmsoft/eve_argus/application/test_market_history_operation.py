@@ -37,8 +37,10 @@ def test_selected_fetch_resolves_each_region_and_reports_discovery_failures(
         unpublished_ids=set(),
         market_ids=set(),
         industry_ids=set(),
+        language="de",
     )
     order: list[tuple[str, int]] = []
+    languages: list[object] = []
 
     async def resolve(
         _selection: HistoryStaticSelection, *, region_id: int, **_kwargs: object
@@ -52,6 +54,7 @@ def test_selected_fetch_resolves_each_region_and_reports_discovery_failures(
         *_args: object, region_id: int, **_kwargs: object
     ) -> UpdateResult[object]:
         order.append(("update", region_id))
+        languages.append(_kwargs.get("language"))
         return UpdateResult(status=UpdateStatus.SKIPPED, previous_state=None)
 
     monkeypatch.setattr(operation, "resolve_history_region", resolve)
@@ -75,6 +78,7 @@ def test_selected_fetch_resolves_each_region_and_reports_discovery_failures(
     assert [region.selection.type_ids for region in result.regions] == [{10}, set()]
     assert [region.summary.skipped for region in result.regions] == [1, 0]
     assert result.totals.skipped == 1
+    assert languages == ["de"]
     assert [
         type(event)
         for event in events

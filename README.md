@@ -189,8 +189,9 @@ uv run eve-argus fetch market-history --argus-static --hubs --industry-types
 ```
 
 It uses one Argus generation, never falls back to Eve-SD and releases the
-snapshot before ESI requests. Industry mode requires blueprints; scrapmetal
-mode requires type materials. Older generations missing these datasets must be
+snapshot before ESI requests. Discovery and history requests use the language
+captured with the selection. Industry mode requires blueprints; scrapmetal mode
+requires type materials. Older generations missing these datasets must be
 reimported.
 
 Corporation blueprint and industry-job reports can also use Argus static data:

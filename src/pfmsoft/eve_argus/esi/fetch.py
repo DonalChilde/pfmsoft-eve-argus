@@ -32,6 +32,7 @@ async def market_history(
     region_id: int,
     type_id: int,
     compatibility_date: str | None = None,
+    language: Language | None = None,
 ) -> EsiResult:
     """Fetch market history from ESI."""
     return await _run(
@@ -39,6 +40,7 @@ async def market_history(
         EsiRequest(
             operation_id="GetMarketsRegionIdHistory",
             compatibility_date=compatibility_date,
+            header_parameters=_language_header(language),
             path_parameters={"region_id": region_id},
             query_parameters={"type_id": type_id},
         ),
@@ -186,6 +188,7 @@ async def market_types(
     *,
     region_id: int,
     compatibility_date: str | None = None,
+    language: Language | None = None,
 ) -> EsiResult:
     """Fetch market types for a region."""
     return await _run(
@@ -193,6 +196,7 @@ async def market_types(
         EsiRequest(
             operation_id="GetMarketsRegionIdTypes",
             compatibility_date=compatibility_date,
+            header_parameters=_language_header(language),
             path_parameters={"region_id": region_id},
         ),
     )

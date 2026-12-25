@@ -252,6 +252,29 @@ def test_market_orders_include_requested_language(
     assert request.header_parameters == {"Accept-Language": "de"}
 
 
+@pytest.mark.parametrize(
+    ("name", "kwargs"),
+    [
+        ("market_history", {"region_id": 42, "type_id": 34}),
+        ("market_types", {"region_id": 42}),
+    ],
+)
+def test_market_history_requests_include_language(
+    monkeypatch: pytest.MonkeyPatch, name: str, kwargs: dict[str, int]
+) -> None:
+    """Include the selected language in both history request types."""
+    import asyncio
+    from unittest.mock import AsyncMock, Mock
+
+    from pfmsoft.eve_argus.esi import fetch
+
+    run = AsyncMock()
+    monkeypatch.setattr(fetch, "_run", run)
+    asyncio.run(getattr(fetch, name)(Mock(), **kwargs, language="de"))
+    assert run.await_args is not None
+    assert run.await_args.args[1].header_parameters == {"Accept-Language": "de"}
+
+
 def test_job_terminal_failure_is_not_hidden_by_result() -> None:
     """A job-level failure after a result propagates to the caller."""
     import asyncio

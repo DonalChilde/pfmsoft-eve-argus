@@ -12,6 +12,7 @@ from pfmsoft.eve_argus.application.market_history_selection import (
 from pfmsoft.eve_argus.eve_argus import EveArgusResources
 from pfmsoft.eve_argus.fetch_esi import market_history_bulk as bulk
 from pfmsoft.eve_argus.fetch_esi.market_history import MarketHistoryUpdateResult
+from pfmsoft.eve_argus.models.types import Language
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -188,6 +189,7 @@ async def fetch_selected_market_history(
             failure_limit=failure_limit,
             stale_after_days=stale_after_days,
             compatibility_date=compatibility_date,
+            language=selection.language,
             on_event=on_event,
         )
         regions.append(
@@ -212,6 +214,7 @@ async def fetch_market_history(
     failure_limit: int = bulk.MARKET_HISTORY_FAILURE_LIMIT,
     stale_after_days: int | None = 6,
     compatibility_date: str | None = None,
+    language: Language | None = None,
     on_event: Callable[[MarketHistoryEvent], None] | None = None,
 ) -> MarketHistoryFetchResult:
     """Update explicit type IDs in each unique region, in region order.
@@ -267,6 +270,7 @@ async def fetch_market_history(
                 failure_limit=failure_limit,
                 stale_after_days=stale_after_days,
                 compatibility_date=compatibility_date,
+                language=language,
             )
         else:
             summary = bulk.MarketHistoryBulkResult(total=0)

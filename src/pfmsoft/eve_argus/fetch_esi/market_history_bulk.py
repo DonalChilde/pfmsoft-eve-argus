@@ -15,6 +15,7 @@ from pfmsoft.eve_argus.fetch_esi.market_history import (
     update_market_history,
 )
 from pfmsoft.eve_argus.fetch_esi.update import UpdateResult, UpdateStatus
+from pfmsoft.eve_argus.models.types import Language
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +62,7 @@ async def update_market_histories(
     failure_limit: int = MARKET_HISTORY_FAILURE_LIMIT,
     stale_after_days: int | None = None,
     compatibility_date: str | None = None,
+    language: Language | None = None,
 ) -> MarketHistoryBulkResult:
     """Update unique region/type pairs using a bounded pool of async workers.
 
@@ -75,6 +77,7 @@ async def update_market_histories(
         stale_after_days: Additional received-age gate in 24-hour days.
             None or zero disables it; existing expiry checks still apply.
         compatibility_date: Optional ESI compatibility date.
+        language: Optional ESI response language.
 
     Returns:
         Totals after all pairs finish or the global failure limit is reached.
@@ -101,6 +104,8 @@ async def update_market_histories(
         )
     if compatibility_date is not None:
         update_history = partial(update_history, compatibility_date=compatibility_date)
+    if language is not None:
+        update_history = partial(update_history, language=language)
     summary = MarketHistoryBulkResult(total=len(region_ids) * len(type_ids))
     pairs = product(sorted(region_ids), sorted(type_ids))
     tasks: list[asyncio.Task[None]] = []

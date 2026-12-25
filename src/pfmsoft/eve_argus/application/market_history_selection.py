@@ -16,6 +16,7 @@ from pfmsoft.eve_argus.eve_sde_msgspec.models import (
 )
 from pfmsoft.eve_argus.helpers.market_groups import filter_type_ids_by_market_path
 from pfmsoft.eve_argus.helpers.type_materials import types_in_type_materials
+from pfmsoft.eve_argus.models.types import Language
 from pfmsoft.eve_argus.settings import EveArgusSettings
 from pfmsoft.eve_argus.static import open_static_snapshot
 from pfmsoft.eve_argus.static.derived_market_groups import (
@@ -76,6 +77,7 @@ class HistoryStaticSelection:
     unpublished_ids: set[int]
     market_ids: set[int]
     industry_ids: set[int]
+    language: Language | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -97,6 +99,7 @@ async def active_type_ids(
     *,
     region_id: int,
     compatibility_date: str | None = None,
+    language: Language | None = None,
 ) -> set[int]:
     """Discover regional active types through ESI's paginated request flow.
 
@@ -104,7 +107,10 @@ async def active_type_ids(
         ValueError: If ESI returns a failed response or invalid type data.
     """
     response = await EsiFetch.market_types(
-        esi_link, region_id=region_id, compatibility_date=compatibility_date
+        esi_link,
+        region_id=region_id,
+        compatibility_date=compatibility_date,
+        language=language,
     )
     if isinstance(response.result, EsiFailure):
         raise ValueError(
@@ -308,6 +314,7 @@ def _prepare_argus_selection(
             unpublished_ids=unpublished_ids,
             market_ids=market_ids,
             industry_ids=industry_ids,
+            language=settings.language,
         )
 
 
@@ -427,6 +434,7 @@ def prepare_history_selection(
             unpublished_ids=unpublished_ids,
             market_ids=market_ids,
             industry_ids=industry_ids,
+            language=settings.language,
         )
 
 
@@ -456,7 +464,10 @@ async def resolve_history_region(
             raise HistorySelectionError("Active selection requires an ESI client.")
         candidates = set(
             await active_type_ids(
-                esi_link, region_id=region_id, compatibility_date=compatibility_date
+                esi_link,
+                region_id=region_id,
+                compatibility_date=compatibility_date,
+                language=selection.language,
             )
         )
     elif request.mode is SelectionMode.INDUSTRY:

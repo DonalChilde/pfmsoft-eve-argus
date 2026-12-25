@@ -93,6 +93,8 @@ depend on it.
   ESI. Eve-Link includes the effective language header in its cache identity.
   Market-order fetch requests also use the configured language; their stored
   order records contain no localized names.
+- Market-history selections capture the application language for subsequent
+  discovery and history requests. Stored history has no localized names.
 - Collection methods return dictionaries keyed by record ID. Publication
   filtering runs in SQL and preserves missing flags as `None`.
 - Preflight is advisory. It checks official `afterBuildNumber` thresholds and
@@ -108,7 +110,7 @@ installing or synchronizing dependencies. `PROJECT-OVERVIEW.md` was absent in
 this session; use the repository instructions, manifest and maintained source.
 Keep temporary files in `dev/tmp`. Do not push.
 
-The last maintained regression run passed **1,482 tests**:
+The last maintained regression run passed **1,485 tests**:
 
 ```bash
 uv run --no-sync pytest -q \
