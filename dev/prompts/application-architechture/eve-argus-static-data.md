@@ -14,6 +14,11 @@ Recent completed steps include:
 
 | Commit | Completed step |
 | --- | --- |
+| `c0ecdb8` | Protect downloaded schema cache from caller mutation |
+| `49adb20` | Retry and report HTTP protocol failures during direct download |
+| `81aad1e` | Keep opened snapshot provenance immutable |
+| `f1e271e` | Keep downloaded-source identity immutable |
+| `81bdd79` | Keep existing-source identity immutable |
 | `da49087` | Verify default history selection cannot fall back to legacy storage |
 | `0e3319b` | Switch application and CLI defaults to Argus static data |
 | `266604a` | Verify conflicting source flags for all migrating commands |
@@ -88,6 +93,11 @@ legacy path, its derived cache and dynamic-database lock while any callers or
 lifecycle commands still use them. Preserve history selection's legacy
 membership validation until then. Commit verified steps and update this record.
 
+Next, review the Eve-SD exceptions still used by the source protocol, importer
+and schema preflight. Isolate legacy-specific error handling without breaking
+existing source adapters, missing-schema diagnostics, failed-import reports or
+cleanup errors. Keep direct-download and existing-database imports working.
+
 Static import, validation and snapshot path reads now share market-path logic
 without loading the legacy generated-model adapter. The temporary Argus
 report-path adapter has been removed. Report applications use the same path
@@ -116,7 +126,7 @@ legacy snapshot loading is isolated in `_legacy_history_selection.py`.
 Reports share legacy type and region-name readers instead of duplicating
 generated-model conversion.
 
-The maintained suite passed 1,669 tests after the default cutover.
+The maintained suite passed 1,682 tests after source and snapshot hardening.
 It excludes
 `tests/test_market_order_summary_performance_proof.py`, whose historical proof
 module is absent. Project-wide Ruff reports 28 existing issues in unrelated
@@ -154,7 +164,11 @@ without downloading records or reading the schema changelog. It supports
 Existing-source preflight and imports still use Eve-SD databases. HTTP
 responses shorter than their declared content length are retried and cannot
 publish a partial generation. Truncated gzip streams are also retried, with
-the current generation retained after repeated failures. An integration test
+the current generation retained after repeated failures. Malformed HTTP
+responses are retried and recorded as failed imports if they persist; invalid
+URLs fail without retry. Existing and downloaded sources expose immutable
+release identities, and downloaded schema reads return independent copies.
+Opened Argus snapshots also expose immutable generation provenance. An integration test
 imports a mocked direct download and uses it for both exports and history
 selection without creating legacy or dynamic databases. The README documents
 the source workflows. Keep legacy coordination until its callers and lifecycle

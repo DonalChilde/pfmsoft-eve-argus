@@ -75,8 +75,8 @@ be changed. It performs no download or release switch.
 only the requested supported schemas and datasets into temporary files. It
 pins an immutable release identity and streams JSONL records without creating
 an Eve-SD database. Schema reads return independent copies of the downloaded
-schema. Use it with
-`import_from_source()` to validate all required schemas before data downloads.
+schema. Use it with `import_from_source()` to validate all required schemas
+before data downloads.
 `temporary_release_source(tenant=..., source=...)` prepares an isolated source
 from a caller-owned Eve-SD client or local release directory. It closes the
 source and removes its temporary database when its context exits. The caller
@@ -133,13 +133,12 @@ use `--legacy-static` to initialize the legacy database instead. Configure the
 application tenant and import a generation before using the default readers.
 There is no automatic migration or fallback to the legacy database. These commands
 do not synchronize or mutate an existing Eve-SD source database. `--download`
-fetches one manifest
-for the configured tenant and checks all required schemas before downloading
-the required JSONL datasets. It removes temporary files after success or a
-handled failure. Downloads shorter than the declared HTTP content length,
-truncated gzip streams and HTTP protocol failures are retried; if they still
-fail, the active generation is preserved. An interrupted process may leave files in the system temporary
-directory.
+fetches one manifest for the configured tenant and checks all required schemas
+before downloading the required JSONL datasets. It removes temporary files after
+success or a handled failure. Downloads shorter than the declared HTTP content
+length, truncated gzip streams and malformed HTTP responses are retried. If
+they still fail, the active generation is preserved. An interrupted process may
+leave files in the system temporary directory.
 Manifest acquisition failures occur before an Argus import report is created;
 later failures are recorded in an import report.
 Read commands do not initialize a missing catalog.
