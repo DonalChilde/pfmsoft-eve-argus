@@ -2,6 +2,23 @@
 
 ## Status: active
 
+## Static-data development handoff
+
+The [static-data plan](eve-argus-static-data.md#restart-handoff-2026-12-25)
+contains the current restart instructions, completed commits, validation
+commands and remaining work. Read that handoff before continuing static-data
+development. Its approved decisions take precedence over provisional static
+designs below.
+
+The Argus-owned importer, catalog, read APIs, offline CLI, schema preflight,
+tenant guards and public package surface are implemented. Market-group export
+has an explicit Argus-only migration path; most other callers remain on the
+legacy snapshot.
+
+Next, add groups, categories and meta groups, then migrate types export.
+Regions and solar systems for price reports follow as a separate slice.
+Recovery, retention and removal of the legacy snapshot remain pending.
+
 ## Proposed areas of responsibility
 
 The proposed structure treats each area below as a Python package or

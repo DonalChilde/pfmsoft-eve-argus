@@ -4,6 +4,140 @@
 
 **Active implementation plan.**
 
+### Restart handoff: 2026-12-25
+
+Start the next development session here. This plan controls the static-data
+work; the broader architecture prompt supplies context. Verify the current
+source and worktree before implementing. Do not restart completed slices.
+
+The completed work is committed through `a325a3b`. The worktree was clean before
+this handoff update. The latest five step commits are:
+
+| Commit | Completed step |
+| --- | --- |
+| `45c030a` | Explicit offline Argus static CLI commands |
+| `c5b619f` | Opt-in market-group export and membership queries |
+| `2567077` | Changelog-first schema preflight |
+| `0832a37` | Import, activation and read tenant guards |
+| `a325a3b` | Public static package API and validation record |
+
+Atomic publication and persistent failure reports were completed earlier in
+`af83d5b`. Do not replace that implementation with the earlier importer draft.
+
+#### Start with this slice
+
+Add the datasets needed by types export: `groups`, `categories` and
+`metaGroups`. Then migrate types export through the public static package.
+Keep this slice separate from price-report migration.
+
+1. Read the current types exporter and its maintained tests. Identify its
+   record, localization and relationship requirements.
+2. Verify the complete official schemas and source records for these three
+   datasets. Add complete Argus models, stored relationships, translations and
+   ID-keyed query results. Do not copy only the fields used by the exporter.
+3. Extend packaged support metadata and the importer together. Review existing
+   source fixtures before expanding `SUPPORTED_DATASETS`; do not hide missing
+   datasets behind defaults.
+4. Define how existing retained generations remain readable and selectable
+   before changing the release database format. Do not mutate immutable release
+   files or assume they contain the new tables.
+5. Add failing tests for the new behavior, implement it, and verify the export
+   fields, filenames, localization, overwrite and quiet behavior.
+6. Preserve legacy caller behavior during the bounded migration. The new path
+   must never fall back to Eve-SD. Commit each verified step and update this
+   progress record.
+
+After that slice, add `mapRegions` and `mapSolarSystems` for price reports.
+Inspect each remaining caller before choosing its dataset scope. Do not remove
+the old snapshot or its dynamic-resource coordination while callers still
+depend on it.
+
+#### Read these implementation boundaries
+
+- [`static/__init__.py`](../../../src/pfmsoft/eve_argus/static/__init__.py):
+  public Argus records, reports, metadata, lifecycle and snapshot operations.
+- [`static/importer.py`](../../../src/pfmsoft/eve_argus/static/importer.py),
+  [`static/database.py`](../../../src/pfmsoft/eve_argus/static/database.py) and
+  [`static/catalog.py`](../../../src/pfmsoft/eve_argus/static/catalog.py):
+  conversion, release storage, atomic publication and persisted reports.
+- [`static/models.py`](../../../src/pfmsoft/eve_argus/static/models.py),
+  [`static/metadata.py`](../../../src/pfmsoft/eve_argus/static/metadata.py) and
+  [`static/read_snapshot.py`](../../../src/pfmsoft/eve_argus/static/read_snapshot.py):
+  complete records, supported schemas and SQL-backed reads.
+- [`static/source.py`](../../../src/pfmsoft/eve_argus/static/source.py) and
+  [`static/preflight.py`](../../../src/pfmsoft/eve_argus/static/preflight.py):
+  pinned raw source reads and advisory schema checks.
+- [`cli/export/types.py`](../../../src/pfmsoft/eve_argus/cli/export/types.py) and
+  [`cli/export/market_groups.py`](../../../src/pfmsoft/eve_argus/cli/export/market_groups.py):
+  the next caller and the completed opt-in migration pattern.
+- [`static tests`](../../../tests/pfmsoft/eve_argus/static),
+  [`static CLI tests`](../../../tests/pfmsoft/eve_argus/test_cli_argus_static.py)
+  and [`types export tests`](../../../tests/pfmsoft/eve_argus/test_cli_export_types.py):
+  maintained contracts and isolated fixtures.
+
+#### Preserve these decisions
+
+- Import, activation and database switching happen offline through explicit
+  user commands. Applications restart afterwards. No automatic trigger is
+  required.
+- Static storage uses `static/catalog.sqlite`, `static/releases/` and
+  `static/staging/` below the application directory. Do not use real local
+  application databases for development tests.
+- Completed release files are immutable. Registration, activation and report
+  completion share one catalog transaction; started reports commit separately.
+- Failed attempts retain diagnostics. Staging files, unregistered release
+  files and interrupted reports can remain. Recovery and pruning are not yet
+  implemented.
+- The embedded Eve-SD `default_tenant` controls import, activation and read
+  tenant checks. Another tenant requires matching configuration.
+- All eight supported languages are prepared during import. Query methods
+  return localized strings without doing fallback work.
+- Collection methods return dictionaries keyed by record ID. Publication
+  filtering runs in SQL and preserves missing flags as `None`.
+- Preflight is advisory. It checks official `afterBuildNumber` thresholds and
+  falls back explicitly when history is insufficient. Import always checks its
+  actual schemas again.
+- `export market-groups --argus-static` is temporary. Legacy export remains the
+  default until migration is complete.
+
+#### Validation and environment
+
+Use the project-root `.venv`, Python `>=3.15`, and `uv run --no-sync`. Ask before
+installing or synchronizing dependencies. `PROJECT-OVERVIEW.md` was absent in
+this session; use the repository instructions, manifest and maintained source.
+Keep temporary files in `dev/tmp`. Do not push.
+
+The last maintained regression run passed **1,367 tests**:
+
+```bash
+uv run --no-sync pytest -q \
+  --ignore=tests/test_market_order_summary_performance_proof.py \
+  --disable-warnings
+```
+
+The excluded experimental file has 15 setup errors because
+`market_order_summary_performance` is absent. This is a known unrelated
+baseline failure, not a static-data regression. Proof scripts are historical
+experiments, not maintained implementation guidance.
+
+Start validation with the affected static and export tests. Use the full
+command above after targeted tests pass. Run `uv run --no-sync ruff check`,
+`uv run --no-sync ruff format --check` and `uv run --no-sync ty check` on the
+changed files. Previous static/CLI/export checks passed; Pylance also found no
+syntax errors and no ambiguous public types in the explicit package surface.
+
+#### Previous session completion issue
+
+The completion checker rejected the previous handoff despite terminal results
+showing completed tests, commits and a clean worktree. A later read-only attempt
+to inspect the session log was denied, so the exact earlier denied command was
+not recovered. Do not treat the checker's stale claims as source changes or
+repeat the denied log inspection. Verify current Git state and test results
+directly when needed.
+
+This handoff requests continued development, not another investigation of that
+completion issue.
+
 ### Implementation progress
 
 **2026-12-25: foundations implemented.** The first slice now has Argus record
