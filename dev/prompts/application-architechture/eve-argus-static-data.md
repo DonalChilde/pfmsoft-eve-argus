@@ -48,8 +48,9 @@ until its callers and dynamic-resource coordination have migrated. Commit
 verified steps and update this record.
 
 Static import, validation and snapshot path reads now share market-path logic
-without loading the legacy generated-model adapter. Legacy report adapters and
-the legacy snapshot retain their existing behavior and locking.
+without loading the legacy generated-model adapter. The temporary Argus
+report-path adapter also uses this independent code. Legacy reports retain
+their derived-group interface, and the legacy snapshot retains its locking.
 
 When an app update changes a supported schema, download and import a compatible
 Eve-SD release. The packaged baseline determines import compatibility; an older

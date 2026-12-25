@@ -99,6 +99,15 @@ def test_static_path_reads_do_not_import_legacy_models(
     settings: EveArgusSettings,
 ) -> None:
     """Import and query the static API without loading the legacy adapter."""
+    database = StaticSettings.from_application(settings).releases / "fixture.sqlite"
+    with open_database(database, read_only=False) as connection:
+        connection.execute("INSERT INTO market_groups VALUES (20, 10, 0, NULL, 0)")
+        connection.execute(
+            "INSERT INTO market_group_translations VALUES (20, 'en', 'Child', NULL)"
+        )
+        connection.executemany(
+            "INSERT INTO market_group_paths VALUES (20, ?, ?)", [(0, 10), (1, 20)]
+        )
     script = """
 import builtins
 import sys
@@ -116,9 +125,19 @@ builtins.__import__ = guarded_import
 from pathlib import Path
 from pfmsoft.eve_argus.settings import get_settings
 from pfmsoft.eve_argus.static import open_static_snapshot
+from pfmsoft.eve_argus.static.market_paths import argus_market_paths
 
 with open_static_snapshot(get_settings(Path(sys.argv[1]))) as snapshot:
     assert snapshot.resolve_type_market_path(34) == ((10,), ("Root",))
+    all_groups = argus_market_paths(snapshot)
+    selected_groups = argus_market_paths(snapshot, types=snapshot.types())
+    assert set(all_groups) == {10, 20}
+    assert set(selected_groups) == {10}
+    assert all_groups[10].path_ids == (10,)
+    assert all_groups[10].path_names == ("Root",)
+    assert all_groups[20].path_ids == (10, 20)
+    assert all_groups[20].path_names == ("Root", "Child")
+    assert argus_market_paths(snapshot, types={}) == {}
 """
     result = subprocess.run(
         [sys.executable, "-c", script, str(settings.application_directory)],

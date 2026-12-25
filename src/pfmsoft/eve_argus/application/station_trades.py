@@ -28,7 +28,7 @@ from pfmsoft.eve_argus.reports.station_trades import (
 )
 from pfmsoft.eve_argus.settings import EveArgusSettings
 from pfmsoft.eve_argus.static import open_static_snapshot
-from pfmsoft.eve_argus.static.derived_market_groups import argus_market_paths
+from pfmsoft.eve_argus.static.market_paths import argus_market_paths
 from pfmsoft.eve_argus.static.snapshot import open_snapshot
 
 

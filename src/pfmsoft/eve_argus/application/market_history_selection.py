@@ -19,11 +19,11 @@ from pfmsoft.eve_argus.helpers.type_materials import types_in_type_materials
 from pfmsoft.eve_argus.models.types import Language
 from pfmsoft.eve_argus.settings import EveArgusSettings
 from pfmsoft.eve_argus.static import open_static_snapshot
-from pfmsoft.eve_argus.static.derived_market_groups import (
+from pfmsoft.eve_argus.static.helpers import types_in_blueprint
+from pfmsoft.eve_argus.static.market_paths import (
     DerivedMarketGroup,
     argus_market_paths,
 )
-from pfmsoft.eve_argus.static.helpers import types_in_blueprint
 from pfmsoft.eve_argus.static.models import RegionRecord, TypeRecord
 from pfmsoft.eve_argus.static.snapshot import open_snapshot
 

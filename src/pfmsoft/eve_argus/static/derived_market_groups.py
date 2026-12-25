@@ -6,7 +6,6 @@ import hashlib
 import logging
 import sqlite3
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import msgspec
@@ -18,44 +17,15 @@ from pfmsoft.eve_argus.eve_sde_msgspec.models import (
     TypesRecord,
 )
 from pfmsoft.eve_argus.static.market_group_cache import MarketGroupCacheSource
+from pfmsoft.eve_argus.static.market_paths import (
+    DerivedMarketGroup as DerivedMarketGroup,
+)
 from pfmsoft.eve_argus.static.models import TypeRecord
 
 if TYPE_CHECKING:
     from pfmsoft.eve_argus.static.market_group_cache import MarketGroupCache
-    from pfmsoft.eve_argus.static.read_snapshot import ArgusSnapshot
 
 logger = logging.getLogger(__name__)
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class DerivedMarketGroup:
-    """Market-group relationships derived from one SDE release."""
-
-    path_ids: tuple[int, ...]
-    path_names: tuple[str, ...]
-    type_ids: tuple[int, ...]
-
-
-def argus_market_paths(
-    snapshot: ArgusSnapshot, *, types: Mapping[int, TypeRecord] | None = None
-) -> dict[int, DerivedMarketGroup]:
-    """Adapt stored paths for all groups, or only groups referenced by types."""
-    group_ids = (
-        snapshot.market_groups().keys()
-        if types is None
-        else {
-            record.market_group_id
-            for record in types.values()
-            if record.market_group_id is not None
-        }
-    )
-    result: dict[int, DerivedMarketGroup] = {}
-    for group_id in group_ids:
-        path_ids, path_names = snapshot.market_group_path(group_id)
-        result[group_id] = DerivedMarketGroup(
-            path_ids=path_ids, path_names=path_names, type_ids=()
-        )
-    return result
 
 
 def resolve_market_path(

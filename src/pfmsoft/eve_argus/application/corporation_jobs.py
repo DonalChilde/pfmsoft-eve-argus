@@ -25,7 +25,7 @@ from pfmsoft.eve_argus.reports.corp_industry_jobs import (
 )
 from pfmsoft.eve_argus.settings import EveArgusSettings
 from pfmsoft.eve_argus.static import open_static_snapshot
-from pfmsoft.eve_argus.static.derived_market_groups import (
+from pfmsoft.eve_argus.static.market_paths import (
     DerivedMarketGroup,
     argus_market_paths,
 )

@@ -1,7 +1,46 @@
 """Derive and validate market-group paths in static releases."""
 
+from __future__ import annotations
+
 import sqlite3
 from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from pfmsoft.eve_argus.static.models import TypeRecord
+    from pfmsoft.eve_argus.static.read_snapshot import ArgusSnapshot
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DerivedMarketGroup:
+    """Market-group relationships derived from one SDE release."""
+
+    path_ids: tuple[int, ...]
+    path_names: tuple[str, ...]
+    type_ids: tuple[int, ...]
+
+
+def argus_market_paths(
+    snapshot: ArgusSnapshot, *, types: Mapping[int, TypeRecord] | None = None
+) -> dict[int, DerivedMarketGroup]:
+    """Adapt stored paths for all groups, or only groups referenced by types."""
+    group_ids = (
+        snapshot.market_groups().keys()
+        if types is None
+        else {
+            record.market_group_id
+            for record in types.values()
+            if record.market_group_id is not None
+        }
+    )
+    result: dict[int, DerivedMarketGroup] = {}
+    for group_id in group_ids:
+        path_ids, path_names = snapshot.market_group_path(group_id)
+        result[group_id] = DerivedMarketGroup(
+            path_ids=path_ids, path_names=path_names, type_ids=()
+        )
+    return result
 
 
 def market_group_id_paths(
