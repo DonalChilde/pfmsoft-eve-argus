@@ -282,6 +282,13 @@ def test_recover_reports_interrupted_attempts_offline(tmp_path: Path) -> None:
     data = json.loads(summary.stdout)
     assert data["source_release_id"] is None
     assert data["fallback_counts"] == []
+    detailed = CliRunner().invoke(
+        app,
+        ["static", "import-reports", "--import-id", "unfinished"],
+        obj={SETTINGS_KEY: settings},
+    )
+    assert detailed.exit_code == 0, detailed.output
+    assert json.loads(detailed.stdout)["source_release_id"] is None
 
 
 def test_validate_reports_generation_without_activation(tmp_path: Path) -> None:

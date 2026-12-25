@@ -28,7 +28,7 @@ class ImportReport:
     import_id: str
     status: str
     generation_id: str | None
-    source_release_id: str
+    source_release_id: str | None
     dataset_counts: dict[str, int]
     fallbacks: tuple[TranslationFallback, ...]
     error_message: str | None
