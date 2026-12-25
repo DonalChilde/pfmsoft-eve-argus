@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 from pfmsoft.eve_argus.settings import EveArgusSettings
 from pfmsoft.eve_argus.static.database import open_database, validate_release_identity
-from pfmsoft.eve_argus.static.derived_market_groups import validate_market_group_paths
+from pfmsoft.eve_argus.static.market_paths import validate_market_group_paths
 from pfmsoft.eve_argus.static.metadata import check_schemas
 from pfmsoft.eve_argus.static.models import LANGUAGES
 from pfmsoft.eve_argus.static.settings import StaticSettings, validate_tenant

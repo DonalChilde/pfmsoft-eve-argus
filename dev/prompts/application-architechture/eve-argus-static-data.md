@@ -47,6 +47,10 @@ and consolidating legacy lifecycle commands. Keep the legacy path available
 until its callers and dynamic-resource coordination have migrated. Commit
 verified steps and update this record.
 
+Static import, validation and snapshot path reads now share market-path logic
+without loading the legacy generated-model adapter. Legacy report adapters and
+the legacy snapshot retain their existing behavior and locking.
+
 When an app update changes a supported schema, download and import a compatible
 Eve-SD release. The packaged baseline determines import compatibility; an older
 active schema does not block the new import. Keep prior generations. Automatic

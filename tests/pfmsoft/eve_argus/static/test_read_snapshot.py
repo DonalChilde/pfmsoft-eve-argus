@@ -3,6 +3,8 @@
 import hashlib
 import json
 import sqlite3
+import subprocess
+import sys
 from dataclasses import replace
 from pathlib import Path
 
@@ -91,6 +93,40 @@ def test_keyed_records_filters_and_missing_records(settings: EveArgusSettings) -
         snapshot.published_type_ids()
     with pytest.raises(RuntimeError, match="closed"):
         snapshot.types()
+
+
+def test_static_path_reads_do_not_import_legacy_models(
+    settings: EveArgusSettings,
+) -> None:
+    """Import and query the static API without loading the legacy adapter."""
+    script = """
+import builtins
+import sys
+
+original_import = builtins.__import__
+
+def guarded_import(name, *args, **kwargs):
+    if name.startswith("pfmsoft.eve_argus.eve_sde_msgspec") or (
+        name == "pfmsoft.eve_argus.static.derived_market_groups"
+    ):
+        raise ImportError(f"Unexpected legacy dependency: {name}")
+    return original_import(name, *args, **kwargs)
+
+builtins.__import__ = guarded_import
+from pathlib import Path
+from pfmsoft.eve_argus.settings import get_settings
+from pfmsoft.eve_argus.static import open_static_snapshot
+
+with open_static_snapshot(get_settings(Path(sys.argv[1]))) as snapshot:
+    assert snapshot.resolve_type_market_path(34) == ((10,), ("Root",))
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(settings.application_directory)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_captured_language_and_precomputed_paths(settings: EveArgusSettings) -> None:

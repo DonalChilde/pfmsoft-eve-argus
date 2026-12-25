@@ -20,8 +20,8 @@ from pfmsoft.eve_argus.static.catalog import (
     write_report,
 )
 from pfmsoft.eve_argus.static.database import create_database, open_database
-from pfmsoft.eve_argus.static.derived_market_groups import market_group_id_paths
 from pfmsoft.eve_argus.static.localization import prepare_translations
+from pfmsoft.eve_argus.static.market_paths import market_group_id_paths
 from pfmsoft.eve_argus.static.metadata import (
     SUPPORTED_DATASETS,
     SUPPORTED_SDE_BUILD_NUMBER,

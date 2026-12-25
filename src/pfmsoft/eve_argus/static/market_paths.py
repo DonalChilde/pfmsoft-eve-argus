@@ -1,0 +1,52 @@
+"""Derive and validate market-group paths in static releases."""
+
+import sqlite3
+from collections.abc import Mapping
+
+
+def market_group_id_paths(
+    parents: Mapping[int, int | None],
+) -> dict[int, tuple[int, ...]]:
+    """Derive complete root-to-leaf ID paths, rejecting missing parents and cycles."""
+    paths: dict[int, tuple[int, ...]] = {}
+    for group_id in parents:
+        path: list[int] = []
+        seen: set[int] = set()
+        current: int | None = group_id
+        while current is not None:
+            if current in seen:
+                raise ValueError(f"Market-group cycle at {current}")
+            if current not in parents:
+                raise ValueError(f"Missing market-group parent {current}")
+            seen.add(current)
+            path.append(current)
+            current = parents[current]
+        paths[group_id] = tuple(reversed(path))
+    return paths
+
+
+def validate_market_group_paths(connection: sqlite3.Connection) -> None:
+    """Reject missing, stale or unexpected stored market-group paths."""
+    parents = {
+        row["market_group_id"]: row["parent_group_id"]
+        for row in connection.execute(
+            "SELECT market_group_id, parent_group_id FROM market_groups"
+        )
+    }
+    expected = market_group_id_paths(parents)
+    actual: dict[int, list[tuple[int, int]]] = {}
+    for row in connection.execute(
+        "SELECT market_group_id, position, ancestor_group_id "
+        "FROM market_group_paths ORDER BY market_group_id, position"
+    ):
+        actual.setdefault(row["market_group_id"], []).append(
+            (row["position"], row["ancestor_group_id"])
+        )
+    for group_id, path in expected.items():
+        if actual.get(group_id, []) != list(enumerate(path)):
+            raise ValueError(f"Invalid derived market-group path for group {group_id}")
+    unexpected = actual.keys() - expected.keys()
+    if unexpected:
+        raise ValueError(
+            f"Invalid derived market-group path for group {min(unexpected)}"
+        )
