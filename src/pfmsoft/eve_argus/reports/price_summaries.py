@@ -17,10 +17,10 @@ from pfmsoft.eve_argus.dynamic.order_summary import (
     FILTER_FACTOR_DEFAULT,
     validate_summary_options,
 )
-from pfmsoft.eve_argus.eve_sde_msgspec.models import TypesRecord
 from pfmsoft.eve_argus.static import MarketGroupPath, TypeRecord
 from pfmsoft.eve_argus.static.market_paths import (
     DerivedMarketGroup,
+    LegacyNamedMarketType,
     resolve_market_path,
 )
 
@@ -111,7 +111,7 @@ def collect_price_summaries(
     response: MarketOrdersResponse,
     region_name: str,
     system_name: str | None,
-    types: Mapping[int, TypesRecord | TypeRecord],
+    types: Mapping[int, LegacyNamedMarketType | TypeRecord],
     market_groups: Mapping[int, DerivedMarketGroup | MarketGroupPath],
     static_release_id: str,
     generated_at: Instant,

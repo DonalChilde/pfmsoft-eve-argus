@@ -3,6 +3,8 @@
 import csv
 import json
 import sqlite3
+import subprocess
+import sys
 from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass
@@ -28,6 +30,32 @@ REGION_ID = MARKET_HUBS[0].region_id
 REGION_NAME = MARKET_HUBS[0].region_name
 RECEIVED_RECENT = "2026-10-21T12:00:00Z"
 RECEIVED_OLD = "2026-10-02T12:00:00Z"
+
+
+def test_summary_collectors_do_not_import_legacy_static_models() -> None:
+    """Native summary collectors load without the generated Eve-SD models."""
+    script = """
+import builtins
+import importlib
+from typing import get_type_hints
+
+original_import = builtins.__import__
+
+def guarded_import(name, *args, **kwargs):
+    if name.startswith("pfmsoft.eve_argus.eve_sde_msgspec"):
+        raise ImportError(f"Unexpected legacy dependency: {name}")
+    return original_import(name, *args, **kwargs)
+
+builtins.__import__ = guarded_import
+history = importlib.import_module("pfmsoft.eve_argus.reports.history_summary")
+prices = importlib.import_module("pfmsoft.eve_argus.reports.price_summaries")
+get_type_hints(history.collect_history_summary_report)
+get_type_hints(prices.collect_price_summaries)
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stderr
 
 
 @dataclass(slots=True, kw_only=True)

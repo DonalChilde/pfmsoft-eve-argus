@@ -8,7 +8,6 @@ from typing import Literal
 
 from whenever import Instant
 
-from pfmsoft.eve_argus.eve_sde_msgspec.models import TypesRecord
 from pfmsoft.eve_argus.market_history.history_summary import (
     calculate_history_summary,
 )
@@ -19,6 +18,7 @@ from pfmsoft.eve_argus.market_history.models import (
 from pfmsoft.eve_argus.static import MarketGroupPath, TypeRecord
 from pfmsoft.eve_argus.static.market_paths import (
     DerivedMarketGroup,
+    LegacyNamedMarketType,
     resolve_market_path,
 )
 
@@ -90,7 +90,7 @@ def _collect_row(
     *,
     source: HistorySummaryInput,
     region_id: int,
-    types: Mapping[int, TypesRecord | TypeRecord],
+    types: Mapping[int, LegacyNamedMarketType | TypeRecord],
     market_groups: Mapping[int, DerivedMarketGroup | MarketGroupPath],
     generated_at: Instant,
 ) -> HistorySummaryRow:
@@ -172,7 +172,7 @@ def collect_history_summary_report(
     period_days: int,
     start_date: str | None,
     summaries: tuple[HistorySummaryInput, ...],
-    types: Mapping[int, TypesRecord | TypeRecord],
+    types: Mapping[int, LegacyNamedMarketType | TypeRecord],
     market_groups: Mapping[int, DerivedMarketGroup | MarketGroupPath],
     static_release_id: str,
     generated_at: Instant,
