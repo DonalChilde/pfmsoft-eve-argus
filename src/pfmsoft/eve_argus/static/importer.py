@@ -10,9 +10,11 @@ from contextlib import AbstractContextManager
 from typing import cast
 from uuid import uuid4
 
-from pfmsoft.eve_sd.errors import DatasetNotFoundError, SdeError
-
 from pfmsoft.eve_argus.settings import EveArgusSettings
+from pfmsoft.eve_argus.static._legacy_source_errors import (
+    MISSING_DATASET_ERRORS,
+    LegacySourceError,
+)
 from pfmsoft.eve_argus.static.catalog import (
     ImportedRelease,
     maintenance,
@@ -41,7 +43,7 @@ logger = logging.getLogger(__name__)
 _SOURCE_ERRORS = (
     OSError,
     sqlite3.Error,
-    SdeError,
+    LegacySourceError,
     ValueError,
     TypeError,
     LookupError,
@@ -615,7 +617,7 @@ def _source_schemas(
     for dataset in datasets:
         try:
             schemas[dataset] = source.schema(dataset)
-        except SourceDatasetNotFoundError, DatasetNotFoundError:
+        except MISSING_DATASET_ERRORS:
             continue
     return schemas
 
@@ -777,7 +779,7 @@ def import_release(
         except (
             OSError,
             sqlite3.Error,
-            SdeError,
+            LegacySourceError,
             ValueError,
             TypeError,
             KeyError,
