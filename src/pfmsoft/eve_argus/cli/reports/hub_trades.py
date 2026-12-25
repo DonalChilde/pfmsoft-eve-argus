@@ -54,6 +54,13 @@ def hub_trades(
         bool,
         typer.Option("--quiet", help="Suppress progress, not errors or data warnings."),
     ] = False,
+    argus_static: Annotated[
+        bool,
+        typer.Option(
+            "--argus-static",
+            help="Read the active Argus generation; never fall back to Eve-SD.",
+        ),
+    ] = False,
     sales_tax: Annotated[
         float, percent_option("Sales tax percent of the gross sale value.")
     ] = 0.0,
@@ -106,10 +113,18 @@ def hub_trades(
             options=options,
             messenger=Console(stderr=True, quiet=quiet),
             errors=errors,
+            argus_static=argus_static,
         )
     except InvalidHubTradeMarketGroupError as error:
         raise typer.BadParameter(str(error)) from error
-    except (OSError, sqlite3.Error, SdeError, ValueError) as error:
+    except (
+        OSError,
+        sqlite3.Error,
+        SdeError,
+        ValueError,
+        LookupError,
+        RuntimeError,
+    ) as error:
         logger.error("Hub trades report failed: %s", error)
         errors.print(f"Error: {error}", markup=False, soft_wrap=True)
         raise typer.Exit(code=1) from error
@@ -180,6 +195,7 @@ def _generate_reports(
     options: HubTradesOptions,
     messenger: Console,
     errors: Console,
+    argus_static: bool,
 ) -> None:
     """Preflight every source, render all outputs, then write without refreshing."""
     if destination.exists() and not destination.is_dir():
@@ -217,6 +233,7 @@ def _generate_reports(
         options=options,
         generated_at=generated_at,
         on_event=report_progress,
+        argus_static=argus_static,
     )
     for report in reports:
         stem = stems[report.source.hub.station_id]

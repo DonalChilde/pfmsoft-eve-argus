@@ -14,7 +14,7 @@ records lookup.
 """
 
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import date
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
@@ -41,6 +41,7 @@ from pfmsoft.eve_argus.static.derived_market_groups import (
     DerivedMarketGroup,
     resolve_market_path,
 )
+from pfmsoft.eve_argus.static.models import TypeRecord
 
 SCHEMA_VERSION: Literal[2] = 2
 HISTORY_DAYS = 10
@@ -621,7 +622,7 @@ def _deviation(price: Decimal | None, average: Decimal | None) -> Decimal | None
 def station_market_path(
     *,
     type_id: int,
-    types: dict[int, TypesRecord],
+    types: Mapping[int, TypesRecord | TypeRecord],
     market_groups: dict[int, DerivedMarketGroup],
 ) -> tuple[int, tuple[int, ...], tuple[str, ...]] | None:
     """Validate static identity and return the type's market-group path.
@@ -634,7 +635,11 @@ def station_market_path(
         ValueError: If the type or its market group is missing or inconsistent.
     """
     record = types.get(type_id)
-    if record is None or record.typeID != type_id:
+    if (
+        record is None
+        or (record.type_id if isinstance(record, TypeRecord) else record.typeID)
+        != type_id
+    ):
         raise ValueError(
             f"Missing static type {type_id}; verify the current static release."
         )

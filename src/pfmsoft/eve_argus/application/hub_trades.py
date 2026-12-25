@@ -1,6 +1,7 @@
 """Collect hub-to-hub trade reports from stored order snapshots."""
 
 from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass
 
 from whenever import Instant
@@ -11,6 +12,7 @@ from pfmsoft.eve_argus.application.hub_snapshots import (
 )
 from pfmsoft.eve_argus.dynamic import read as dynamic_read
 from pfmsoft.eve_argus.eve_sde_msgspec import converters
+from pfmsoft.eve_argus.helpers.connection_helpers import db_connection_manager
 from pfmsoft.eve_argus.models.market_hubs import MarketHub
 from pfmsoft.eve_argus.reports.hub_trades import (
     HubStationBooks,
@@ -21,6 +23,8 @@ from pfmsoft.eve_argus.reports.hub_trades import (
 )
 from pfmsoft.eve_argus.reports.station_trades import validate_market_group_ids
 from pfmsoft.eve_argus.settings import EveArgusSettings
+from pfmsoft.eve_argus.static import open_static_snapshot
+from pfmsoft.eve_argus.static.derived_market_groups import argus_market_paths
 from pfmsoft.eve_argus.static.snapshot import open_snapshot
 
 
@@ -38,14 +42,14 @@ class HubTradesPrepared:
 
 @dataclass(slots=True, kw_only=True, frozen=True)
 class HubTradesReading:
-    """A hub's stored orders are about to be read under the static lock."""
+    """A hub's stored orders are about to be read."""
 
     snapshot: HubSnapshot
 
 
 @dataclass(slots=True, kw_only=True, frozen=True)
 class HubTradesMatching:
-    """A source hub is about to be matched after the static lock is released."""
+    """A source hub is about to be matched after input snapshots close."""
 
     hub: MarketHub
 
@@ -59,12 +63,14 @@ def collect_hub_trade_reports(
     options: HubTradesOptions,
     generated_at: Instant | None = None,
     on_event: Callable[[HubTradesEvent], None] | None = None,
+    argus_static: bool = False,
 ) -> tuple[HubTradesReport, ...]:
     """Collect one report per configured source hub without fetching or writing.
 
-    The operation opens and closes a release-pinned snapshot, holding the dynamic
-    database's static lifecycle write lock while reading types and orders.
-    Matching runs after the lock is released. Optional synchronous events expose
+    The operation opens and closes a release-pinned snapshot. The legacy path
+    holds the dynamic database's static lifecycle write lock while reading types
+    and orders. The Argus path does not take that lock or fall back to Eve-SD.
+    Matching runs after input snapshots close. Optional synchronous events expose
     selected sources before loading order books, reads, and matching. Callback
     errors propagate; the caller owns no database resources.
 
@@ -73,9 +79,21 @@ def collect_hub_trade_reports(
         ValueError: If any source orders are missing or static/report data is invalid.
     """
     timestamp = generated_at if generated_at is not None else Instant.now()
-    with open_snapshot(settings) as static:
-        dynamic = static.dynamic_connection
-        market_groups = static.market_groups()
+    with ExitStack() as stack:
+        if argus_static:
+            dynamic = stack.enter_context(
+                db_connection_manager(settings.argus_dynamic_database, read_only=True)
+            )
+            argus = stack.enter_context(open_static_snapshot(settings))
+            legacy = None
+            market_groups = argus_market_paths(argus)
+            release_id = argus.release_id
+        else:
+            legacy = stack.enter_context(open_snapshot(settings))
+            argus = None
+            dynamic = legacy.dynamic_connection
+            market_groups = legacy.market_groups()
+            release_id = legacy.release_id
         try:
             validate_market_group_ids(
                 market_groups,
@@ -88,11 +106,14 @@ def collect_hub_trade_reports(
             on_event(
                 HubTradesPrepared(snapshots=tuple(snapshots), generated_at=timestamp)
             )
-        types = {
-            record.typeID: record
-            for _, record in static.records("types", converter=converters.types)
-        }
-        release_id = static.release_id
+        if argus is not None:
+            types = argus.types()
+        else:
+            assert legacy is not None
+            types = {
+                record.typeID: record
+                for _, record in legacy.records("types", converter=converters.types)
+            }
         books: list[HubStationBooks] = []
         for snapshot in snapshots:
             if on_event is not None:

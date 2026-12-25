@@ -37,14 +37,18 @@ class DerivedMarketGroup:
 
 
 def argus_market_paths(
-    snapshot: ArgusSnapshot, *, types: Mapping[int, TypeRecord]
+    snapshot: ArgusSnapshot, *, types: Mapping[int, TypeRecord] | None = None
 ) -> dict[int, DerivedMarketGroup]:
-    """Adapt stored Argus paths for report collectors without source access."""
-    group_ids = {
-        record.market_group_id
-        for record in types.values()
-        if record.market_group_id is not None
-    }
+    """Adapt stored paths for all groups, or only groups referenced by types."""
+    group_ids = (
+        snapshot.market_groups().keys()
+        if types is None
+        else {
+            record.market_group_id
+            for record in types.values()
+            if record.market_group_id is not None
+        }
+    )
     result: dict[int, DerivedMarketGroup] = {}
     for group_id in group_ids:
         path_ids, path_names = snapshot.market_group_path(group_id)

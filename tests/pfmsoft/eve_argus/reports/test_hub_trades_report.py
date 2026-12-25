@@ -72,6 +72,7 @@ def static_datasets() -> dict[str, tuple[str, list[dict[str, object]]]]:
         (9, "Ship Equipment", None),
         (10, "Weapons", 9),
         (11, "Lasers", 10),
+        (777, "Empty", None),
     ]
     return {
         "marketGroups": (
@@ -815,6 +816,122 @@ def test_hub_trades_api_collects_reports_and_releases_lock_before_matching(
     assert sum(isinstance(event, HubTradesMatching) for event in events) == len(
         MARKET_HUBS
     )
+
+
+def test_argus_hub_trades_match_legacy_and_do_not_take_write_lock(
+    environment: Environment, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep subtree filters, packaged volume and event timing across sources."""
+    from pfmsoft.eve_argus.application.hub_trades import (
+        HubTradesEvent,
+        HubTradesReading,
+        collect_hub_trade_reports,
+    )
+    from pfmsoft.eve_argus.static import import_release
+    from pfmsoft.eve_argus.static.metadata import supported_schemas
+    from pfmsoft.eve_argus.static.source import SdeReleaseSource
+
+    save_orders(environment)
+    options = HubTradesOptions(include_market_group_ids=(9,))
+    legacy = collect_hub_trade_reports(
+        environment.settings, options=options, generated_at=GENERATED
+    )
+    empty_options = HubTradesOptions(include_market_group_ids=(777,))
+    legacy_empty = collect_hub_trade_reports(
+        environment.settings, options=empty_options, generated_at=GENERATED
+    )
+    assert isinstance(environment.settings, Mock)
+    environment.settings.language = "en"
+    datasets = static_datasets()
+    for dataset in ("types", "marketGroups"):
+        for row in datasets[dataset][1]:
+            names = row["name"]
+            assert isinstance(names, dict)
+            names["de"] = f"DE {names['en']}"
+    source = Mock(spec=SdeReleaseSource)
+    source.release_id = "argus-release"
+    source.build_number = 1
+    source.tenant = "tranquility"
+    source.schema.side_effect = supported_schemas().__getitem__
+    source.records.side_effect = {
+        "categories": [
+            {"categoryID": 1, "name": {"en": "Category"}, "published": True}
+        ],
+        "groups": [{"groupID": 1, "categoryID": 1, "name": {"en": "Group"}}],
+        "metaGroups": [],
+        "marketGroups": datasets["marketGroups"][1],
+        "types": datasets["types"][1],
+        "mapRegions": [],
+        "mapSolarSystems": [],
+    }.__getitem__
+    import_release(environment.settings, source=source)
+    legacy_open = Mock(side_effect=AssertionError("Legacy source must not be opened"))
+    monkeypatch.setattr(
+        "pfmsoft.eve_argus.application.hub_trades.open_snapshot", legacy_open
+    )
+
+    def event_callback(event: HubTradesEvent) -> None:
+        if isinstance(event, HubTradesReading):
+            with closing(
+                sqlite3.connect(environment.dynamic_path, timeout=0)
+            ) as writer:
+                writer.execute("BEGIN IMMEDIATE")
+                writer.rollback()
+
+    reports = collect_hub_trade_reports(
+        environment.settings,
+        options=options,
+        generated_at=GENERATED,
+        on_event=event_callback,
+        argus_static=True,
+    )
+    assert reports == tuple(
+        replace(report, static_release_id="argus-release") for report in legacy
+    )
+    assert route(reports[0], 101, "Amarr").m3_per_unit == Decimal(2)
+    empty_reports = collect_hub_trade_reports(
+        environment.settings,
+        options=empty_options,
+        generated_at=GENERATED,
+        argus_static=True,
+    )
+    assert empty_reports == tuple(
+        replace(report, static_release_id="argus-release") for report in legacy_empty
+    )
+    environment.settings.language = "de"
+    result = invoke(
+        environment,
+        tmp_path / "argus-hubs",
+        "--argus-static",
+        "--include",
+        "9",
+        "--quiet",
+    )
+    assert result.exit_code == 0, (result.output, result.exception)
+    payload = json.loads((tmp_path / "argus-hubs" / f"{stem(JITA)}.json").read_text())
+    assert payload["static_release_id"] == "argus-release"
+    assert any(row["type_name"] == "DE Laser" for row in payload["records"])
+    assert any(
+        row["market_path_names"][0] == "DE Ship Equipment" for row in payload["records"]
+    )
+    legacy_open.assert_not_called()
+
+
+def test_cli_missing_argus_hub_trades_never_falls_back(
+    environment: Environment, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Report missing Argus data even when quiet and do not write files."""
+    save_orders(environment)
+    legacy_open = Mock(side_effect=AssertionError("Legacy source must not be opened"))
+    monkeypatch.setattr(
+        "pfmsoft.eve_argus.application.hub_trades.open_snapshot", legacy_open
+    )
+    output = tmp_path / "missing-hubs"
+    result = invoke(environment, output, "--argus-static", "--quiet")
+    assert result.exit_code == 1
+    assert "Static catalog" in result.output
+    assert not output.exists()
+    legacy_open.assert_not_called()
 
 
 def test_hub_trades_api_requires_every_source(
