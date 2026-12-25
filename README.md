@@ -89,7 +89,9 @@ afterwards. Import stages and verifies a release database before registering
 it, completing its report and selecting it in one catalog transaction.
 Custom `ReleaseSource` implementations can raise `SourceDatasetNotFoundError`
 when a schema or dataset is absent. Existing Eve-SD missing-dataset errors
-remain supported.
+remain supported. The downloaded source raises this error for datasets outside
+its supported subset, including the schema changelog. Default Python preflight
+then compares all supported schemas without downloading dataset records.
 Alternatively, pass a source context to
 `import_from_source(settings, source=context)`. It enters and closes the
 context and reports whether a cleanup failure occurred after publication.

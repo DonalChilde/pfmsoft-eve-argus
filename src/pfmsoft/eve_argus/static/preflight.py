@@ -138,7 +138,8 @@ def _read_changelog(
     except MISSING_DATASET_ERRORS:
         return (
             "unavailable",
-            "Official schema changelog is missing; all supported schemas compared.",
+            "Official schema changelog is unavailable from this source; "
+            "all supported schemas compared.",
             (),
         )
     try:

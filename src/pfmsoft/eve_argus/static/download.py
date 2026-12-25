@@ -20,7 +20,10 @@ import msgspec
 
 from pfmsoft.eve_argus.settings import USER_AGENT
 from pfmsoft.eve_argus.static.metadata import SUPPORTED_DATASETS
-from pfmsoft.eve_argus.static.release_source import ReleaseSource
+from pfmsoft.eve_argus.static.release_source import (
+    ReleaseSource,
+    SourceDatasetNotFoundError,
+)
 
 type _NonEmpty = Annotated[str, msgspec.Meta(min_length=1)]
 type DownloadProgress = Callable[[str, Literal["schema", "jsonl"], int, int], None]
@@ -138,7 +141,9 @@ class _DownloadedSource:
         if self._state.closed:
             raise RuntimeError("Downloaded static source is closed")
         if dataset not in SUPPORTED_DATASETS:
-            raise ValueError(f"Unsupported static dataset: {dataset}")
+            raise SourceDatasetNotFoundError(
+                f"Dataset is unavailable from the downloaded source: {dataset}"
+            )
         return self._tables[dataset]
 
     def _fetch(

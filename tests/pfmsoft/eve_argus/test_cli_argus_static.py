@@ -767,6 +767,31 @@ def test_direct_source_schema_cannot_mutate_cached_baseline(
     assert sum(url.endswith("/types.schema.json") for url in requests) == 1
 
 
+def test_direct_source_reports_datasets_outside_its_subset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Allow default preflight when the source does not provide changelog records."""
+    from pfmsoft.eve_argus.static import (
+        SourceDatasetNotFoundError,
+        check_source_schema,
+        download_release_source,
+    )
+
+    release = _local_release(
+        tmp_path, release="20261217T111834Z", build=3857798, name="Original"
+    )
+    requests = _mock_downloads(monkeypatch, (release,))
+    with download_release_source(tenant="tranquility") as source:
+        with pytest.raises(SourceDatasetNotFoundError, match="_schemaChangelog"):
+            source.schema("_schemaChangelog")
+        with pytest.raises(SourceDatasetNotFoundError, match="_schemaChangelog"):
+            list(source.records("_schemaChangelog"))
+        report = check_source_schema(source)
+        assert report.changelog_coverage == "unavailable"
+        assert report.comparison.compatible
+    assert not any(url.endswith(".jsonl") for url in requests)
+
+
 def test_direct_download_rejects_non_https_asset(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
