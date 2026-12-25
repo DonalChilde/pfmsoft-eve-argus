@@ -18,7 +18,7 @@ from typer.testing import CliRunner
 
 from pfmsoft.eve_argus.cli import app
 from pfmsoft.eve_argus.settings import SETTINGS_KEY, get_settings
-from pfmsoft.eve_argus.static.download import DownloadProgress
+from pfmsoft.eve_argus.static import SourceProgress
 from pfmsoft.eve_argus.static.metadata import SUPPORTED_DATASETS, supported_schemas
 from pfmsoft.eve_argus.static.models import LANGUAGES
 from pfmsoft.eve_argus.static.settings import StaticSettings
@@ -709,6 +709,26 @@ def test_direct_source_closes_and_removes_temporary_files(
         list(source.records("types"))
 
 
+def test_direct_source_emits_neutral_progress_events(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Use the same progress event contract for downloaded and legacy sources."""
+    from pfmsoft.eve_argus.static import download_release_source
+
+    release = _local_release(
+        tmp_path, release="20261217T111834Z", build=3857798, name="Original"
+    )
+    _mock_downloads(monkeypatch, (release,))
+    events: list[SourceProgress] = []
+    with download_release_source(
+        tenant="tranquility", progress=events.append
+    ) as source:
+        source.schema("types")
+    assert events == [
+        SourceProgress(dataset="types", asset_type="schema", completed=1, total=20)
+    ]
+
+
 @pytest.mark.parametrize(
     ("attribute", "replacement"),
     [
@@ -1011,7 +1031,9 @@ def test_download_import_reports_activation_if_source_cleanup_fails(
     _mock_downloads(monkeypatch, (release,))
 
     @contextmanager
-    def failed_cleanup(*, tenant: str, progress: DownloadProgress) -> Generator[object]:
+    def failed_cleanup(
+        *, tenant: str, progress: Callable[[SourceProgress], None]
+    ) -> Generator[object]:
         with download_release_source(tenant=tenant, progress=progress) as selected:
             yield selected
         raise OSError("source cleanup failed")
@@ -1086,7 +1108,9 @@ def test_download_import_reports_import_and_cleanup_failures(
     _mock_downloads(monkeypatch, (release,))
 
     @contextmanager
-    def failed_cleanup(*, tenant: str, progress: DownloadProgress) -> Generator[object]:
+    def failed_cleanup(
+        *, tenant: str, progress: Callable[[SourceProgress], None]
+    ) -> Generator[object]:
         with download_release_source(tenant=tenant, progress=progress) as selected:
             try:
                 yield selected

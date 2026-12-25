@@ -324,12 +324,6 @@ def _require_offline(offline: bool) -> None:
     )
 
 
-def _show_import_download_progress(
-    dataset: str, asset: str, completed: int, total: int
-) -> None:
-    typer.echo(f"[{completed}/{total}] {dataset} ({asset})", err=True)
-
-
 @app.command("import")
 def import_static(
     ctx: typer.Context,
@@ -359,7 +353,7 @@ def import_static(
         if download:
             tenant = settings.eve_link_settings.eve_sd_settings.default_tenant
             selected = download_release_source(
-                tenant=tenant, progress=_show_import_download_progress
+                tenant=tenant, progress=show_download_progress
             )
         else:
             database = (

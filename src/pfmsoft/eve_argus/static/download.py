@@ -23,10 +23,11 @@ from pfmsoft.eve_argus.static.metadata import SUPPORTED_DATASETS
 from pfmsoft.eve_argus.static.release_source import (
     ReleaseSource,
     SourceDatasetNotFoundError,
+    SourceProgress,
 )
 
 type _NonEmpty = Annotated[str, msgspec.Meta(min_length=1)]
-type DownloadProgress = Callable[[str, Literal["schema", "jsonl"], int, int], None]
+type ProgressCallback = Callable[[SourceProgress], None]
 
 
 class _Jsonl(msgspec.Struct, frozen=True):
@@ -124,7 +125,7 @@ class _DownloadedSource:
     tenant: str
     _tables: dict[str, _Table]
     _directory: Path
-    _progress: DownloadProgress | None
+    _progress: ProgressCallback | None
     _schemas: dict[str, dict[str, object]] = field(
         default_factory=dict[str, dict[str, object]]
     )
@@ -153,7 +154,12 @@ class _DownloadedSource:
         self._state.completed += 1
         if self._progress is not None:
             self._progress(
-                dataset, asset, self._state.completed, len(SUPPORTED_DATASETS) * 2
+                SourceProgress(
+                    dataset=dataset,
+                    asset_type=asset,
+                    completed=self._state.completed,
+                    total=len(SUPPORTED_DATASETS) * 2,
+                )
             )
 
     def schema(self, dataset: str) -> dict[str, object]:
@@ -191,7 +197,7 @@ class _DownloadedSource:
 
 @contextmanager
 def download_release_source(
-    *, tenant: str, progress: DownloadProgress | None = None
+    *, tenant: str, progress: ProgressCallback | None = None
 ) -> Generator[ReleaseSource]:
     """Own a pinned remote release and its temporary downloaded files.
 
