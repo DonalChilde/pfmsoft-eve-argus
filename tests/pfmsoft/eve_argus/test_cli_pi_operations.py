@@ -100,7 +100,9 @@ def test_standalone_report_uses_latest_orders_and_keeps_scope_separate(
     def static_context(_settings: EveArgusSettings) -> nullcontext[Mock]:
         return nullcontext(snapshot)
 
-    monkeypatch.setattr(operation, "open_snapshot", static_context)
+    monkeypatch.setattr(
+        "pfmsoft.eve_argus.static.snapshot.open_snapshot", static_context
+    )
 
     output = tmp_path / "operations.html"
     original = tmp_path / "index.html"

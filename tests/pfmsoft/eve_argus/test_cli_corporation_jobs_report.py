@@ -20,6 +20,7 @@ from pfmsoft.eve_argus.cli.reports import corporation_jobs as command
 from pfmsoft.eve_argus.dynamic import util, write
 from pfmsoft.eve_argus.dynamic.models import CorporationIndustryJobsDataset
 from pfmsoft.eve_argus.esi.models import GetCorporationsCorporationIdIndustryJobs
+from pfmsoft.eve_argus.eve_sde_msgspec import converters
 from pfmsoft.eve_argus.helpers.file_safe_string import file_safe_string
 from pfmsoft.eve_argus.reports.corp_industry_jobs import CorporationJobsReport
 from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings
@@ -57,10 +58,8 @@ def environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[CommandEnvironment]
         snapshot.records.return_value = []
         snapshot.market_groups.return_value = {}
         monkeypatch.setattr(
-            operation,
-            "open_snapshot",
+            "pfmsoft.eve_argus.static.snapshot.open_snapshot",
             Mock(return_value=nullcontext(snapshot)),
-            raising=False,
         )
 
         async def collect_report(**kwargs: object) -> CorporationJobsReport:
@@ -123,7 +122,8 @@ def test_jobs_application_prepares_and_collects(
     """Prepare a pinned snapshot and enrich with the caller's link."""
     save_snapshot(environment)
     monkeypatch.setattr(
-        operation, "open_snapshot", Mock(return_value=nullcontext(environment.snapshot))
+        "pfmsoft.eve_argus.static.snapshot.open_snapshot",
+        Mock(return_value=nullcontext(environment.snapshot)),
     )
     collector = environment.collector
     monkeypatch.setattr(operation, "collect_corporation_jobs_report", collector)
@@ -150,7 +150,8 @@ def test_jobs_application_preflight_precedes_read(
     """Refusing the selected source prevents loading jobs."""
     save_snapshot(environment)
     monkeypatch.setattr(
-        operation, "open_snapshot", Mock(return_value=nullcontext(environment.snapshot))
+        "pfmsoft.eve_argus.static.snapshot.open_snapshot",
+        Mock(return_value=nullcontext(environment.snapshot)),
     )
     reader = Mock()
     monkeypatch.setattr(operation.dynamic_read, "corporation_industry_jobs", reader)
@@ -189,8 +190,8 @@ def test_latest_snapshot_writes_three_timestamped_files(
     environment.collector.assert_awaited_once()
     assert environment.collector.call_args.kwargs["jobs"].response_metadata_id == 1
     assert environment.snapshot.records.call_args_list == [
-        call("types", converter=operation.converters.types),
-        call("industryActivities", converter=operation.converters.industryActivities),
+        call("types", converter=converters.types),
+        call("industryActivities", converter=converters.industryActivities),
     ]
 
 
