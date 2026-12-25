@@ -159,6 +159,23 @@ def test_legacy_activities_preserve_and_validate_source_keys() -> None:
         legacy_industry_activities(snapshot)
 
 
+def test_legacy_blueprint_decoding_reports_release_on_validation_failure() -> None:
+    """Convert valid raw recipes and retain release-specific validation errors."""
+    from pfmsoft.eve_argus.application._legacy_industry_inputs import (
+        decode_legacy_blueprint,
+    )
+    from pfmsoft.eve_argus.static import BlueprintRecord
+
+    assert decode_legacy_blueprint(
+        {"blueprintTypeID": 34, "maxProductionLimit": 100, "activities": {}},
+        release_id="legacy-release",
+    ) == BlueprintRecord(blueprint_type_id=34, max_production_limit=100, activities={})
+    with pytest.raises(
+        ValueError, match="Cannot validate blueprints for release legacy-release"
+    ):
+        decode_legacy_blueprint({"blueprintTypeID": "bad"}, release_id="legacy-release")
+
+
 @dataclass
 class DatabasePaths:
     """Mutable synthetic datasets and paths for a single SDE release."""

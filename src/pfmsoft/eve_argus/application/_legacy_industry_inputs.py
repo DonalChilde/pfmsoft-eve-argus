@@ -91,3 +91,16 @@ def legacy_blueprint(record: BlueprintsRecord) -> BlueprintRecord:
         max_production_limit=record.maxProductionLimit,
         activities=activities,
     )
+
+
+def decode_legacy_blueprint(
+    record: dict[str, object], *, release_id: str
+) -> BlueprintRecord:
+    """Validate a selected legacy blueprint and report its source release."""
+    try:
+        return legacy_blueprint(converters.blueprints(record))
+    except msgspec.ValidationError as error:
+        raise ValueError(
+            f"Cannot validate blueprints for release {release_id}: "
+            f"{error}. Update Argus or roll back to a compatible retained release."
+        ) from error

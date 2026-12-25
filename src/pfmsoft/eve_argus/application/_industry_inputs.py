@@ -7,8 +7,6 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Literal
 
-import msgspec
-
 from pfmsoft.eve_argus.dynamic import read as dynamic_read
 from pfmsoft.eve_argus.dynamic.models import ResponseMetadata
 from pfmsoft.eve_argus.helpers.connection_helpers import db_connection_manager
@@ -437,17 +435,10 @@ def read_inputs(
                 if legacy is None:
                     raise ValueError(f"Invalid static blueprint {key}.")
                 from pfmsoft.eve_argus.application._legacy_industry_inputs import (
-                    legacy_blueprint,
+                    decode_legacy_blueprint,
                 )
-                from pfmsoft.eve_argus.eve_sde_msgspec import converters
 
-                try:
-                    raw = legacy_blueprint(converters.blueprints(record))
-                except msgspec.ValidationError as error:
-                    raise ValueError(
-                        f"Cannot validate blueprints for release {release_id}: "
-                        f"{error}. Update Argus or roll back to a compatible retained release."
-                    ) from error
+                raw = decode_legacy_blueprint(record, release_id=release_id)
             if key != raw.blueprint_type_id:
                 raise ValueError(f"Inconsistent static blueprint key {key}.")
             manufacturing = raw.activities.get("manufacturing")
