@@ -4,7 +4,6 @@ from contextlib import nullcontext
 from io import StringIO
 from unittest.mock import AsyncMock, Mock
 
-import msgspec
 import pytest
 from rich.console import Console
 from typer.testing import CliRunner
@@ -18,8 +17,8 @@ from pfmsoft.eve_argus.eve_sde_msgspec.models import Localized, TypesRecord
 from pfmsoft.eve_argus.fetch_esi import market_history_bulk as bulk
 from pfmsoft.eve_argus.fetch_esi.update import UpdateResult, UpdateStatus
 from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings
+from pfmsoft.eve_argus.static import TypeRecord
 from pfmsoft.eve_argus.static.derived_market_groups import DerivedMarketGroup
-from pfmsoft.eve_argus.static.models import TypeRecord
 
 
 @pytest.mark.parametrize("published", [True, False, None])
@@ -28,10 +27,10 @@ def test_failure_message_format(published: bool | None, message: str | None) -> 
     """Names are literal, and only explicitly unpublished types get a status label."""
     record = None
     if published is not None:
-        record = TypesRecord(
-            typeID=28368,
-            groupID=1,
-            name=Localized(en="Compressed [Arkonor] Blueprint"),
+        record = TypeRecord(
+            type_id=28368,
+            group_id=1,
+            name="Compressed [Arkonor] Blueprint",
             published=published,
         )
     output = StringIO()
@@ -42,7 +41,7 @@ def test_failure_message_format(published: bool | None, message: str | None) -> 
         type_record=record,
         failure_message=message,
     )
-    name = "Unknown type" if record is None else record.name.en
+    name = "Unknown type" if record is None else record.name
     status = ", Not Published" if published is False else ""
     assert output.getvalue() == (
         f"Failed: The Forge (10000002), {name} (28368){status}. "
@@ -52,12 +51,7 @@ def test_failure_message_format(published: bool | None, message: str | None) -> 
 
 def test_failure_with_unspecified_publication_does_not_invent_status() -> None:
     """An unset publication flag is unknown, not explicitly unpublished."""
-    record = TypesRecord(
-        typeID=28368,
-        groupID=1,
-        name=Localized(en="Example"),
-        published=msgspec.UNSET,
-    )
+    record = TypeRecord(type_id=28368, group_id=1, name="Example", published=None)
     output = StringIO()
     report_market_history_failure(
         messenger=Console(file=output, width=240),

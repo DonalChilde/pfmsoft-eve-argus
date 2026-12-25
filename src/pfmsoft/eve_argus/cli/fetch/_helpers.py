@@ -9,7 +9,6 @@ from whenever import Instant
 from pfmsoft.eve_argus.fetch_esi.update import Expirable, UpdateResult, UpdateStatus
 from pfmsoft.eve_argus.settings import EveArgusSettings
 from pfmsoft.eve_argus.static import TypeRecord
-from pfmsoft.eve_argus.static.market_paths import LegacyPublishedMarketType
 
 
 def report_market_history_failure(
@@ -17,17 +16,11 @@ def report_market_history_failure(
     messenger: Console,
     region_label: str,
     type_id: int,
-    type_record: LegacyPublishedMarketType | TypeRecord | None,
+    type_record: TypeRecord | None,
     failure_message: str | None,
 ) -> None:
     """Report a history failure with static type details when available."""
-    type_name = (
-        type_record.name
-        if isinstance(type_record, TypeRecord)
-        else type_record.name.en
-        if type_record is not None
-        else "Unknown type"
-    )
+    type_name = type_record.name if type_record is not None else "Unknown type"
     status = (
         ", Not Published"
         if type_record is not None and type_record.published is False
