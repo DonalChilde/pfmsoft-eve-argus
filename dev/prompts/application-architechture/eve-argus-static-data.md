@@ -66,6 +66,18 @@ corporation blueprints, station trades, hub trades, scrapmetal, industry inputs
 and market-history selection pass native market paths directly on the Argus
 path. Their legacy inputs remain supported.
 
+The maintained suite passed 1,561 tests after these isolation steps. It excludes
+`tests/test_market_order_summary_performance_proof.py`, whose historical proof
+module is absent. The seven lazy-converter import fixes also passed focused
+tests, Ruff, `ty` and Pylance diagnostics.
+
+The CLI still eagerly composes its command groups. The types export depends on
+generated models even on its Argus path for CSV field ordering; the market-group
+export and market-order file selection also import legacy adapters eagerly.
+Legacy lifecycle operations still coordinate derived data and the dynamic
+database lock. Isolate these boundaries without changing export output or
+removing that coordination before switching the default.
+
 When an app update changes a supported schema, download and import a compatible
 Eve-SD release. The packaged baseline determines import compatibility; an older
 active schema does not block the new import. Keep prior generations. Automatic
