@@ -66,8 +66,8 @@ corporation blueprints, station trades, hub trades, scrapmetal, industry inputs
 and market-history selection pass native market paths directly on the Argus
 path. Their legacy inputs remain supported.
 
-The maintained suite passed 1,567 tests after CLI isolation, public-model
-imports and batched export paths. It excludes
+The maintained suite passed 1,569 tests after CLI isolation, public-model
+imports, batched export paths and the schema-field guard. It excludes
 `tests/test_market_order_summary_performance_proof.py`, whose historical proof
 module is absent. Native type and market-group exports and market-order
 selection now run through the full CLI without loading legacy adapters.
@@ -158,7 +158,9 @@ depend on it.
 - The importer distinguishes absent optional source fields from invalid explicit
   null values in the supported non-nullable schemas.
 - Top-level record fields outside the matched schema fail import instead of
-  being silently discarded. This is not full JSON Schema validation.
+  being silently discarded. Supported schemas with top-level fields absent
+  from the converter also fail before staging, including empty datasets.
+  This is not full JSON Schema validation.
 - Numeric overflow during dataset conversion records a failed import and
   identifies the dataset rather than leaving the attempt in progress.
 - Collection methods return dictionaries keyed by record ID. Publication
@@ -188,7 +190,7 @@ installing or synchronizing dependencies. `PROJECT-OVERVIEW.md` was absent in
 this session; use the repository instructions, manifest and maintained source.
 Keep temporary files in `dev/tmp`. Do not push.
 
-The last maintained regression run passed **1,567 tests**:
+The last maintained regression run passed **1,569 tests**:
 
 ```bash
 uv run --no-sync pytest -q \
