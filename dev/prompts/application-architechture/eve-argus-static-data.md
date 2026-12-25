@@ -27,8 +27,8 @@ Atomic publication and persistent failure reports were completed earlier in
 #### Next slice
 
 The types-export, map-dataset, price-summary, history-summary, planetary
-operations, market-order file-selection and hub-trades slices are complete;
-see the implementation progress below.
+operations, market-order file-selection, hub-trades and station-trades slices
+are complete; see the implementation progress below.
 Inspect the remaining callers and select the next bounded migration. Keep the
 legacy path available during migration. Commit verified steps and update this
 record.
@@ -124,6 +124,17 @@ This handoff requests continued development, not another investigation of that
 completion issue.
 
 ### Implementation progress
+
+**2026-12-25: station trades migrated behind an opt-in flag.** The CLI
+`reports station-trades --argus-static` and Python
+`collect_station_trade_reports(..., argus_static=True)` use localized Argus
+types and full market-group paths. History remains optional. The legacy path
+remains the default. The Argus path does not hold the legacy lifecycle write
+lock or fall back to Eve-SD.
+Validation: 138 focused tests and 1,402 maintained regression tests passed.
+Changed files passed lint, format and Pylance syntax checks; production files
+passed `ty`. The station-trades test file retains two pre-existing `ty` errors
+in its invalid-options parameterization.
 
 **2026-12-25: hub trades migrated behind an opt-in flag.** The CLI
 `reports hub-trades --argus-static` and Python

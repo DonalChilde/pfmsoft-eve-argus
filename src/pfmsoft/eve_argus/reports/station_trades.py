@@ -760,7 +760,7 @@ def collect_station_trades(
     hub: MarketHub,
     response: MarketOrdersResponse,
     orders: MarketOrdersDataset,
-    types: dict[int, TypesRecord],
+    types: Mapping[int, TypesRecord | TypeRecord],
     market_groups: dict[int, DerivedMarketGroup],
     history: RegionalHistory | None,
     options: StationTradesOptions,
@@ -853,10 +853,15 @@ def collect_station_trades(
             report_flags=tuple(report_flags),
         )
         side_summaries = summaries.records.get(type_id)
+        type_record = types[type_id]
         rows.append(
             StationTradeRow(
                 type_id=type_id,
-                type_name=types[type_id].name.en,
+                type_name=(
+                    type_record.name
+                    if isinstance(type_record, TypeRecord)
+                    else type_record.name.en
+                ),
                 market_group_id=group_id,
                 market_path_names=names,
                 status=status,
