@@ -375,6 +375,60 @@ def test_download_import_reports_activation_if_source_cleanup_fails(
     assert result.stdout == ""
 
 
+def test_download_import_reports_import_and_cleanup_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep the original schema error visible when cleanup also fails."""
+    from collections.abc import Generator
+
+    from pfmsoft.eve_argus.static import (
+        active_generation,
+        import_release,
+        temporary_release_source,
+    )
+
+    settings = get_settings(tmp_path / "application")
+    previous = import_release(settings, source=_source())
+    release = _local_release(
+        tmp_path,
+        release="20261218T111834Z",
+        build=3857799,
+        name="Unsupported",
+        incompatible=True,
+    )
+    monkeypatch.setattr(
+        "pfmsoft.eve_argus.cli.static.release_source",
+        Mock(return_value=nullcontext(release)),
+    )
+
+    @contextmanager
+    def failed_cleanup(
+        *, tenant: str, source: Path, progress: Callable[[DownloadProgress], None]
+    ) -> Generator[SdeReleaseSource]:
+        with temporary_release_source(
+            tenant=tenant, source=source, progress=progress
+        ) as selected:
+            try:
+                yield selected
+            finally:
+                raise OSError("source cleanup failed")
+
+    monkeypatch.setattr(
+        "pfmsoft.eve_argus.cli.static.temporary_release_source", failed_cleanup
+    )
+    result = CliRunner().invoke(
+        app,
+        ["static", "import", "--download", "--offline"],
+        obj={SETTINGS_KEY: settings},
+    )
+    assert result.exit_code == 1
+    assert "Unsupported static schemas" in result.stderr
+    assert "types" in result.stderr
+    assert "source cleanup failed" in result.stderr
+    assert active_generation(settings).generation_id == previous.generation_id
+    assert result.stdout == ""
+
+
 def test_download_import_keeps_progress_out_of_json(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

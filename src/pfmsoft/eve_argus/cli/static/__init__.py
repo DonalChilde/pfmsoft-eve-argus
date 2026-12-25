@@ -342,6 +342,7 @@ def import_static(
         if download:
             tenant = settings.eve_link_settings.eve_sd_settings.default_tenant
             result: ImportedRelease | None = None
+            import_error: Exception | None = None
             try:
                 with (
                     release_source(tenant, directory=None) as downloaded,
@@ -351,15 +352,26 @@ def import_static(
                         progress=show_download_progress,
                     ) as selected,
                 ):
-                    result = import_release(settings, source=selected)
+                    try:
+                        result = import_release(settings, source=selected)
+                    except _STATIC_ERRORS as error:
+                        import_error = error
+                        raise
             except _STATIC_ERRORS as error:
                 if result is not None:
                     raise RuntimeError(
                         f"Generation {result.generation_id} is active, but source "
                         f"cleanup failed: {error}"
                     ) from error
+                if import_error is not None and error is not import_error:
+                    raise RuntimeError(
+                        f"Static import failed: {import_error}. "
+                        f"Source cleanup also failed: {error}"
+                    ) from error
                 raise
             if result is None:
+                if import_error is not None:
+                    raise import_error
                 raise RuntimeError("The source closed before importing a generation.")
         else:
             database = (

@@ -69,6 +69,10 @@ for every market group. Groups without published types have empty tuples. Pass
 `pfmsoft.eve_argus.static.source` reads raw records from an existing Eve-SD
 database in bounded pages. It pins every schema and record read to one release
 and owns the source connection. It performs no download or release switch.
+`temporary_release_source(tenant=..., source=...)` prepares an isolated source
+from a caller-owned Eve-SD client or local release directory. It closes the
+source and removes its temporary database when its context exits. The caller
+must close the client. A hard interruption may leave temporary files behind.
 
 The Python offline import API is `import_release(settings, source=source)` in
 `pfmsoft.eve_argus.static.importer`. Use an owned `open_release_source()` context
@@ -181,6 +185,7 @@ an existing Eve-SD database. A successful import retains the old Argus
 generation. A failed import keeps the previous generation selected.
 If source cleanup fails after publication, the command reports the newly
 active generation rather than claiming the import was rolled back.
+If import and cleanup both fail, it reports both errors.
 If that generation is incompatible with the current app, its records remain
 unavailable until a compatible import succeeds.
 
