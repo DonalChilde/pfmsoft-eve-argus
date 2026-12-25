@@ -77,7 +77,7 @@ class HistoryStaticSelection:
     release_id: str
     request: HistorySelectionRequest
     regions: dict[int, LegacyRegion | RegionRecord]
-    types: dict[int, SelectionType]
+    types: dict[int, TypeRecord]
     selected_ids: set[int]
     excluded_ids: set[int]
     unpublished_ids: set[int]
@@ -250,7 +250,7 @@ def _prepare_argus_selection(
     with open_static_snapshot(settings) as snapshot:
         regions: dict[int, LegacyRegion | RegionRecord] = dict(snapshot.regions())
         _validate_regions(request, regions)
-        types: dict[int, SelectionType] = dict(snapshot.types())
+        types: dict[int, TypeRecord] = dict(snapshot.types())
         if request.mode is SelectionMode.VALIDATED:
             validate_market_type_ids(request.type_ids, types=types)
         selected_ids = set(request.type_ids)
@@ -360,6 +360,7 @@ def prepare_history_selection(
         )
     if argus_static:
         return _prepare_argus_selection(settings, request=request)
+    from pfmsoft.eve_argus.application._legacy_types import legacy_type
     from pfmsoft.eve_argus.eve_sde_msgspec import converters
     from pfmsoft.eve_argus.eve_sde_msgspec.models import TypeMaterialsRecord
     from pfmsoft.eve_argus.helpers.type_materials import types_in_type_materials
@@ -375,11 +376,11 @@ def prepare_history_selection(
                 raise ValueError(f"Static region key {key!r} disagrees with record ID.")
             regions[record.regionID] = record
         _validate_regions(request, regions)
-        types: dict[int, SelectionType] = {}
+        types: dict[int, TypeRecord] = {}
         for key, record in snapshot.records("types", converter=converters.types):
             if key != record.typeID:
                 raise ValueError(f"Static type key {key!r} disagrees with record ID.")
-            types[record.typeID] = record
+            types[record.typeID] = legacy_type(record)
         if request.mode is SelectionMode.VALIDATED:
             validate_market_type_ids(request.type_ids, types=types)
         selected_ids = set(request.type_ids)

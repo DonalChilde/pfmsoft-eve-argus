@@ -361,6 +361,7 @@ assert result.market_ids == {10, 11, 12, 14}
     )
     assert argus.release_id == "argus-release"
     assert argus_result == legacy_result
+    assert argus.types == legacy.types
     assert argus.regions[100].name == "Beispiel"
     if mode == "validated":
         selection_file = environment.dynamic_path.parent / "selection.json"
