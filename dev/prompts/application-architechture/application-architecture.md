@@ -30,7 +30,8 @@ Responsibilities:
   import or publication;
 - validate and convert source records into Argus static-data models;
 - derive known static relationships during import, including complete market
-  paths and published type IDs;
+  paths;
+- expose published type IDs through a convenience query over `types.published`;
 - own the Eve-Argus static database;
 - publish release-pinned reads and Argus-owned static-derived data as one
   coherent lifecycle;
@@ -79,8 +80,9 @@ release.
 
 Known derived data belongs in the static-data package. Calculate relationships
 from static source records during static-dataset import. For example, Argus
-should precompute complete market paths and the published type IDs for each
-supported market scope.
+should precompute complete market paths. Published type IDs come from a
+convenience query over `types.published`, not a separate materialized dataset.
+Consumers can use those IDs to filter other records.
 
 These values are static-derived data, not disposable market-calculation
 caches. Store them with the static release when the package owns an Argus
@@ -220,7 +222,7 @@ The existing and planned code also requires these boundaries:
   history and order inputs. They do not own source acquisition or output.
 - **Static-derived data:** relationships and indexes calculated by the static
   data package from one pinned static release. This includes known market
-  paths and published type IDs.
+  paths; published type IDs are queried from the stored type records.
 - **Report collection:** typed orchestration of stores and calculations into
   report results, without rendering or files.
 - **Presentation and export:** terminal, JSON, CSV, Markdown, HTML and file
@@ -478,7 +480,8 @@ Derived data falls into four categories:
 A derived value must not be classified as both cache and authoritative state.
 Relationships derived entirely from static data belong to the static-data
 package and must be included in the release import and publication lifecycle.
-Market paths and published type IDs are examples.
+Market paths are an example. Published type IDs are a convenience query over
+the stored `types.published` field, not persisted derived state.
 
 A cache may optimize access to these persisted derived values. It must not
 become the only copy or the authority for source relationships.
@@ -523,6 +526,22 @@ database.
 The implementation plan is
 [`eve-argus-static-data.md`](eve-argus-static-data.md).
 
+The static import trusts official EVE Online records and does not perform full
+per-record JSON Schema validation. It converts source records directly to
+Eve-Argus models, retains official dataset schemas and compares them with the
+application-supported baseline before publication. Schema differences require
+review and stop import; conversion and database failures remain explicit.
+
+Eve Argus must expose its supported SDE release ID and build number through
+the CLI. Update this application metadata with the supported schema baseline
+when model support changes. Use build-number schema changelog entries to help
+identify changes, without replacing the schema comparison gate.
+
+Provide an independent CLI schema preflight. Scan the changelog first, compare
+affected schemas and report changes without importing or publishing data.
+The operation must work before database initialization. Missing or incomplete
+changelog coverage requires direct comparison of supported schemas.
+
 Eve-SD remains the release downloader and provider of retained upstream
 snapshots. Eve Argus owns the imported data and its contracts.
 
@@ -532,7 +551,7 @@ The static database must contain:
 - Eve-Argus typed static models;
 - localized source values;
 - complete market paths;
-- published type IDs;
+- type records with their source publication flags;
 - source release identity;
 - schema and derivation versions;
 - source provenance and validation results.
@@ -622,7 +641,7 @@ Classify every current dataset before moving it or changing its schema.
 | Data family                                           | Current/proposed owner | Durability class                                     | Minimum access API                                   | Main consumers                                          |
 | ----------------------------------------------------- | ---------------------- | ---------------------------------------------------- | ---------------------------------------------------- | ------------------------------------------------------- |
 | Static releases, schemas and records                  | static area            | authoritative external snapshots with per-release databases | lifecycle plus pinned typed reads                  | fetch selection, reports, exports, validation           |
-| Derived market-group graph and published type IDs     | static area            | persisted static-derived data with per-release identity | `derived_records(snapshot/source)`                  | selection, reports, exports                             |
+| Derived market-group graph                            | static area            | persisted static-derived data with per-release identity | `derived_records(snapshot/source)`                  | selection, reports, exports                             |
 | Market history responses/records                      | market-history area    | authoritative ESI snapshot store in its own database | ingest, scoped read, latest, revision                | history summaries, station trades, scrapmetal, industry |
 | Market orders                                         | market-order area      | authoritative ESI snapshot store in its own database | ingest, latest response, scoped records, revision    | price summaries, hub/station trades, industry, PI       |
 | Universe prices                                       | Argus                  | authoritative ESI snapshot store                     | update, latest, scoped read                          | pricing inputs and reports                              |
@@ -964,8 +983,8 @@ straightforward cleanup.
 
 - Implement Eve-SD import into the Eve-Argus static database.
 - Verify typed Eve-Argus query results and requested-language localization.
-- Define and test static-derived import data, including market paths and
-  published type IDs.
+- Define and test static-derived import data, including market paths, and the
+  published-type convenience query over `types`.
 - Confirm the separate physical databases for static releases, market history,
   market orders, character data and corporation data.
 - Define source identity, response identity and transactional revisions for

@@ -74,6 +74,42 @@ Do not move all static behavior into `application`.
 The static package owns static storage and static domain behavior.
 Application operations coordinate it with other capabilities.
 
+## Proposed package layout
+
+Use this layout as a starting point. Do not create every file before its
+responsibility is needed.
+
+```text
+static/
+├── __init__.py          # Public operations and model exports
+├── models.py            # Eve-Argus dataset record models
+├── metadata.py          # Supported SDE release and build
+├── settings.py          # Static paths derived from application settings
+├── database.py          # Connections and schema initialization
+├── catalog.py           # Retained releases and active pointer
+├── lifecycle.py         # Create, sync, publish, reset and rollback
+├── importer.py          # Source conversion and staged import
+├── schema_checks.py     # Changelog preflight and schema comparison
+├── localization.py      # Shared fallback preparation and diagnostics
+├── snapshot.py          # Release-pinned typed query API
+├── derived_market_groups.py
+├── queries/
+│   ├── types.py         # Type reads and published_type_ids()
+│   ├── market_groups.py
+│   ├── geography.py
+│   └── blueprints.py
+└── schemas/
+    ├── release.sql
+    ├── catalog.sql
+    └── supported/       # Packaged official dataset schemas
+```
+
+Keep dataset conversion beside its query module. Split it into a separate
+module only when the conversion work becomes substantial.
+
+Keep CLI adapters outside this package. Consumers must use the public package
+boundary rather than private query or database modules.
+
 ## Database layout
 
 Add an Eve-Argus static database location to
@@ -102,6 +138,181 @@ review. Before implementation, document:
 
 Do not use the Eve-SD database as the Eve-Argus static database.
 
+## Proposed database schema
+
+**Proposal for review.** Use SQLite `STRICT` tables. Keep one immutable database
+per imported release and a small catalog database for release selection.
+Enable foreign keys on every connection.
+
+### Release database
+
+Store records in dataset-specific tables with typed columns defined from the
+supported schemas. Use related tables for nested objects, ordered collections
+and translations. Do not store dataset records as JSON.
+
+The SQL below covers metadata and a complete market-group storage example.
+Define equivalent tables for every supported dataset before importing it.
+Query functions reconstruct Eve-Argus models from these tables.
+
+### Translation table ownership
+
+Use a separate translation table for each dataset with localized fields.
+Examples include `type_translations`, `market_group_translations` and
+`region_translations`.
+
+Each translation table must:
+
+- reference its owning record through a foreign key;
+- use named columns for localized fields, such as `name` and `description`;
+- identify the language;
+- store import-time resolved values, without duplicate source-text columns;
+- preserve the dataset's optional-field semantics.
+
+Do not use a combined table with generic dataset, record and field identifiers.
+Share language validation, fallback preparation and logging helpers across
+datasets instead of duplicating that logic.
+
+### Release tables
+
+```sql
+PRAGMA foreign_keys = ON;
+PRAGMA user_version = 1;
+
+CREATE TABLE release_metadata (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    release_id TEXT NOT NULL,
+    build_number INTEGER NOT NULL CHECK (build_number >= 0),
+    tenant TEXT NOT NULL,
+    source_content_hash TEXT NOT NULL,
+    supported_release_id TEXT NOT NULL,
+    supported_build_number INTEGER NOT NULL CHECK (supported_build_number >= 0),
+    model_version INTEGER NOT NULL CHECK (model_version > 0),
+    derivation_version INTEGER NOT NULL CHECK (derivation_version > 0),
+    imported_at TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE dataset_schemas (
+    dataset TEXT PRIMARY KEY,
+    schema_json TEXT NOT NULL CHECK (json_valid(schema_json)),
+    schema_hash TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE market_groups (
+    market_group_id INTEGER PRIMARY KEY,
+    parent_group_id INTEGER REFERENCES market_groups(market_group_id)
+        DEFERRABLE INITIALLY DEFERRED,
+    has_types INTEGER NOT NULL CHECK (has_types IN (0, 1)),
+    icon_id INTEGER,
+    description_present INTEGER NOT NULL CHECK (description_present IN (0, 1))
+) STRICT;
+
+CREATE TABLE market_group_translations (
+    market_group_id INTEGER NOT NULL REFERENCES market_groups(market_group_id),
+    language TEXT NOT NULL
+        CHECK (language IN ('en', 'de', 'fr', 'ja', 'ru', 'zh', 'es', 'ko')),
+    name TEXT NOT NULL,
+    description TEXT,
+    PRIMARY KEY (market_group_id, language)
+) STRICT;
+
+CREATE TABLE market_group_paths (
+    market_group_id INTEGER NOT NULL REFERENCES market_groups(market_group_id),
+    position INTEGER NOT NULL CHECK (position >= 0),
+    ancestor_group_id INTEGER NOT NULL REFERENCES market_groups(market_group_id),
+    PRIMARY KEY (market_group_id, position),
+    UNIQUE (market_group_id, ancestor_group_id)
+) STRICT;
+
+CREATE INDEX market_group_paths_ancestor
+    ON market_group_paths(ancestor_group_id, market_group_id);
+```
+
+- `release_metadata` identifies the source and the application contract used
+  for this import. Use UTC timestamps in `imported_at`.
+- `dataset_schemas` retains official schemas. Hash parsed schemas with a
+  deterministic encoding that ignores JSON formatting and object-key order.
+- `market_groups` stores the source ID, parent ID, publication-related flag
+  and icon ID. `description_present` distinguishes an absent optional
+  description from a present description with missing translations.
+- `market_group_translations` stores only import-time resolved names and
+  descriptions for each supported language.
+  Queries select `name` and `description` without choosing a fallback.
+  An absent optional description remains SQL `NULL`; a present description
+  uses the requested translation, English or `"Undefined"`.
+- `market_group_paths` stores ordered ancestor IDs, including the group itself.
+  Validate cycles, path order and completeness during derivation. Localized
+  path names use the prepared values for those ancestor IDs.
+- The full `types` table stores `published` and `market_group_id` from each
+  source record. Do not create a separate `published_types` table.
+  Direct membership comes from `types.market_group_id`; descendant membership
+  joins that column with `market_group_paths`.
+
+Only official schema documents remain JSON. Their JSON checks ensure valid
+encoding, not full record validation against JSON Schema.
+
+For other datasets, use native typed keys and columns, foreign keys and
+ordered child tables where required. Preserve every supported source field.
+Add presence indicators where SQL `NULL` alone cannot preserve the distinction
+between a missing field and an explicit null value.
+
+Import must check relationships that foreign keys cannot express, including
+complete paths and consistency between source tables and derived indexes.
+
+### Release catalog
+
+```sql
+PRAGMA foreign_keys = ON;
+PRAGMA user_version = 1;
+
+CREATE TABLE releases (
+    generation_id TEXT PRIMARY KEY,
+    release_id TEXT NOT NULL,
+    build_number INTEGER NOT NULL CHECK (build_number >= 0),
+    tenant TEXT NOT NULL,
+    database_path TEXT NOT NULL UNIQUE,
+    source_content_hash TEXT NOT NULL,
+    imported_at TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE active_release (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    generation_id TEXT NOT NULL REFERENCES releases(generation_id)
+) STRICT;
+```
+
+Use a distinct generation ID for each completed import. A release ID alone is
+not enough because source content may be replaced under the same release ID.
+Store paths relative to the Argus static-data root.
+
+Finalize and close the staged release database before registering it in the
+catalog. Then register the release and change the active pointer in one
+catalog transaction. Only completed, verified databases may enter `releases`.
+Rollback changes the pointer to a retained verified generation.
+
+Filesystem changes and catalog writes are not one SQLite transaction. Define
+recovery for a finalized file that was not registered. Do not overwrite a
+registered release file. Retention must not remove the active database or
+files still needed by open snapshots.
+
+The catalog is an index, not the authority for application-supported models.
+That supported release/build metadata remains packaged with the application.
+
+### Published-type convenience query
+
+Expose `published_type_ids()` through the static snapshot API. Query the
+`types` table rather than materializing a second published-type dataset:
+
+```sql
+SELECT type_id
+FROM types
+WHERE published = 1
+ORDER BY type_id;
+```
+
+Return a typed collection of IDs, including published types without a market
+group. Consumers can use these IDs to filter other records. This query is
+language-independent and uses the snapshot's pinned release.
+
 ## Release lifecycle
 
 The static import lifecycle must be:
@@ -109,9 +320,9 @@ The static import lifecycle must be:
 1. Eve-SD downloads or identifies a source release.
 2. Argus selects its supported datasets.
 3. Argus reads source release metadata.
-4. Argus creates a staged Eve-Argus database.
+4. Argus compares supported dataset schemas before creating a staged database.
 5. Argus converts supported Eve-SD records to Eve-Argus models.
-6. Argus validates complete records and required relationships.
+6. Argus checks required relationships and database constraints.
 7. Argus derives known static relationships in the staged database.
 8. Argus verifies release identity and derivation identity.
 9. Argus atomically publishes the staged database as an active release.
@@ -187,7 +398,8 @@ Before selecting one representation for all datasets:
 
 One model style is not required for every dataset.
 
-Generated Eve-SD models may remain the source conversion format.
+Convert source records directly into Eve-Argus models. Do not generate or
+instantiate intermediate Eve-SD models for the new import path.
 Eve-Argus static models remain the public query contract.
 
 ### Proposed model names
@@ -242,14 +454,14 @@ MarketGroupRecord(
 ```
 
 Here, the name is available in German and the description uses an English
-fallback. Both strings were resolved during import. Store all source
-translations, including those not selected for this result. Document how
+fallback. Both strings were resolved during import. Store resolved values for
+every supported language, without retaining separate source-text copies. Document how
 optional source fields and any distinction between absent and null values are
 preserved.
 
-Market paths and published type IDs are derived relationships, not fields in
-the source `marketGroups` record. Expose them separately through the static
-snapshot API.
+Market paths are derived relationships. Published type IDs are a convenience
+query over `types.published`. Neither is a field in the source `marketGroups`
+record. Expose both through the static snapshot API.
 
 ## Localization
 
@@ -263,24 +475,34 @@ An explicit language overrides the application setting for that query;
 `None` uses the setting captured when the snapshot opens. Querying in a
 different supported language must not require another import.
 
-During import, preserve all available source translations and prepare a
-resolved value for each supported language, using this order:
+During import, read available source translations and store only a resolved
+value for each supported language, using this order:
 
 1. The requested translation.
 2. The English translation.
 3. The literal string `"Undefined"`.
 
-Log fallback use and missing translations during import and validation, with
-enough dataset, release and language context for diagnosis. Avoid excessive
-per-record logging; summaries can include counts and representative examples.
+Apply the resolved-only storage pattern to every dataset with localized fields.
+
+Record every instance where a missing requested translation forces a fallback
+to English or `"Undefined"` during import. Include the dataset, record ID,
+field, release, requested language and fallback outcome in structured
+diagnostics. An absent optional field is not a fallback.
+
+Return fallback counts in the typed import report, grouped by dataset,
+language and outcome. Log a clear summary and provide access to the individual
+diagnostics without flooding normal terminal output. No forced fallback may
+disappear from the counts or diagnostics.
+
 Queries return the prepared database value as `str`; they do not choose a
 fallback or log missing translations. Return optional source fields according
 to their documented absence semantics rather than treating an absent field as
 an empty string.
 
-This fallback does not authorize accepting malformed records or incompatible
-schemas. Report source validation failures explicitly, including when a
-generated source converter requires a field that is missing.
+This fallback does not authorize accepting incompatible schemas or hiding
+conversion failures. Report decoding, conversion and database errors
+explicitly. Missing translations follow the fallback policy, not the rules
+of an intermediate generated Eve-SD model.
 
 Resolve localized market-path names with the same import-time policy. Store
 the results for all supported languages, not only the language configured
@@ -292,40 +514,102 @@ identity; do not assume every endpoint accepts a language parameter.
 
 ## Schema compatibility
 
-For each supported dataset, compare:
+### Trust and record conversion
 
-- Eve-SD source schema;
-- generated Eve-SD converter;
-- complete Eve-Argus record model;
-- Eve-Argus database schema;
-- model version;
-- derivation version.
+Treat official EVE Online records and dataset schemas as trusted source data.
+Do not add full per-record JSON Schema validation to the import pipeline.
+Do not add a JSON Schema validator dependency for that purpose.
 
-Use a result model that reports:
+This is a trust policy, not a guarantee that every import succeeds. Retain
+decoding, model-conversion errors, database constraints and checks needed to
+derive correct relationships. Do not silently skip records that cannot be
+converted or stored.
 
-- compatible;
-- changed;
-- unsupported;
-- missing;
-- invalid;
-- validation error.
+### Retained schemas and comparison
 
-Schema changes must require an explicit Eve-Argus model or database migration.
-Do not silently:
+Retain the official schemas for every supported dataset in each Eve-Argus
+static database. Package a supported schema baseline with Eve Argus so that
+the first import can also be checked.
 
-- drop unknown fields;
-- convert unsupported values;
-- fall back to generated Eve-SD records;
-- activate an unverified release;
-- return untyped dictionaries.
+Compare candidate schemas with the application-supported baseline. When an
+active database exists, compare its retained schemas with the candidate too.
+An old database alone must not define what an updated application supports.
 
-If Eve-SD changes a supported schema:
+Start with structural equality of parsed JSON schemas. Ignore JSON whitespace
+and object-key order; do not implement semantic compatibility analysis.
 
-1. detect the incompatible change;
-2. stop import;
-3. report the dataset and source release;
-4. tell the user to update Eve Argus or its supported SDE model package;
-5. retain the active Eve-Argus release.
+If a supported dataset schema differs or is missing:
+
+1. Notify the user and identify the dataset, candidate release and build.
+2. Report the application's supported release and build.
+3. Stop import before publication and retain the active database.
+4. Explain that an Eve-Argus code update may be required.
+
+A difference does not prove incompatibility. The initial policy treats any
+difference as requiring review rather than guessing that it is safe.
+Record-only updates with matching schemas remain importable, even when the
+release ID or build number differs.
+
+### Application-supported release and build
+
+Add application-owned metadata for the official release whose schemas the
+Eve-Argus models support. Proposed names are `SUPPORTED_SDE_RELEASE_ID` and
+`SUPPORTED_SDE_BUILD_NUMBER`, exposed through a typed metadata result.
+
+These values belong to the application release, not user configuration.
+Update them and the packaged schema baseline together when Eve Argus is
+updated to support new schemas.
+
+Expose both values through the CLI, even before a static database exists.
+Keep them distinct from the active database's imported release and build.
+Choose the exact command and JSON shape during CLI design.
+
+### Independent schema preflight
+
+Provide a schema check that users can run before attempting an import.
+The proposed CLI command is `eve-argus static check-schema`.
+The exact options and output shape remain part of CLI design.
+
+The check must work without an initialized Eve-Argus static database. Use
+the packaged supported schemas and application-supported build number.
+Source acquisition may download metadata and schemas, but the check must not
+import records, change the active release or publish a database.
+
+Run the check in this order:
+
+1. Identify the candidate release and build.
+2. Scan its official schema changelog for entries after the supported build
+   and up to the candidate build.
+3. Select changes affecting datasets supported by Eve Argus.
+4. Compare the affected candidate schemas with the packaged baseline.
+5. Report changelog entries and the schema differences found.
+
+Distinguish a logged schema change from a confirmed schema difference. A
+dataset may have changed and later returned to its supported schema.
+
+If no relevant entries exist, report "no schema changes recorded" rather
+than claiming that individual schemas were compared. If the changelog is
+missing, incomplete or cannot cover the build range, compare all supported
+schemas and explicitly report why the changelog shortcut was unavailable.
+Use direct comparison for candidates older than the supported build too.
+
+Return a typed report with:
+
+- application-supported release and build;
+- candidate release and build;
+- changelog coverage and relevant entries;
+- datasets compared;
+- matching, changed and missing schemas;
+- whether the check is complete;
+- recommended next action.
+
+Keep terminal formatting and exit status in the CLI adapter. Report failures
+explicitly; do not turn unavailable source metadata into a successful check.
+Provide a reusable operation that the CLI and import workflow can both call.
+
+The preflight is advisory and tied to its candidate source identity. Import
+must still enforce the schema comparison gate against the actual source being
+imported. A previous check must not authorize a different or replaced release.
 
 ## Static-derived data
 
@@ -334,11 +618,13 @@ Calculate known relationships during static-dataset import.
 The first required derived values are:
 
 - complete market-group paths;
-- direct and effective published type IDs;
-- the published type set;
 - any existing relationships already calculated for reports.
 
 Store derived values in the Eve-Argus static database.
+
+Do not persist a separate published-type set or membership map. Query
+`types.published` and `types.market_group_id`, joining market paths when
+descendant membership is needed.
 
 Do not calculate market paths repeatedly in reports.
 Do not make a cache the authority for known static relationships.
@@ -392,6 +678,20 @@ The snapshot must not expose SQLite connections or Eve-SD database objects.
 
 ## Lifecycle API
 
+### Proposed CLI commands
+
+Proposed commands may remain stubs until their implementation phase.
+Do not block earlier package work on final command options or output formats.
+
+If a stub is registered in the CLI, it must report "not implemented" and exit
+with a nonzero status. It must not change data, claim success or return a
+successful compatibility result.
+
+Implement each command when its underlying operation is ready. A stub does
+not satisfy the final completion criteria.
+
+### Operations
+
 Move static lifecycle behavior behind the Eve-Argus static package.
 
 Define explicit operations for:
@@ -402,6 +702,7 @@ Define explicit operations for:
 - list releases;
 - rollback;
 - reset;
+- check source schema compatibility without importing;
 - validate;
 - derive;
 - publish;
@@ -445,7 +746,7 @@ The implementation must replace these relationships in bounded phases:
 3. add one import vertical slice;
 4. add typed static snapshot reads;
 5. add localization;
-6. move market-groups and published type IDs into the static database;
+6. move market groups into the static database and add the published-type query;
 7. update direct callers;
 8. remove direct Eve-SD reads from Eve-Argus capabilities;
 9. remove superseded dynamic-state ownership.
@@ -491,7 +792,7 @@ Represent or report:
 - release mismatch;
 - source database mismatch;
 - schema incompatibility;
-- record validation failure;
+- record decoding, conversion or storage failure;
 - import-time translation fallbacks and missing translations;
 - unknown language;
 - corrupt database;
@@ -530,19 +831,33 @@ Required test coverage:
 - same-release replacement;
 - mismatched tenant;
 - mismatched release;
-- invalid source record;
+- record conversion or storage failure;
 - incompatible schema;
-- unknown Eve-SD fields;
-- missing source fields;
+- matching schemas across different releases and builds;
+- schema differences, including fields added or removed;
+- schema equality despite JSON formatting or object-key order;
+- schema retention and first import against the packaged baseline;
+- supported release/build metadata without an initialized database;
+- supported build comparison with schema changelog entries;
+- changelog-first preflight with relevant and unrelated dataset changes;
+- a logged change whose candidate schema matches the baseline;
+- missing or incomplete changelog with full-schema comparison;
+- candidates older than the supported build;
+- preflight without a static database and without publication;
+- source changes between preflight and import;
 - requested language found;
 - requested translation missing with English available;
 - requested and English translations missing, yielding `"Undefined"`;
 - fallback logging during import and no fallback work during queries;
+- complete fallback diagnostics and summary counts for English and
+  `"Undefined"` outcomes across datasets;
 - English as the default when no application language is configured;
 - application default and per-query override, including a change after import;
 - unknown language;
 - complete market-group path;
 - published type membership;
+- published-type convenience query excludes unpublished types and includes
+  published types without a market group;
 - missing market-group parent;
 - market-group cycle;
 - missing parent for a published type;
@@ -581,6 +896,7 @@ Do not assume earlier test results still apply.
 
 - Define Eve-Argus static record models.
 - Define source metadata models.
+- Define application-supported release/build metadata and packaged schemas.
 - Define active-release metadata.
 - Define database schema and migrations.
 - Define the application language setting and import-time fallback behavior.
@@ -593,8 +909,11 @@ schema and validate sample records.
 
 - Implement staged release import.
 - Import a small supported dataset set.
-- Convert generated Eve-SD records to Eve-Argus models.
-- Validate the complete records.
+- Compare source schemas with the supported baseline.
+- Convert source records directly to Eve-Argus models.
+- Retain official schemas and check required database relationships.
+- Expose application-supported release and build through the CLI.
+- Add the independent changelog-first schema check and its CLI adapter.
 - Add atomic publication.
 - Add rollback to a retained release.
 
@@ -615,9 +934,9 @@ multiple language options.
 ### Phase 4: static-derived relationships
 
 - Move complete market paths into the static database.
-- Store direct published type membership.
-- Store effective published type indexes.
-- Derive and publish them inside the staged import lifecycle.
+- Query published type IDs and direct membership from the `types` table.
+- Query descendant membership through the stored market paths.
+- Derive and publish market paths inside the staged import lifecycle.
 - Validate stale and mismatched derived data.
 
 **Exit criterion:** market-group and published-type reads come from the
@@ -651,8 +970,12 @@ The static-data package is complete when:
 - One release is active and release-pinned snapshots cannot mix releases.
 - Database queries return Eve-Argus models.
 - The public static API does not expose Eve-SD database internals.
-- Complete records are stored and validated.
+- Complete records are converted and stored without full JSON Schema
+  validation or intermediate generated Eve-SD models.
 - Schema changes are detected before publication.
+- Official schemas are retained and compared with the packaged baseline.
+- Application-supported release and build are available through the CLI.
+- Users can run a non-importing schema preflight before selecting an import.
 - Localized values support requested-language lookup and documented fallback.
 - Known static relationships are derived during import.
 - Market paths and published type IDs are available from the static package.
