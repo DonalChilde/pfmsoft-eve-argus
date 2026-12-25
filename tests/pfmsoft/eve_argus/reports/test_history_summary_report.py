@@ -3,8 +3,6 @@
 import csv
 import json
 import sqlite3
-import subprocess
-import sys
 from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass
@@ -32,21 +30,14 @@ RECEIVED_RECENT = "2026-10-21T12:00:00Z"
 RECEIVED_OLD = "2026-10-02T12:00:00Z"
 
 
-def test_collectors_do_not_import_legacy_static_models() -> None:
+def test_collectors_do_not_import_legacy_static_models(
+    run_without_legacy_static: Callable[..., None],
+) -> None:
     """Native report collectors load without the generated Eve-SD models."""
     script = """
-import builtins
 import importlib
 from typing import get_type_hints
 
-original_import = builtins.__import__
-
-def guarded_import(name, *args, **kwargs):
-    if name.startswith("pfmsoft.eve_argus.eve_sde_msgspec"):
-        raise ImportError(f"Unexpected legacy dependency: {name}")
-    return original_import(name, *args, **kwargs)
-
-builtins.__import__ = guarded_import
 history = importlib.import_module("pfmsoft.eve_argus.reports.history_summary")
 prices = importlib.import_module("pfmsoft.eve_argus.reports.price_summaries")
 station = importlib.import_module("pfmsoft.eve_argus.reports.station_trades")
@@ -64,10 +55,7 @@ get_type_hints(scrapmetal.collect_scrapmetal_deals)
 scrapmetal.StaticType.__value__
 scrapmetal.StaticMaterials.__value__
 """
-    result = subprocess.run(
-        [sys.executable, "-c", script], capture_output=True, text=True, check=False
-    )
-    assert result.returncode == 0, result.stderr
+    run_without_legacy_static(script)
 
 
 @dataclass(slots=True, kw_only=True)
@@ -284,25 +272,13 @@ def argus_environment(environment: ReportEnvironment) -> ReportEnvironment:
 
 def test_argus_history_application_without_legacy_imports(
     argus_environment: ReportEnvironment,
+    run_without_legacy_static: Callable[..., None],
 ) -> None:
     """Collect a native report without importing the legacy static adapter."""
     script = """
-import builtins
-import sys
 from pathlib import Path
 from unittest.mock import Mock
 
-original_import = builtins.__import__
-
-def guarded_import(name, *args, **kwargs):
-    if name.startswith("pfmsoft.eve_argus.eve_sde_msgspec") or name in (
-        "pfmsoft.eve_argus.static.snapshot",
-        "pfmsoft.eve_argus.static.derived_market_groups",
-    ):
-        raise ImportError(f"Unexpected legacy dependency: {name}")
-    return original_import(name, *args, **kwargs)
-
-builtins.__import__ = guarded_import
 from pfmsoft.eve_argus.application.history_summary import collect_history_summaries
 from pfmsoft.eve_argus.settings import EveArgusSettings, get_settings
 
@@ -315,20 +291,12 @@ assert reports[0].region_name == "Region DE"
 assert reports[0].static_release_id == "argus-release"
 assert next(row for row in reports[0].records if row.type_id == 34).type_name == "Tritanium DE"
 """
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            script,
-            str(argus_environment.settings.application_directory),
-            str(argus_environment.history_path),
-            str(REGION_ID),
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
+    run_without_legacy_static(
+        script,
+        str(argus_environment.settings.application_directory),
+        str(argus_environment.history_path),
+        str(REGION_ID),
     )
-    assert result.returncode == 0, result.stderr
 
 
 def test_argus_history_summary_localizes_without_legacy_snapshot(
