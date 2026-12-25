@@ -26,12 +26,10 @@ Atomic publication and persistent failure reports were completed earlier in
 
 #### Next slice
 
-The types-export slice is complete; see the implementation progress below.
-Inspect the price-report callers and maintained tests, then add complete
-`mapRegions` and `mapSolarSystems` datasets before migrating those callers.
-Verify official schemas and records, retain old generation compatibility, and
-keep the legacy path available during migration. Commit verified steps and
-update this record.
+The types-export and map-dataset slices are complete; see the implementation
+progress below. Migrate the price-report callers using the new datasets. Keep
+the legacy path available during migration. Commit verified steps and update
+this record.
 
 Inspect each remaining caller before choosing its dataset scope. Do not remove
 the old snapshot or its dynamic-resource coordination while callers still
@@ -124,6 +122,20 @@ This handoff requests continued development, not another investigation of that
 completion issue.
 
 ### Implementation progress
+
+**2026-12-25: region and solar-system datasets implemented.** New format-3
+generations contain complete localized map records, ordered ID lists, map
+positions and stored region relationships. Format-1 and format-2 generations
+remain readable and selectable for their original queries; map queries report
+that a new import is required.
+
+Both packaged schemas match the official baseline. An in-memory import of all
+official baseline records passed its relationship check: 114 regions and 8,490
+solar systems, alongside all five previously supported datasets. No real local
+application database was used. Focused tests cover complete records, malformed
+data, old-generation selection and unchanged retained files. Validation: 127
+focused tests and 1,384 maintained regression tests passed. Changed Python
+files passed lint, format, type and Pylance syntax checks.
 
 **2026-12-25: types export migrated behind an opt-in flag.** `export types
 --argus-static` reads only the active Argus generation. It preserves the CSV

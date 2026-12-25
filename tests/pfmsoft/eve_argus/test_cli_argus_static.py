@@ -47,6 +47,8 @@ def _source(*, name: str = "Mineral") -> Mock:
             }
         ],
         "metaGroups": [],
+        "mapRegions": [],
+        "mapSolarSystems": [],
     }.__getitem__
     return source
 
@@ -104,6 +106,8 @@ def test_import_inspect_and_activate_argus_generations(tmp_path: Path) -> None:
         "groups": 1,
         "categories": 1,
         "metaGroups": 0,
+        "mapRegions": 0,
+        "mapSolarSystems": 0,
     }
     assert len(json.loads(report.stdout)["fallbacks"]) == 14
 

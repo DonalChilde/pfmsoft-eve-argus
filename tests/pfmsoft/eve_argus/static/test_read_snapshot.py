@@ -30,6 +30,7 @@ def settings(tmp_path: Path) -> EveArgusSettings:
         connection.execute("INSERT INTO market_groups VALUES (10, NULL, 1, NULL, 0)")
         connection.execute("INSERT INTO categories VALUES (1, NULL, 1)")
         connection.execute("INSERT INTO groups (group_id, category_id) VALUES (1, 1)")
+        connection.execute("INSERT INTO group_translations VALUES (1, 'en', 'Group')")
         connection.executemany(
             "INSERT INTO types (type_id, group_id, published, market_group_id, "
             "description_present, volume) VALUES (?, 1, ?, ?, 0, 0.01)",
@@ -160,6 +161,28 @@ def test_legacy_generation_remains_selectable_without_new_tables(
     with open_static_snapshot(settings) as snapshot:
         assert snapshot.type(34).name == "34 en"
         for read in (snapshot.groups, snapshot.categories, snapshot.meta_groups):
+            with pytest.raises(LookupError, match="unavailable in generation"):
+                read()
+    assert hashlib.sha256(database.read_bytes()).digest() == before
+
+
+def test_version_two_generation_keeps_type_datasets_without_maps(
+    settings: EveArgusSettings,
+) -> None:
+    """Allow retained format-2 reads and selection without inventing map data."""
+    database = StaticSettings.from_application(settings).releases / "fixture.sqlite"
+    with sqlite3.connect(database) as connection:
+        connection.executescript(
+            "DROP TABLE solar_system_translations; DROP TABLE solar_systems;"
+            "DROP TABLE region_translations; DROP TABLE regions;"
+            "PRAGMA user_version=2;"
+        )
+    before = hashlib.sha256(database.read_bytes()).digest()
+    select_release(settings, generation_id="fixture")
+    with open_static_snapshot(settings) as snapshot:
+        assert snapshot.groups()[1].name == "Group"
+        assert snapshot.type(34).name == "34 en"
+        for read in (snapshot.regions, snapshot.solar_systems):
             with pytest.raises(LookupError, match="unavailable in generation"):
                 read()
     assert hashlib.sha256(database.read_bytes()).digest() == before

@@ -82,6 +82,8 @@ class Source:
                 }
             ],
             "metaGroups": [],
+            "mapRegions": [],
+            "mapSolarSystems": [],
         }
     )
 
@@ -164,7 +166,163 @@ def test_imports_linked_type_datasets_and_localized_fields(tmp_path: Path) -> No
         "categories": 1,
         "groups": 1,
         "metaGroups": 1,
+        "mapRegions": 0,
+        "mapSolarSystems": 0,
     }
+
+
+def test_imports_complete_localized_regions_and_solar_systems(tmp_path: Path) -> None:
+    """Preserve map fields, ordered identifiers and localized names."""
+    settings = get_settings(tmp_path)
+    source = Source()
+    source.data.update(
+        {
+            "mapRegions": [
+                {
+                    "regionID": 100,
+                    "constellationIDs": [201, 202],
+                    "name": {"en": "Region", "de": "Gebiet"},
+                    "description": {"en": "Description"},
+                    "nebulaID": 4,
+                    "factionID": 5,
+                    "wormholeClassID": 6,
+                    "position": {"x": 1.0, "y": 2.0, "z": 3.0},
+                }
+            ],
+            "mapSolarSystems": [
+                {
+                    "solarSystemID": 300,
+                    "constellationID": 201,
+                    "regionID": 100,
+                    "name": {"en": "System", "de": "Sternsystem"},
+                    "planetIDs": [8, 7],
+                    "stargateIDs": [9],
+                    "radius": 4.5,
+                    "securityStatus": 0.9,
+                    "position": {"x": 3, "y": 2, "z": 1},
+                    "position2D": {"x": 7, "y": 8},
+                    "border": False,
+                    "hub": True,
+                    "corridor": True,
+                    "fringe": False,
+                    "international": True,
+                    "regional": False,
+                    "luminosity": 0.5,
+                    "disallowedAnchorCategories": [6, 5],
+                    "disallowedAnchorGroups": [],
+                    "factionID": 12,
+                    "securityClass": "B",
+                    "starID": 13,
+                    "visualEffect": "effect",
+                    "wormholeClassID": 14,
+                },
+                {
+                    "solarSystemID": 301,
+                    "constellationID": 202,
+                    "regionID": 100,
+                    "name": {"en": "Other"},
+                    "planetIDs": [],
+                    "stargateIDs": [],
+                    "position": {"x": 0, "y": 0, "z": 0},
+                    "radius": 0,
+                    "securityStatus": -1,
+                },
+            ],
+        }
+    )
+    import_release(settings, source=source)
+    with open_static_snapshot(settings) as snapshot:
+        region = snapshot.regions(language="de")[100]
+        assert (region.name, region.description) == ("Gebiet", "Description")
+        assert region.constellation_ids == (201, 202)
+        assert (region.nebula_id, region.faction_id, region.wormhole_class_id) == (
+            4,
+            5,
+            6,
+        )
+        assert (region.position.x, region.position.y, region.position.z) == (1, 2, 3)
+        system = snapshot.solar_systems(language="de")[300]
+        assert (system.name, system.region_id, system.constellation_id) == (
+            "Sternsystem",
+            100,
+            201,
+        )
+        assert (system.planet_ids, system.stargate_ids) == ((8, 7), (9,))
+        assert (
+            system.disallowed_anchor_categories,
+            system.disallowed_anchor_groups,
+        ) == ((6, 5), ())
+        assert (
+            system.border,
+            system.corridor,
+            system.fringe,
+            system.hub,
+            system.international,
+            system.regional,
+        ) == (False, True, False, True, True, False)
+        assert (system.position.x, system.position.y, system.position.z) == (3, 2, 1)
+        assert system.position_2d is not None
+        assert (system.position_2d.x, system.position_2d.y) == (7, 8)
+        assert (system.radius, system.security_status, system.luminosity) == (
+            4.5,
+            0.9,
+            0.5,
+        )
+        assert (
+            system.faction_id,
+            system.security_class,
+            system.star_id,
+            system.visual_effect,
+            system.wormhole_class_id,
+        ) == (12, "B", 13, "effect", 14)
+        other = snapshot.solar_systems()[301]
+        assert other.position_2d is None
+        assert other.disallowed_anchor_groups is None
+        assert other.border is None
+
+
+@pytest.mark.parametrize("broken", ["region", "position", "identifiers"])
+def test_map_import_rejects_invalid_relationships_and_values(
+    tmp_path: Path, broken: str
+) -> None:
+    """Reject missing regions and malformed structured map fields."""
+    source = Source()
+    source.data["mapRegions"] = [
+        {
+            "regionID": 1,
+            "constellationIDs": [],
+            "name": {"en": "Region"},
+            "nebulaID": 2,
+            "position": {"x": 0, "y": 0, "z": 0},
+        }
+    ]
+    source.data["mapSolarSystems"] = [
+        {
+            "solarSystemID": 3,
+            "constellationID": 4,
+            "regionID": 1,
+            "name": {"en": "System"},
+            "planetIDs": [],
+            "stargateIDs": [],
+            "position": {"x": 0, "y": 0, "z": 0},
+            "radius": 1,
+            "securityStatus": 0.1,
+        }
+    ]
+    system = source.data["mapSolarSystems"][0]
+    if broken == "region":
+        system["regionID"] = 999
+    elif broken == "position":
+        system["position"] = {"x": 0, "y": 0}
+    else:
+        system["planetIDs"] = [True]
+    settings = get_settings(tmp_path)
+    with pytest.raises(ValueError):
+        import_release(settings, source=source)
+    assert list_import_reports(settings)[0].status == "failed"
+    with pytest.raises(LookupError, match="active"):
+        with open_static_snapshot(settings):
+            pass
 
 
 def test_import_localization_publication_and_report(tmp_path: Path) -> None:
@@ -179,6 +337,8 @@ def test_import_localization_publication_and_report(tmp_path: Path) -> None:
         "groups": 1,
         "categories": 1,
         "metaGroups": 0,
+        "mapRegions": 0,
+        "mapSolarSystems": 0,
     }
     assert len(report.fallbacks) == 48
     paths = StaticSettings.from_application(settings)
@@ -339,6 +499,8 @@ def test_publication_failure_is_atomic(tmp_path: Path, stage: str) -> None:
         "groups": 1,
         "categories": 1,
         "metaGroups": 0,
+        "mapRegions": 0,
+        "mapSolarSystems": 0,
     }
     assert len(failed.fallbacks) == 48
     assert failed.error_message == "injected publication failure"
@@ -394,6 +556,8 @@ def test_source_read_failure_retains_partial_diagnostics(
         "groups": 0,
         "categories": 0,
         "metaGroups": 0,
+        "mapRegions": 0,
+        "mapSolarSystems": 0,
     }
     assert len(failed.fallbacks) == 20
     with open_static_snapshot(settings) as snapshot:
@@ -443,6 +607,8 @@ def test_import_rejects_a_different_tenant(tmp_path: Path) -> None:
         "groups": 0,
         "categories": 0,
         "metaGroups": 0,
+        "mapRegions": 0,
+        "mapSolarSystems": 0,
     }
     assert failed.fallbacks == ()
 

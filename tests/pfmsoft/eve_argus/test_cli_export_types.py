@@ -96,6 +96,8 @@ def argus_settings(tmp_path: Path) -> EveArgusSettings:
             {"typeID": 12, "groupID": 5, "name": {"en": "Hidden"}, "published": False},
             {"typeID": 13, "groupID": 5, "name": {"en": "Unknown"}},
         ],
+        "mapRegions": [],
+        "mapSolarSystems": [],
     }.__getitem__
     import_release(settings, source=source)
     return settings

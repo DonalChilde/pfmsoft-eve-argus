@@ -61,6 +61,8 @@ def test_schema_comparison_is_structural() -> None:
         "groups",
         "categories",
         "metaGroups",
+        "mapRegions",
+        "mapSolarSystems",
     )
 
 

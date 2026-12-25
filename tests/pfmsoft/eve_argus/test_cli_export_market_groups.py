@@ -76,6 +76,8 @@ def argus_settings(tmp_path: Path) -> EveArgusSettings:
             }
         ],
         "metaGroups": [],
+        "mapRegions": [],
+        "mapSolarSystems": [],
     }.__getitem__
     import_release(settings, source=source)
     return settings

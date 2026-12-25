@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Literal
 
 SCHEMA_VERSION = 1
-RELEASE_SCHEMA_VERSIONS = (1, 2)
+RELEASE_SCHEMA_VERSIONS = (1, 2, 3)
 
 
 def create_database(path: Path, *, kind: Literal["release", "catalog"]) -> None:

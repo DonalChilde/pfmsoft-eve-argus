@@ -50,9 +50,10 @@ Single-record reads raise `LookupError` when no record exists. Collection reads
 return dictionaries keyed by record ID. `types(published=True)` filters in SQL;
 `published_type_ids()` returns sorted IDs without loading complete records.
 `groups()`, `categories()` and `meta_groups()` return localized source records
-for type relationships. New imports include these datasets. Older retained
-generations remain selectable and support their original queries; requesting a
-new dataset from one raises `LookupError`. Import a new generation to use it.
+for type relationships. `regions()` and `solar_systems()` return localized map
+records. New imports include these datasets. Older retained generations remain
+selectable and support their original queries; requesting a new dataset from
+one raises `LookupError`. Import a new generation to use it.
 
 `open_release_source(database, release=None)` in
 `pfmsoft.eve_argus.static.source` reads raw records from an existing Eve-SD

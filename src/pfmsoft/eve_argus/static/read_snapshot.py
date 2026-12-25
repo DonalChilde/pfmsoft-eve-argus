@@ -1,5 +1,6 @@
 """Release-pinned, read-only queries over the Argus-owned static database."""
 
+import json
 import sqlite3
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -16,6 +17,10 @@ from pfmsoft.eve_argus.static.models import (
     MarketGroupRecord,
     MetaGroupColor,
     MetaGroupRecord,
+    Position2D,
+    Position3D,
+    RegionRecord,
+    SolarSystemRecord,
     TypeRecord,
 )
 from pfmsoft.eve_argus.static.settings import StaticSettings, validate_tenant
@@ -23,6 +28,13 @@ from pfmsoft.eve_argus.static.settings import StaticSettings, validate_tenant
 
 def _optional_bool(value: int | None) -> bool | None:
     return None if value is None else bool(value)
+
+
+def _ids(value: str) -> tuple[int, ...]:
+    result = json.loads(value)
+    if not isinstance(result, list) or not all(type(item) is int for item in result):
+        raise ValueError("Invalid stored static identifier list")
+    return tuple(result)
 
 
 def _type_record(row: sqlite3.Row) -> TypeRecord:
@@ -96,9 +108,9 @@ class ArgusSnapshot:
             raise ValueError(f"Unsupported static language: {resolved}")
         return resolved
 
-    def _require_type_datasets(self, dataset: str) -> None:
+    def _require_dataset(self, dataset: str, *, version: int) -> None:
         self._check()
-        if self._connection.execute("PRAGMA user_version").fetchone()[0] < 2:
+        if self._connection.execute("PRAGMA user_version").fetchone()[0] < version:
             raise LookupError(
                 f"Static dataset {dataset} is unavailable in generation "
                 f"{self.generation_id}; import a newer generation."
@@ -109,7 +121,7 @@ class ArgusSnapshot:
     ) -> dict[int, CategoryRecord]:
         """Read localized categories keyed by their source IDs."""
         selected = self._resolve_language(language)
-        self._require_type_datasets("categories")
+        self._require_dataset("categories", version=2)
         return {
             row["category_id"]: CategoryRecord(
                 category_id=row["category_id"],
@@ -128,7 +140,7 @@ class ArgusSnapshot:
     def groups(self, *, language: Language | None = None) -> dict[int, GroupRecord]:
         """Read localized inventory groups keyed by their source IDs."""
         selected = self._resolve_language(language)
-        self._require_type_datasets("groups")
+        self._require_dataset("groups", version=2)
         return {
             row["group_id"]: GroupRecord(
                 group_id=row["group_id"],
@@ -154,7 +166,7 @@ class ArgusSnapshot:
     ) -> dict[int, MetaGroupRecord]:
         """Read localized meta groups keyed by their source IDs."""
         selected = self._resolve_language(language)
-        self._require_type_datasets("metaGroups")
+        self._require_dataset("metaGroups", version=2)
         return {
             row["meta_group_id"]: MetaGroupRecord(
                 meta_group_id=row["meta_group_id"],
@@ -174,6 +186,86 @@ class ArgusSnapshot:
                 "SELECT g.*, l.name, l.description FROM meta_groups g "
                 "JOIN meta_group_translations l USING (meta_group_id) "
                 "WHERE l.language=? ORDER BY g.meta_group_id",
+                (selected,),
+            )
+        }
+
+    def regions(self, *, language: Language | None = None) -> dict[int, RegionRecord]:
+        """Read localized regions keyed by their source IDs."""
+        selected = self._resolve_language(language)
+        self._require_dataset("mapRegions", version=3)
+        return {
+            row["region_id"]: RegionRecord(
+                region_id=row["region_id"],
+                name=row["name"],
+                constellation_ids=_ids(row["constellation_ids"]),
+                nebula_id=row["nebula_id"],
+                faction_id=row["faction_id"],
+                wormhole_class_id=row["wormhole_class_id"],
+                description=row["description"],
+                position=Position3D(
+                    x=row["position_x"], y=row["position_y"], z=row["position_z"]
+                ),
+            )
+            for row in self._connection.execute(
+                "SELECT r.*, l.name, l.description FROM regions r "
+                "JOIN region_translations l USING (region_id) "
+                "WHERE l.language=? ORDER BY r.region_id",
+                (selected,),
+            )
+        }
+
+    def solar_systems(
+        self, *, language: Language | None = None
+    ) -> dict[int, SolarSystemRecord]:
+        """Read localized solar systems keyed by their source IDs."""
+        selected = self._resolve_language(language)
+        self._require_dataset("mapSolarSystems", version=3)
+        return {
+            row["solar_system_id"]: SolarSystemRecord(
+                solar_system_id=row["solar_system_id"],
+                name=row["name"],
+                constellation_id=row["constellation_id"],
+                region_id=row["region_id"],
+                planet_ids=_ids(row["planet_ids"]),
+                stargate_ids=_ids(row["stargate_ids"]),
+                position=Position3D(
+                    x=row["position_x"], y=row["position_y"], z=row["position_z"]
+                ),
+                position_2d=(
+                    None
+                    if row["position_2d_x"] is None
+                    else Position2D(x=row["position_2d_x"], y=row["position_2d_y"])
+                ),
+                border=_optional_bool(row["border"]),
+                corridor=_optional_bool(row["corridor"]),
+                fringe=_optional_bool(row["fringe"]),
+                hub=_optional_bool(row["hub"]),
+                international=_optional_bool(row["international"]),
+                regional=_optional_bool(row["regional"]),
+                disallowed_anchor_categories=(
+                    None
+                    if row["disallowed_anchor_categories"] is None
+                    else _ids(row["disallowed_anchor_categories"])
+                ),
+                disallowed_anchor_groups=(
+                    None
+                    if row["disallowed_anchor_groups"] is None
+                    else _ids(row["disallowed_anchor_groups"])
+                ),
+                faction_id=row["faction_id"],
+                luminosity=row["luminosity"],
+                radius=row["radius"],
+                security_class=row["security_class"],
+                security_status=row["security_status"],
+                star_id=row["star_id"],
+                visual_effect=row["visual_effect"],
+                wormhole_class_id=row["wormhole_class_id"],
+            )
+            for row in self._connection.execute(
+                "SELECT s.*, l.name FROM solar_systems s "
+                "JOIN solar_system_translations l USING (solar_system_id) "
+                "WHERE l.language=? ORDER BY s.solar_system_id",
                 (selected,),
             )
         }

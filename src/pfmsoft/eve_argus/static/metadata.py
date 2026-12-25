@@ -8,7 +8,15 @@ from pfmsoft.eve_argus.static.models import SchemaComparison
 
 SUPPORTED_SDE_RELEASE_ID = "20261217T111834Z"
 SUPPORTED_SDE_BUILD_NUMBER = 3857798
-SUPPORTED_DATASETS = ("marketGroups", "types", "groups", "categories", "metaGroups")
+SUPPORTED_DATASETS = (
+    "marketGroups",
+    "types",
+    "groups",
+    "categories",
+    "metaGroups",
+    "mapRegions",
+    "mapSolarSystems",
+)
 
 
 def supported_schemas() -> dict[str, dict[str, object]]:

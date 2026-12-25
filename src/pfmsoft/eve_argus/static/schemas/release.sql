@@ -1,5 +1,5 @@
 PRAGMA foreign_keys = ON;
-PRAGMA user_version = 2;
+PRAGMA user_version = 3;
 
 CREATE TABLE release_metadata (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -99,6 +99,65 @@ CREATE TABLE meta_group_translations (
     name TEXT NOT NULL,
     description TEXT,
     PRIMARY KEY (meta_group_id, language)
+) STRICT;
+
+CREATE TABLE regions (
+    region_id INTEGER PRIMARY KEY,
+    constellation_ids TEXT NOT NULL CHECK (json_valid(constellation_ids) AND json_type(constellation_ids) = 'array'),
+    faction_id INTEGER,
+    nebula_id INTEGER NOT NULL,
+    position_x REAL NOT NULL,
+    position_y REAL NOT NULL,
+    position_z REAL NOT NULL,
+    wormhole_class_id INTEGER,
+    description_present INTEGER NOT NULL CHECK (description_present IN (0, 1))
+) STRICT;
+
+CREATE TABLE region_translations (
+    region_id INTEGER NOT NULL REFERENCES regions(region_id),
+    language TEXT NOT NULL
+        CHECK (language IN ('en', 'de', 'fr', 'ja', 'ru', 'zh', 'es', 'ko')),
+    name TEXT NOT NULL,
+    description TEXT,
+    PRIMARY KEY (region_id, language)
+) STRICT;
+
+CREATE TABLE solar_systems (
+    solar_system_id INTEGER PRIMARY KEY,
+    constellation_id INTEGER NOT NULL,
+    region_id INTEGER NOT NULL REFERENCES regions(region_id) DEFERRABLE INITIALLY DEFERRED,
+    border INTEGER CHECK (border IN (0, 1)),
+    corridor INTEGER CHECK (corridor IN (0, 1)),
+    disallowed_anchor_categories TEXT CHECK (disallowed_anchor_categories IS NULL OR (json_valid(disallowed_anchor_categories) AND json_type(disallowed_anchor_categories) = 'array')),
+    disallowed_anchor_groups TEXT CHECK (disallowed_anchor_groups IS NULL OR (json_valid(disallowed_anchor_groups) AND json_type(disallowed_anchor_groups) = 'array')),
+    faction_id INTEGER,
+    fringe INTEGER CHECK (fringe IN (0, 1)),
+    hub INTEGER CHECK (hub IN (0, 1)),
+    international INTEGER CHECK (international IN (0, 1)),
+    luminosity REAL,
+    planet_ids TEXT NOT NULL CHECK (json_valid(planet_ids) AND json_type(planet_ids) = 'array'),
+    position_x REAL NOT NULL,
+    position_y REAL NOT NULL,
+    position_z REAL NOT NULL,
+    position_2d_x REAL,
+    position_2d_y REAL,
+    radius REAL NOT NULL,
+    regional INTEGER CHECK (regional IN (0, 1)),
+    security_class TEXT,
+    security_status REAL NOT NULL,
+    star_id INTEGER,
+    stargate_ids TEXT NOT NULL CHECK (json_valid(stargate_ids) AND json_type(stargate_ids) = 'array'),
+    visual_effect TEXT,
+    wormhole_class_id INTEGER,
+    CHECK ((position_2d_x IS NULL) = (position_2d_y IS NULL))
+) STRICT;
+
+CREATE TABLE solar_system_translations (
+    solar_system_id INTEGER NOT NULL REFERENCES solar_systems(solar_system_id),
+    language TEXT NOT NULL
+        CHECK (language IN ('en', 'de', 'fr', 'ja', 'ru', 'zh', 'es', 'ko')),
+    name TEXT NOT NULL,
+    PRIMARY KEY (solar_system_id, language)
 ) STRICT;
 
 CREATE TABLE types (

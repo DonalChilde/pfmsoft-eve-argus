@@ -55,6 +55,67 @@ class MetaGroupRecord:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class Position2D:
+    """Two-dimensional source coordinates."""
+
+    x: float
+    y: float
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Position3D:
+    """Three-dimensional source coordinates."""
+
+    x: float
+    y: float
+    z: float
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RegionRecord:
+    """One localized source region with ordered constellation IDs."""
+
+    region_id: int
+    name: str
+    constellation_ids: tuple[int, ...]
+    nebula_id: int
+    position: Position3D
+    description: str | None = None
+    faction_id: int | None = None
+    wormhole_class_id: int | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SolarSystemRecord:
+    """One localized source solar system and its map metadata."""
+
+    solar_system_id: int
+    constellation_id: int
+    region_id: int
+    name: str
+    planet_ids: tuple[int, ...]
+    stargate_ids: tuple[int, ...]
+    position: Position3D
+    radius: float
+    security_status: float
+    border: bool | None = None
+    corridor: bool | None = None
+    disallowed_anchor_categories: tuple[int, ...] | None = None
+    disallowed_anchor_groups: tuple[int, ...] | None = None
+    faction_id: int | None = None
+    fringe: bool | None = None
+    hub: bool | None = None
+    international: bool | None = None
+    luminosity: float | None = None
+    position_2d: Position2D | None = None
+    regional: bool | None = None
+    security_class: str | None = None
+    star_id: int | None = None
+    visual_effect: str | None = None
+    wormhole_class_id: int | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class MarketGroupRecord:
     """One localized market-group source record."""
 

@@ -104,6 +104,29 @@ _INVENTORY_GROUP_COLUMNS = {
     "use_base_price": "useBasePrice",
 }
 _META_GROUP_COLUMNS = {"meta_group_id": "metaGroupID", "icon_id": "iconID"}
+_REGION_COLUMNS = {
+    "region_id": "regionID",
+    "faction_id": "factionID",
+    "nebula_id": "nebulaID",
+    "wormhole_class_id": "wormholeClassID",
+}
+_SOLAR_SYSTEM_COLUMNS = {
+    "solar_system_id": "solarSystemID",
+    "constellation_id": "constellationID",
+    "region_id": "regionID",
+    "border": "border",
+    "corridor": "corridor",
+    "faction_id": "factionID",
+    "fringe": "fringe",
+    "hub": "hub",
+    "international": "international",
+    "luminosity": "luminosity",
+    "radius": "radius",
+    "regional": "regional",
+    "security_status": "securityStatus",
+    "star_id": "starID",
+    "wormhole_class_id": "wormholeClassID",
+}
 _DATASETS = {
     "marketGroups": (
         "market_groups",
@@ -145,6 +168,28 @@ _DATASETS = {
         {"meta_group_id"},
         True,
     ),
+    "mapRegions": (
+        "regions",
+        "region_translations",
+        _REGION_COLUMNS,
+        "region_id",
+        {"region_id", "nebula_id"},
+        True,
+    ),
+    "mapSolarSystems": (
+        "solar_systems",
+        "solar_system_translations",
+        _SOLAR_SYSTEM_COLUMNS,
+        "solar_system_id",
+        {
+            "solar_system_id",
+            "constellation_id",
+            "region_id",
+            "radius",
+            "security_status",
+        },
+        False,
+    ),
 }
 _BOOLEANS = {
     "has_types",
@@ -155,8 +200,23 @@ _BOOLEANS = {
     "anchored",
     "fittable_non_singleton",
     "use_base_price",
+    "border",
+    "corridor",
+    "fringe",
+    "hub",
+    "international",
+    "regional",
 }
-_NUMBERS = {"base_price", "capacity", "mass", "packaged_volume", "radius", "volume"}
+_NUMBERS = {
+    "base_price",
+    "capacity",
+    "mass",
+    "packaged_volume",
+    "radius",
+    "volume",
+    "luminosity",
+    "security_status",
+}
 
 
 def _values(
@@ -205,6 +265,52 @@ def _translations(
     return dict(resolved)
 
 
+def _map_values(
+    record: Mapping[str, object], *, dataset: str
+) -> dict[str, int | float | str | None]:
+    result: dict[str, int | float | str | None] = {}
+    positions = [("position", "position", ("x", "y", "z"), True)]
+    arrays = [("constellationIDs", "constellation_ids", True)]
+    if dataset == "mapSolarSystems":
+        positions.append(("position2D", "position_2d", ("x", "y"), False))
+        arrays = [
+            ("planetIDs", "planet_ids", True),
+            ("stargateIDs", "stargate_ids", True),
+            ("disallowedAnchorCategories", "disallowed_anchor_categories", False),
+            ("disallowedAnchorGroups", "disallowed_anchor_groups", False),
+        ]
+        for source_key, column in (
+            ("securityClass", "security_class"),
+            ("visualEffect", "visual_effect"),
+        ):
+            value = record.get(source_key)
+            if value is not None and not isinstance(value, str):
+                raise ValueError(f"Invalid {dataset}.{source_key}: {value!r}")
+            result[column] = value
+    for source_key, prefix, dimensions, required in positions:
+        value = record.get(source_key)
+        if value is None and not required:
+            continue
+        if not isinstance(value, dict) or set(value) != set(dimensions):
+            raise ValueError(f"Invalid {dataset}.{source_key}: {value!r}")
+        for dimension in dimensions:
+            component = value[dimension]
+            if type(component) not in (int, float) or not math.isfinite(component):
+                raise ValueError(
+                    f"Invalid {dataset}.{source_key}.{dimension}: {component!r}"
+                )
+            result[f"{prefix}_{dimension}"] = float(component)
+    for source_key, column, required in arrays:
+        value = record.get(source_key)
+        if value is None and not required:
+            result[column] = None
+        elif isinstance(value, list) and all(type(item) is int for item in value):
+            result[column] = json.dumps(value, separators=(",", ":"))
+        else:
+            raise ValueError(f"Invalid {dataset}.{source_key}: {value!r}")
+    return result
+
+
 def _insert_dataset(
     connection: sqlite3.Connection,
     *,
@@ -246,6 +352,8 @@ def _insert_dataset(
         insert_values: dict[str, int | float | bool | str | None] = dict(values)
         if dataset == "metaGroups":
             insert_values["icon_suffix"] = suffix
+        if dataset in {"mapRegions", "mapSolarSystems"}:
+            insert_values.update(_map_values(record, dataset=dataset))
         connection.execute(
             f"INSERT INTO {table} ({', '.join(insert_values)}) "
             f"VALUES ({', '.join('?' for _ in insert_values)})",
@@ -391,7 +499,7 @@ def import_release(
                 ).hexdigest()
                 imported_at = timestamp()
                 connection.execute(
-                    "INSERT INTO release_metadata VALUES (1, ?, ?, ?, ?, ?, ?, 2, 1, ?)",
+                    "INSERT INTO release_metadata VALUES (1, ?, ?, ?, ?, ?, ?, 3, 1, ?)",
                     (
                         source.release_id,
                         source.build_number,
