@@ -1,7 +1,7 @@
 """Release-pinned market-history selection and active-type discovery."""
 
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 
 from pfmsoft.eve_link import EsiFailure, EveLink
@@ -17,9 +17,16 @@ from pfmsoft.eve_argus.eve_sde_msgspec.models import (
 from pfmsoft.eve_argus.helpers.market_groups import filter_type_ids_by_market_path
 from pfmsoft.eve_argus.helpers.type_materials import types_in_type_materials
 from pfmsoft.eve_argus.settings import EveArgusSettings
-from pfmsoft.eve_argus.static.derived_market_groups import DerivedMarketGroup
+from pfmsoft.eve_argus.static import open_static_snapshot
+from pfmsoft.eve_argus.static.derived_market_groups import (
+    DerivedMarketGroup,
+    argus_market_paths,
+)
 from pfmsoft.eve_argus.static.helpers import types_in_blueprint
+from pfmsoft.eve_argus.static.models import RegionRecord, TypeRecord
 from pfmsoft.eve_argus.static.snapshot import open_snapshot
+
+type SelectionType = TypesRecord | TypeRecord
 
 
 class SelectionMode(StrEnum):
@@ -62,8 +69,8 @@ class HistoryStaticSelection:
 
     release_id: str
     request: HistorySelectionRequest
-    regions: dict[int, MapRegionsRecord]
-    types: dict[int, TypesRecord]
+    regions: dict[int, MapRegionsRecord | RegionRecord]
+    types: dict[int, SelectionType]
     selected_ids: set[int]
     excluded_ids: set[int]
     unpublished_ids: set[int]
@@ -110,7 +117,7 @@ async def active_type_ids(
 def select_market_type_ids(
     *,
     market_groups: Mapping[int, DerivedMarketGroup],
-    types: Mapping[int, TypesRecord],
+    types: Mapping[int, SelectionType],
     include: set[int],
     exclude: set[int],
 ) -> set[int]:
@@ -129,15 +136,11 @@ def select_market_type_ids(
     published_ids = {key for key, record in types.items() if record.published is True}
     for type_id in published_ids:
         record = types[type_id]
-        if record.typeID != type_id:
+        if _type_id(record) != type_id:
             raise ValueError(f"Static type key {type_id} disagrees with record ID.")
-        if (
-            isinstance(record.marketGroupID, int)
-            and record.marketGroupID not in market_groups
-        ):
-            raise ValueError(
-                f"Missing market group {record.marketGroupID} for type {type_id}."
-            )
+        group_id = _market_group_id(record)
+        if isinstance(group_id, int) and group_id not in market_groups:
+            raise ValueError(f"Missing market group {group_id} for type {type_id}.")
     for group_id, group in market_groups.items():
         if (
             not group.path_ids
@@ -147,7 +150,10 @@ def select_market_type_ids(
         ):
             raise ValueError(f"Invalid market path for group {group_id}.")
         for type_id in group.type_ids:
-            if type_id in published_ids and types[type_id].marketGroupID != group_id:
+            if (
+                type_id in published_ids
+                and _market_group_id(types[type_id]) != group_id
+            ):
                 raise ValueError(
                     f"Market group {group_id} has an inconsistent reference to type {type_id}."
                 )
@@ -160,18 +166,18 @@ def select_market_type_ids(
 
 
 def validate_market_type_ids(
-    type_ids: Collection[int], *, types: Mapping[int, TypesRecord]
+    type_ids: Collection[int], *, types: Mapping[int, SelectionType]
 ) -> None:
     """Check that every requested type is published and market-listed."""
     unknown = sorted(type_id for type_id in type_ids if type_id not in types)
     known = [types[type_id] for type_id in type_ids if type_id in types]
     unpublished = sorted(
-        record.typeID for record in known if record.published is not True
+        _type_id(record) for record in known if record.published is not True
     )
     nonmarket = sorted(
-        record.typeID
+        _type_id(record)
         for record in known
-        if record.published is True and not isinstance(record.marketGroupID, int)
+        if record.published is True and not isinstance(_market_group_id(record), int)
     )
     problems = [
         f"{label} type IDs: {ids}"
@@ -188,14 +194,135 @@ def validate_market_type_ids(
         )
 
 
-def prepare_history_selection(
+def _type_id(record: SelectionType) -> int:
+    return record.type_id if isinstance(record, TypeRecord) else record.typeID
+
+
+def _market_group_id(record: SelectionType) -> object:
+    return (
+        record.market_group_id
+        if isinstance(record, TypeRecord)
+        else record.marketGroupID
+    )
+
+
+def _validate_regions(
+    request: HistorySelectionRequest,
+    regions: Mapping[int, MapRegionsRecord | RegionRecord],
+) -> None:
+    unknown_regions = set(request.region_ids) - regions.keys()
+    single_pair = (
+        request.mode is SelectionMode.EXPLICIT
+        and len(set(request.region_ids)) == 1
+        and len(request.type_ids) == 1
+    )
+    if unknown_regions and not single_pair:
+        raise HistorySelectionError(f"Unknown region IDs: {sorted(unknown_regions)}")
+
+
+def _prepare_argus_selection(
     settings: EveArgusSettings, *, request: HistorySelectionRequest
+) -> HistoryStaticSelection:
+    with open_static_snapshot(settings) as snapshot:
+        regions: dict[int, MapRegionsRecord | RegionRecord] = dict(snapshot.regions())
+        _validate_regions(request, regions)
+        types: dict[int, SelectionType] = dict(snapshot.types())
+        if request.mode is SelectionMode.VALIDATED:
+            validate_market_type_ids(request.type_ids, types=types)
+        selected_ids = set(request.type_ids)
+        excluded_ids: set[int] = set()
+        if (
+            request.mode in (SelectionMode.MARKET, SelectionMode.SCRAPMETAL)
+            or request.include
+            or request.exclude
+        ):
+            groups = argus_market_paths(snapshot)
+            members: dict[int, list[int]] = {}
+            for type_id, record in types.items():
+                group_id = _market_group_id(record)
+                if record.published is True and isinstance(group_id, int):
+                    members.setdefault(group_id, []).append(type_id)
+            groups = {
+                group_id: replace(
+                    group, type_ids=tuple(sorted(members.get(group_id, ())))
+                )
+                for group_id, group in groups.items()
+            }
+            try:
+                selected_ids = select_market_type_ids(
+                    market_groups=groups,
+                    types=types,
+                    include=set(request.include),
+                    exclude=set(request.exclude),
+                )
+            except ValueError as error:
+                raise HistorySelectionError(str(error)) from error
+            if request.exclude:
+                excluded_ids = filter_type_ids_by_market_path(
+                    groups, include=set(request.exclude)
+                )
+        unpublished_ids = {
+            type_id for type_id, record in types.items() if record.published is not True
+        }
+        market_ids = {
+            type_id
+            for type_id, record in types.items()
+            if isinstance(_market_group_id(record), int)
+        }
+        industry_ids: set[int] = set()
+        if request.mode is SelectionMode.INDUSTRY:
+            blueprints = snapshot.blueprints()
+            if not blueprints:
+                raise HistorySelectionError(
+                    "Static blueprints dataset must be populated."
+                )
+            for blueprint in blueprints.values():
+                industry_ids.add(blueprint.blueprint_type_id)
+                for activity in blueprint.activities.values():
+                    industry_ids.update(
+                        item.type_id for item in activity.materials or ()
+                    )
+                    industry_ids.update(
+                        item.type_id for item in activity.products or ()
+                    )
+        if request.mode is SelectionMode.SCRAPMETAL:
+            materials = snapshot.type_materials()
+            if not materials:
+                raise HistorySelectionError(
+                    "Static type materials dataset must be populated."
+                )
+            material_ids = set(materials)
+            material_ids.update(
+                material.material_type_id
+                for record in materials.values()
+                for material in record.materials
+            )
+            selected_ids &= material_ids
+        return HistoryStaticSelection(
+            release_id=snapshot.release_id,
+            request=request,
+            regions=regions,
+            types=types,
+            selected_ids=selected_ids,
+            excluded_ids=excluded_ids,
+            unpublished_ids=unpublished_ids,
+            market_ids=market_ids,
+            industry_ids=industry_ids,
+        )
+
+
+def prepare_history_selection(
+    settings: EveArgusSettings,
+    *,
+    request: HistorySelectionRequest,
+    argus_static: bool = False,
 ) -> HistoryStaticSelection:
     """Copy and validate selection inputs under one short-lived release lock.
 
     Explicit IDs are unrestricted; validated IDs must be published and
     market-listed. A single explicit pair may refer to an unknown region.
     No ESI requests are made, and the static lock is released before returning.
+    The opt-in Argus path does not acquire the legacy lock or fall back to Eve-SD.
 
     Raises:
         HistorySelectionError: If selection options or requested IDs are invalid.
@@ -214,25 +341,18 @@ def prepare_history_selection(
         raise HistorySelectionError(
             "Market-group filters cannot be combined with explicit type IDs."
         )
+    if argus_static:
+        return _prepare_argus_selection(settings, request=request)
     with open_snapshot(settings) as snapshot:
-        regions: dict[int, MapRegionsRecord] = {}
+        regions: dict[int, MapRegionsRecord | RegionRecord] = {}
         for key, record in snapshot.records(
             "mapRegions", converter=converters.mapRegions
         ):
             if key != record.regionID:
                 raise ValueError(f"Static region key {key!r} disagrees with record ID.")
             regions[record.regionID] = record
-        unknown_regions = set(request.region_ids) - regions.keys()
-        single_pair = (
-            request.mode is SelectionMode.EXPLICIT
-            and len(set(request.region_ids)) == 1
-            and len(request.type_ids) == 1
-        )
-        if unknown_regions and not single_pair:
-            raise HistorySelectionError(
-                f"Unknown region IDs: {sorted(unknown_regions)}"
-            )
-        types: dict[int, TypesRecord] = {}
+        _validate_regions(request, regions)
+        types: dict[int, SelectionType] = {}
         for key, record in snapshot.records("types", converter=converters.types):
             if key != record.typeID:
                 raise ValueError(f"Static type key {key!r} disagrees with record ID.")
@@ -266,7 +386,7 @@ def prepare_history_selection(
         market_ids = {
             type_id
             for type_id, record in types.items()
-            if isinstance(record.marketGroupID, int)
+            if isinstance(_market_group_id(record), int)
         }
         industry_ids: set[int] = set()
         if request.mode is SelectionMode.INDUSTRY:

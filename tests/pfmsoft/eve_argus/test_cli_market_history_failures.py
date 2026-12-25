@@ -19,6 +19,7 @@ from pfmsoft.eve_argus.fetch_esi import market_history_bulk as bulk
 from pfmsoft.eve_argus.fetch_esi.update import UpdateResult, UpdateStatus
 from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings
 from pfmsoft.eve_argus.static.derived_market_groups import DerivedMarketGroup
+from pfmsoft.eve_argus.static.models import TypeRecord
 
 
 @pytest.mark.parametrize("published", [True, False, None])
@@ -67,6 +68,21 @@ def test_failure_with_unspecified_publication_does_not_invent_status() -> None:
     )
     assert "Example (28368). Error Message: HTTP 404" in output.getvalue()
     assert "Not Published" not in output.getvalue()
+
+
+def test_failure_uses_argus_localized_type_name() -> None:
+    """Report a localized Argus type without changing failure semantics."""
+    output = StringIO()
+    report_market_history_failure(
+        messenger=Console(file=output, width=240),
+        region_label="Region (100)",
+        type_id=10,
+        type_record=TypeRecord(
+            type_id=10, group_id=1, name="Beispiel", published=False
+        ),
+        failure_message="HTTP 404",
+    )
+    assert "Beispiel (10), Not Published. Error Message: HTTP 404" in output.getvalue()
 
 
 @pytest.mark.parametrize(

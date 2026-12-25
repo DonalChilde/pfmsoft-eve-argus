@@ -30,9 +30,9 @@ The types-export, map-dataset, price-summary, history-summary, planetary
 operations, market-order file-selection, hub-trades, station-trades,
 corporation-blueprint, corporation-jobs and scrapmetal slices are complete.
 Format-6 imports also include industry activities, type materials and blueprints.
-Next migrate market-history selection, including every selection mode. Keep the
-legacy path available during migration. Commit verified steps and update this
-record.
+Market-history selection supports every mode on an opt-in Argus path. Inspect
+the remaining callers before selecting the next migration. Keep the legacy path
+available during migration. Commit verified steps and update this record.
 
 Inspect each remaining caller before choosing its dataset scope. Do not remove
 the old snapshot or its dynamic-resource coordination while callers still
@@ -125,6 +125,16 @@ This handoff requests continued development, not another investigation of that
 completion issue.
 
 ### Implementation progress
+
+**2026-12-25: market-history selection migrated behind an opt-in flag.** The
+CLI `fetch market-history --argus-static` and Python
+`prepare_history_selection(..., argus_static=True)` support explicit,
+validated, active, market, industry and scrapmetal modes. Selection is pinned to
+one Argus generation and closes its snapshot before discovery or fetching.
+Group filters include parent and empty groups. Industry selection includes
+blueprints, materials and products but not skills; scrapmetal selection uses
+fixed materials only. The legacy path remains the default. Missing Argus data
+is an error, not a fallback. Validation: 202 focused tests passed.
 
 **2026-12-25: blueprint dataset implemented.** Format-6 generations store the
 complete blueprint record, all six activity kinds, ordered materials, products,

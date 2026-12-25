@@ -49,6 +49,7 @@ from pfmsoft.eve_argus.fetch_esi import market_history_bulk as bulk
 from pfmsoft.eve_argus.fetch_esi.update import UpdateStatus
 from pfmsoft.eve_argus.models.market_hubs import MARKET_HUBS
 from pfmsoft.eve_argus.settings import EveArgusSettings
+from pfmsoft.eve_argus.static.models import RegionRecord
 
 logger = logging.getLogger(__name__)
 app = typer.Typer(no_args_is_help=True)
@@ -76,6 +77,7 @@ class HistoryFetchOptions:
     progress: ProgressStyle
     quiet: bool
     stale_after_days: int = 6
+    argus_static: bool = False
 
     @property
     def single_pair(self) -> bool:
@@ -187,6 +189,13 @@ def fetch_market_history(
         bool,
         typer.Option("--quiet", help="Suppress progress messages, but not errors."),
     ] = False,
+    argus_static: Annotated[
+        bool,
+        typer.Option(
+            "--argus-static",
+            help="Read the active Argus generation; never fall back to Eve-SD.",
+        ),
+    ] = False,
 ) -> None:
     """Fetch history using exactly one type-selection mode, region by region.
 
@@ -252,6 +261,7 @@ def fetch_market_history(
         progress=progress,
         quiet=quiet,
         stale_after_days=stale_after_days,
+        argus_static=argus_static,
     )
     settings = get_eve_argus_settings_from_context(ctx)
     try:
@@ -260,7 +270,14 @@ def fetch_market_history(
         raise typer.BadParameter(str(error), param_hint="--from") from error
     except HistorySelectionError as error:
         raise typer.BadParameter(str(error)) from error
-    except (OSError, sqlite3.Error, SdeError, ValueError) as error:
+    except (
+        OSError,
+        sqlite3.Error,
+        SdeError,
+        ValueError,
+        LookupError,
+        RuntimeError,
+    ) as error:
         logger.error("Market-history fetch failed: %s", error)
         Console(stderr=True).print(f"Error: {error}", markup=False)
         raise typer.Exit(code=1) from error
@@ -281,6 +298,7 @@ async def _fetch_market_history(
             include=frozenset(options.include),
             exclude=frozenset(options.exclude),
         ),
+        argus_static=options.argus_static,
     )
     live = options.progress is ProgressStyle.LIVE or (
         options.progress is ProgressStyle.AUTO and errors.is_terminal
@@ -295,7 +313,14 @@ async def _fetch_market_history(
         def report(event: SelectedMarketHistoryEvent) -> None:
             nonlocal progress, task_id, counts, completed, type_count
             region = static.regions.get(event.region_id)
-            label = f"{region.name.en if region is not None else 'Unknown region'} ({event.region_id})"
+            region_name = (
+                region.name
+                if isinstance(region, RegionRecord)
+                else region.name.en
+                if region is not None
+                else "Unknown region"
+            )
+            label = f"{region_name} ({event.region_id})"
             if isinstance(event, MarketHistoryDiscoveryStarted):
                 messenger.print(
                     f"Discovering active market types: {label}", markup=False

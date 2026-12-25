@@ -233,6 +233,137 @@ def test_python_selection_uses_one_release_without_cli(
     environment.fetch.assert_not_awaited()
 
 
+@pytest.mark.parametrize(
+    ("mode", "ids", "include", "exclude"),
+    [
+        ("explicit", {11, 99}, set(), set()),
+        ("validated", {10, 12}, set(), set()),
+        ("market", set(), {1}, {3}),
+        ("active", set(), {1}, {3}),
+        ("industry", set(), {1}, {3}),
+        ("scrapmetal", set(), {1}, {3}),
+    ],
+)
+def test_argus_history_selection_matches_legacy(
+    environment: Environment,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    ids: set[int],
+    include: set[int],
+    exclude: set[int],
+) -> None:
+    """All selection modes use one Argus release without legacy fallback."""
+    import asyncio
+
+    from pfmsoft.eve_argus.application.market_history_selection import (
+        HistorySelectionRequest,
+        SelectionMode,
+        prepare_history_selection,
+        resolve_history_region,
+    )
+    from pfmsoft.eve_argus.static import import_release
+    from pfmsoft.eve_argus.static.metadata import supported_schemas
+    from pfmsoft.eve_argus.static.snapshot import open_snapshot
+    from pfmsoft.eve_argus.static.source import SdeReleaseSource
+
+    request = HistorySelectionRequest(
+        region_ids=(100,),
+        mode=SelectionMode(mode),
+        type_ids=frozenset(ids),
+        include=frozenset(include),
+        exclude=frozenset(exclude),
+    )
+    legacy = prepare_history_selection(environment.settings, request=request)
+    with open_snapshot(environment.settings) as snapshot:
+        datasets = {
+            dataset: [
+                dict(record)
+                for _, record in snapshot.records(dataset, converter=lambda row: row)
+            ]
+            for dataset in ("types", "marketGroups", "mapRegions", "blueprints")
+        }
+    datasets["typeMaterials"] = [
+        {
+            "typeID": 10,
+            "materials": [{"materialTypeID": i, "quantity": 1} for i in (11, 12, 13)],
+        }
+    ]
+    datasets.update(
+        {
+            "categories": [
+                {"categoryID": 1, "name": {"en": "Category"}, "published": True}
+            ],
+            "groups": [{"groupID": 1, "categoryID": 1, "name": {"en": "Group"}}],
+            "metaGroups": [],
+            "mapSolarSystems": [],
+            "industryActivities": [],
+        }
+    )
+    assert isinstance(environment.settings, Mock)
+    environment.settings.language = "de"
+    datasets["mapRegions"][0]["name"] = {"en": "Example", "de": "Beispiel"}
+    source = Mock(spec=SdeReleaseSource)
+    source.release_id = "argus-release"
+    source.build_number = 1
+    source.tenant = "tranquility"
+    source.schema.side_effect = supported_schemas().__getitem__
+    source.records.side_effect = datasets.__getitem__
+    import_release(environment.settings, source=source)
+    monkeypatch.setattr(
+        selection, "open_snapshot", Mock(side_effect=AssertionError("legacy used"))
+    )
+    argus = prepare_history_selection(
+        environment.settings, request=request, argus_static=True
+    )
+    legacy_result = asyncio.run(
+        resolve_history_region(legacy, region_id=100, esi_link=Mock())
+    )
+    argus_result = asyncio.run(
+        resolve_history_region(argus, region_id=100, esi_link=Mock())
+    )
+    assert argus.release_id == "argus-release"
+    assert argus_result == legacy_result
+    assert argus.regions[100].name == "Beispiel"
+    if mode == "validated":
+        selection_file = environment.dynamic_path.parent / "selection.json"
+        selection_file.write_text(
+            json.dumps({"region_ids": [100], "type_ids": [10, 12]})
+        )
+        args = ["--from", str(selection_file)]
+    else:
+        args = {
+            "explicit": ["--type-id", "11", "--type-id", "99"],
+            "market": ["--market-types"],
+            "active": ["--active"],
+            "industry": ["--industry-types"],
+            "scrapmetal": ["--scrapmetal"],
+        }[mode]
+    if include:
+        args += ["--include", "1"]
+    if exclude:
+        args += ["--exclude", "3"]
+    result = invoke(environment, *args, "--argus-static")
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert "Beispiel" in result.output
+    environment.fetch.assert_awaited_once()
+    assert environment.fetch.await_args is not None
+    assert environment.fetch.await_args.kwargs["type_ids"] == argus_result.type_ids
+
+
+def test_argus_history_missing_catalog_never_falls_back(
+    environment: Environment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Missing Argus data fails before accessing the legacy source or network."""
+    legacy = Mock(side_effect=AssertionError("legacy used"))
+    monkeypatch.setattr(selection, "open_snapshot", legacy)
+    result = invoke(environment, "--industry-types", "--argus-static", "--quiet")
+    assert result.exit_code == 1
+    assert result.stderr
+    legacy.assert_not_called()
+    environment.manager.__aenter__.assert_not_awaited()
+    environment.fetch.assert_not_awaited()
+
+
 def test_python_active_selection_releases_static_lock_before_discovery(
     environment: Environment,
 ) -> None:
