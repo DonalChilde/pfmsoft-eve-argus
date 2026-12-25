@@ -41,7 +41,7 @@ from pfmsoft.eve_argus.static.derived_market_groups import (
     DerivedMarketGroup,
     resolve_market_path,
 )
-from pfmsoft.eve_argus.static.models import TypeRecord
+from pfmsoft.eve_argus.static.models import MarketGroupPath, TypeRecord
 
 SCHEMA_VERSION: Literal[2] = 2
 HISTORY_DAYS = 10
@@ -507,7 +507,8 @@ def calculate_history_metrics(
 
 
 def validate_market_group_ids(
-    market_groups: dict[int, DerivedMarketGroup], group_ids: Iterable[int]
+    market_groups: Mapping[int, DerivedMarketGroup | MarketGroupPath],
+    group_ids: Iterable[int],
 ) -> None:
     """Check that every filter ID is a known market group.
 
@@ -623,7 +624,7 @@ def station_market_path(
     *,
     type_id: int,
     types: Mapping[int, TypesRecord | TypeRecord],
-    market_groups: dict[int, DerivedMarketGroup],
+    market_groups: Mapping[int, DerivedMarketGroup | MarketGroupPath],
 ) -> tuple[int, tuple[int, ...], tuple[str, ...]] | None:
     """Validate static identity and return the type's market-group path.
 
@@ -761,7 +762,7 @@ def collect_station_trades(
     response: MarketOrdersResponse,
     orders: MarketOrdersDataset,
     types: Mapping[int, TypesRecord | TypeRecord],
-    market_groups: dict[int, DerivedMarketGroup],
+    market_groups: Mapping[int, DerivedMarketGroup | MarketGroupPath],
     history: RegionalHistory | None,
     options: StationTradesOptions,
     static_release_id: str,
@@ -774,7 +775,7 @@ def collect_station_trades(
         response: The selected regional order response.
         orders: Orders read for that response.
         types: Static types, including unpublished types.
-        market_groups: Static market groups.
+        market_groups: Native static paths or legacy derived market groups.
         history: The region's history window and records lookup, or None when
             the history database is unavailable.
         options: Fee, participation, and market-group filter settings.

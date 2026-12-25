@@ -38,7 +38,7 @@ from pfmsoft.eve_argus.reports.station_trades import (
     validate_order_snapshot,
 )
 from pfmsoft.eve_argus.static.derived_market_groups import DerivedMarketGroup
-from pfmsoft.eve_argus.static.models import TypeRecord
+from pfmsoft.eve_argus.static.models import MarketGroupPath, TypeRecord
 
 SCHEMA_VERSION: Literal[2] = 2
 MAX_SNAPSHOT_SPREAD_SECONDS = 30 * 60
@@ -638,7 +638,7 @@ def collect_hub_trades(
     source: HubStationBooks,
     destinations: Sequence[HubStationBooks],
     types: Mapping[int, TypesRecord | TypeRecord],
-    market_groups: dict[int, DerivedMarketGroup],
+    market_groups: Mapping[int, DerivedMarketGroup | MarketGroupPath],
     options: HubTradesOptions,
     static_release_id: str,
     generated_at: Instant,
@@ -649,7 +649,7 @@ def collect_hub_trades(
         source: The source hub's station books, whose sell orders are bought.
         destinations: Other hubs' station books, whose buy orders are sold into.
         types: Static types, including unpublished types.
-        market_groups: Static market groups.
+        market_groups: Native static paths or legacy derived market groups.
         options: Cost settings and market-group filters.
         static_release_id: Release from which the static inputs were read.
         generated_at: Report generation time.

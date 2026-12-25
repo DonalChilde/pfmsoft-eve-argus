@@ -24,7 +24,6 @@ from pfmsoft.eve_argus.reports.hub_trades import (
 from pfmsoft.eve_argus.reports.station_trades import validate_market_group_ids
 from pfmsoft.eve_argus.settings import EveArgusSettings
 from pfmsoft.eve_argus.static import open_static_snapshot
-from pfmsoft.eve_argus.static.market_paths import argus_market_paths
 from pfmsoft.eve_argus.static.snapshot import open_snapshot
 
 
@@ -86,7 +85,7 @@ def collect_hub_trade_reports(
             )
             argus = stack.enter_context(open_static_snapshot(settings))
             legacy = None
-            market_groups = argus_market_paths(argus)
+            market_groups = argus.market_group_paths()
             release_id = argus.release_id
         else:
             legacy = stack.enter_context(open_snapshot(settings))

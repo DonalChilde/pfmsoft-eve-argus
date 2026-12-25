@@ -54,9 +54,9 @@ their derived-group interface, and the legacy snapshot retains its locking.
 Snapshots provide a batch `market_group_paths()` query for all or selected
 groups. The temporary report adapter uses it; migrate reports to the public
 snapshot paths before removing that adapter.
-History summaries, price summaries, planetary operations, corporation jobs and
-corporation blueprints pass native market paths directly on the Argus path.
-Their legacy inputs remain supported.
+History summaries, price summaries, planetary operations, corporation jobs,
+corporation blueprints, station trades and hub trades pass native market paths
+directly on the Argus path. Their legacy inputs remain supported.
 
 When an app update changes a supported schema, download and import a compatible
 Eve-SD release. The packaged baseline determines import compatibility; an older
