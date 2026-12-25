@@ -14,6 +14,11 @@ Recent completed steps include:
 
 | Commit | Completed step |
 | --- | --- |
+| `334946c` | Preserve both import and temporary-source cleanup errors |
+| `8192b31` | Verify downloaded-source upgrade recovery |
+| `db28837` | Download and import through an isolated temporary source |
+| `ea8abe3` | Clarify legacy and Argus lifecycle command help |
+| `e3db928` | Use Argus records for history failure messages |
 | `2adcee1` | Share history selection's blueprint and material candidate logic |
 | `a482770` | Normalize legacy history-selection regions |
 | `440ac52` | Normalize legacy history-selection types |
@@ -93,7 +98,7 @@ types, regions, blueprints and materials, and shares candidate extraction
 between sources. It still validates legacy cached group memberships and uses
 them for selection; preserve that behavior until the coordinated cutover.
 
-The maintained suite passed 1,585 tests after the record normalization work.
+The maintained suite passed 1,600 tests after the isolated download work.
 It excludes
 `tests/test_market_order_summary_performance_proof.py`, whose historical proof
 module is absent. Project-wide Ruff reports 28 existing issues in unrelated
@@ -110,9 +115,15 @@ published-type memberships in batches; their output formats are unchanged.
 An integration test imports three local Eve-SD releases through a separate
 source database: an incompatible schema leaves the active generation usable,
 and a later compatible release imports without altering the retained generation.
-The README documents preparing this separate source. Keep legacy coordination
-and the legacy default until the remaining callers and lifecycle commands are
-cut over.
+`static import --download --offline` also downloads through an isolated
+temporary Eve-SD source using the configured tenant. It closes the source and
+removes the temporary database after normal completion or handled failure. A
+hard interruption may leave temporary files. Source-acquisition failures
+precede import reports; cleanup failures after publication identify the active
+generation. If import and cleanup both fail, the CLI reports both errors.
+The README documents both source workflows. Keep legacy
+coordination and the legacy default until the remaining callers and lifecycle
+commands are cut over.
 
 Market-group paths belong in the Argus static release: derive them during
 import and query the stored data. Published memberships come from the types
@@ -542,8 +553,9 @@ retained generation, including an explicit rollback target. Both require
 `static generations`, `state` and `import-reports` inspect catalog state without
 initializing missing storage. `static supported` exposes packaged release/build
 metadata without a database. These commands preserve the old static lifecycle
-commands until caller migration is complete. No source download or sync occurs
-in the new import command.
+commands until caller migration is complete. At this stage, the import command
+did not download or sync a source; the later `--download` option supersedes
+that limitation.
 
 CLI validation: 72 targeted tests passed, including the new commands, old
 static CLI, bootstrap and importer tests. Targeted lint and type checks passed.
