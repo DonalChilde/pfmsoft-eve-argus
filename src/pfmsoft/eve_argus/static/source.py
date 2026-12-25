@@ -11,6 +11,7 @@ from pfmsoft.eve_sd.errors import DatasetNotFoundError
 from pfmsoft.eve_sd.models import DownloadProgress
 
 from pfmsoft.eve_argus.static.release_source import (
+    ReleaseSource,
     SourceDatasetNotFoundError,
     SourceProgress,
     SourceProgressCallback,
@@ -94,7 +95,7 @@ class SdeReleaseSource:
 @contextmanager
 def open_release_source(
     database: Path, *, release: str | None = None
-) -> Generator[SdeReleaseSource]:
+) -> Generator[ReleaseSource]:
     """Own an existing source connection and pin the current or selected release.
 
     No download, source import or release switch is performed. Eve-SD opens the
@@ -121,7 +122,7 @@ def temporary_release_source(
     tenant: str,
     source: Path | SdeClient,
     progress: SourceProgressCallback | None = None,
-) -> Generator[SdeReleaseSource]:
+) -> Generator[ReleaseSource]:
     """Prepare an isolated Eve-SD source and remove it after the context closes.
 
     The caller owns the source client, if provided. Failures before yielding do
