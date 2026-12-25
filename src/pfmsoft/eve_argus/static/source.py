@@ -7,9 +7,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from pfmsoft.eve_sd import SdeClient, SdeDatabase
+from pfmsoft.eve_sd.errors import DatasetNotFoundError
 from pfmsoft.eve_sd.models import DownloadProgress
 
-from pfmsoft.eve_argus.static.release_source import SourceProgress
+from pfmsoft.eve_argus.static.release_source import (
+    SourceDatasetNotFoundError,
+    SourceProgress,
+)
 
 _PAGE_SIZE = 500
 type ProgressCallback = Callable[[SourceProgress], None]
@@ -59,16 +63,26 @@ class SdeReleaseSource:
     def schema(self, dataset: str) -> dict[str, object]:
         """Read the retained official schema for the pinned release."""
         self._check()
-        return self._database.get_schema(dataset, release=self.release_id)
+        try:
+            return self._database.get_schema(dataset, release=self.release_id)
+        except DatasetNotFoundError as error:
+            raise SourceDatasetNotFoundError(
+                f"Dataset {dataset!r} is unavailable in the Eve-SD source."
+            ) from error
 
     def records(self, dataset: str) -> Generator[Mapping[str, object]]:
         """Yield unconverted records in bounded pages, including unpublished types."""
         offset = 0
         while True:
             self._check()
-            page = self._database.get_paged_records(
-                dataset, release=self.release_id, limit=_PAGE_SIZE, offset=offset
-            )
+            try:
+                page = self._database.get_paged_records(
+                    dataset, release=self.release_id, limit=_PAGE_SIZE, offset=offset
+                )
+            except DatasetNotFoundError as error:
+                raise SourceDatasetNotFoundError(
+                    f"Dataset {dataset!r} is unavailable in the Eve-SD source."
+                ) from error
             for _, record in page:
                 self._check()
                 yield record

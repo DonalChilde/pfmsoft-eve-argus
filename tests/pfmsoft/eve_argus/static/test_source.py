@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, Mock, call, patch
 
 import pytest
 from pfmsoft.eve_sd import SdeClient, SdeDatabase
+from pfmsoft.eve_sd.errors import DatasetNotFoundError
 
 from pfmsoft.eve_argus.static.source import (
     open_release_source,
@@ -108,6 +109,32 @@ def test_selected_release_and_source_failure(tmp_path: Path) -> None:
     database.get_release.assert_called_once_with("older")
     database.get_schema.assert_called_once_with("types", release="older")
     database.__exit__.assert_called_once()
+
+
+@pytest.mark.parametrize("read_kind", ["schema", "records"])
+def test_source_normalizes_missing_dataset_errors(
+    tmp_path: Path, read_kind: str
+) -> None:
+    """Translate Eve-SD missing-dataset errors to the neutral source contract."""
+    from pfmsoft.eve_argus.static import SourceDatasetNotFoundError
+
+    database = MagicMock(spec=SdeDatabase)
+    database.__enter__.return_value = database
+    database.tenant = "tranquility"
+    database.get_release.return_value = SimpleNamespace(
+        release_id="release", build_number=123
+    )
+    database.get_schema.side_effect = DatasetNotFoundError("schema is missing")
+    database.get_paged_records.side_effect = DatasetNotFoundError("records missing")
+    with patch(
+        "pfmsoft.eve_argus.static.source.SdeDatabase.open", return_value=database
+    ):
+        with open_release_source(tmp_path / "source.sqlite") as source:
+            with pytest.raises(SourceDatasetNotFoundError, match="types"):
+                if read_kind == "schema":
+                    source.schema("types")
+                else:
+                    list(source.records("types"))
 
 
 def test_temporary_source_closes_and_removes_storage_after_caller_error(
