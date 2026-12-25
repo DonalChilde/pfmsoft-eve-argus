@@ -3,6 +3,7 @@
 import logging
 import sqlite3
 from collections.abc import Callable, Iterable, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from unittest.mock import Mock
@@ -153,6 +154,52 @@ assert not (settings.argus_dynamic_database.parent / "cache").exists()
 """,
         str(tmp_path),
     )
+
+
+def test_owned_source_import_closes_context_and_publishes(tmp_path: Path) -> None:
+    """Own and close the supplied source while retaining the imported generation."""
+    from collections.abc import Generator
+
+    from pfmsoft.eve_argus.static import import_from_source
+
+    events: list[str] = []
+
+    @contextmanager
+    def source() -> Generator[Source]:
+        events.append("opened")
+        try:
+            yield Source()
+        finally:
+            events.append("closed")
+
+    settings = get_settings(tmp_path)
+    imported = import_from_source(settings, source=source())
+    assert events == ["opened", "closed"]
+    with open_static_snapshot(settings) as snapshot:
+        assert snapshot.generation_id == imported.generation_id
+        assert snapshot.type(34).name == "Mineral"
+
+
+def test_owned_source_import_does_not_allow_suppressed_failures(tmp_path: Path) -> None:
+    """A source context cannot turn a failed import into a successful result."""
+    from collections.abc import Generator
+
+    from pfmsoft.eve_argus.static import import_from_source
+
+    candidate = Source(release_id="invalid")
+    candidate.schemas["types"]["$comment"] = "Unsupported"
+
+    @contextmanager
+    def source() -> Generator[Source]:
+        try:
+            yield candidate
+        except ValueError:
+            pass
+
+    settings = get_settings(tmp_path)
+    with pytest.raises(ValueError, match="Unsupported static schemas.*types"):
+        import_from_source(settings, source=source())
+    assert list_import_reports(settings)[0].status == "failed"
 
 
 def test_imports_linked_type_datasets_and_localized_fields(tmp_path: Path) -> None:

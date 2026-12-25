@@ -6,6 +6,7 @@ import logging
 import math
 import sqlite3
 from collections.abc import Iterable, Mapping
+from contextlib import AbstractContextManager
 from typing import Protocol, cast
 from uuid import uuid4
 
@@ -32,6 +33,17 @@ from pfmsoft.eve_argus.static.models import LANGUAGES, TranslationFallback
 from pfmsoft.eve_argus.static.settings import validate_tenant
 
 logger = logging.getLogger(__name__)
+
+_SOURCE_ERRORS = (
+    OSError,
+    sqlite3.Error,
+    SdeError,
+    ValueError,
+    TypeError,
+    LookupError,
+    RuntimeError,
+    OverflowError,
+)
 
 
 def _log_fallback_summary(
@@ -817,3 +829,39 @@ def import_release(
             source_hash=source_hash,
             database=final,
         )
+
+
+def import_from_source(
+    settings: EveArgusSettings, *, source: AbstractContextManager[ReleaseSource]
+) -> ImportedRelease:
+    """Own a source context while importing one generation offline.
+
+    Stop database users before importing and restart them afterwards. A failure
+    before publication leaves the previous generation active. If source cleanup
+    fails after publication, the error identifies the generation it activated.
+    """
+    result: ImportedRelease | None = None
+    import_error: Exception | None = None
+    try:
+        with source as selected:
+            try:
+                result = import_release(settings, source=selected)
+            except _SOURCE_ERRORS as error:
+                import_error = error
+                raise
+            return result
+    except _SOURCE_ERRORS as error:
+        if result is not None:
+            raise RuntimeError(
+                f"Generation {result.generation_id} was made active, but source "
+                f"cleanup failed: {error}"
+            ) from error
+        if import_error is not None and error is not import_error:
+            raise RuntimeError(
+                f"Static import failed: {import_error}. "
+                f"Source cleanup also failed: {error}"
+            ) from error
+        raise
+    if import_error is not None:
+        raise import_error
+    raise RuntimeError("The source closed before importing a generation.")

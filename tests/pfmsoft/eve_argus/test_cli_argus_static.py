@@ -375,6 +375,39 @@ def test_download_import_reports_activation_if_source_cleanup_fails(
     assert result.stdout == ""
 
 
+def test_existing_source_import_reports_activation_if_cleanup_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Report the active generation if closing an existing source fails."""
+    from collections.abc import Generator
+
+    from pfmsoft.eve_argus.static import active_generation
+
+    @contextmanager
+    def failed_cleanup(
+        _database: Path, *, release: str | None
+    ) -> Generator[SdeReleaseSource]:
+        yield _source()
+        raise OSError("source close failed")
+
+    settings = get_settings(tmp_path / "application")
+    source_path = tmp_path / "source.sqlite"
+    source_path.touch()
+    monkeypatch.setattr(
+        "pfmsoft.eve_argus.cli.static.open_release_source", failed_cleanup
+    )
+    result = CliRunner().invoke(
+        app,
+        ["static", "import", "--from", str(source_path), "--offline"],
+        obj={SETTINGS_KEY: settings},
+    )
+    assert result.exit_code == 1
+    assert active_generation(settings).generation_id in result.stderr
+    assert "active" in result.stderr.lower()
+    assert "source close failed" in result.stderr
+    assert result.stdout == ""
+
+
 def test_download_import_reports_import_and_cleanup_failures(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -967,7 +1000,7 @@ def test_schema_preflight_never_imports_or_initializes(
             "pfmsoft.eve_argus.cli.static.open_release_source",
             return_value=nullcontext(source),
         ),
-        patch("pfmsoft.eve_argus.cli.static.import_release") as imported,
+        patch("pfmsoft.eve_argus.static.importer.import_release") as imported,
     ):
         result = CliRunner().invoke(
             app,
@@ -1032,7 +1065,7 @@ def test_schema_preflight_can_compare_active_generation(
             "pfmsoft.eve_argus.cli.static.open_release_source",
             return_value=nullcontext(source),
         ),
-        patch("pfmsoft.eve_argus.cli.static.import_release") as imported,
+        patch("pfmsoft.eve_argus.static.importer.import_release") as imported,
     ):
         result = CliRunner().invoke(
             app,

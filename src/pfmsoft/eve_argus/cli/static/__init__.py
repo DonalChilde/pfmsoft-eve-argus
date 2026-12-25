@@ -17,11 +17,11 @@ from pfmsoft.eve_argus.static import (
     SUPPORTED_DATASETS,
     SUPPORTED_SDE_BUILD_NUMBER,
     SUPPORTED_SDE_RELEASE_ID,
-    ImportedRelease,
+    ReleaseSource,
     active_generation,
     check_active_schema,
     check_source_schema,
-    import_release,
+    import_from_source,
     import_report,
     import_report_summary,
     initialize_storage,
@@ -312,6 +312,17 @@ def _require_offline(offline: bool) -> None:
     )
 
 
+@contextmanager
+def _download_import_source(tenant: str) -> Generator[ReleaseSource]:
+    with (
+        release_source(tenant, directory=None) as downloaded,
+        temporary_release_source(
+            tenant=tenant, source=downloaded, progress=show_download_progress
+        ) as selected,
+    ):
+        yield selected
+
+
 @app.command("import")
 def import_static(
     ctx: typer.Context,
@@ -341,46 +352,15 @@ def import_static(
         settings = get_eve_argus_settings_from_context(ctx)
         if download:
             tenant = settings.eve_link_settings.eve_sd_settings.default_tenant
-            result: ImportedRelease | None = None
-            import_error: Exception | None = None
-            try:
-                with (
-                    release_source(tenant, directory=None) as downloaded,
-                    temporary_release_source(
-                        tenant=tenant,
-                        source=downloaded,
-                        progress=show_download_progress,
-                    ) as selected,
-                ):
-                    try:
-                        result = import_release(settings, source=selected)
-                    except _STATIC_ERRORS as error:
-                        import_error = error
-                        raise
-            except _STATIC_ERRORS as error:
-                if result is not None:
-                    raise RuntimeError(
-                        f"Generation {result.generation_id} is active, but source "
-                        f"cleanup failed: {error}"
-                    ) from error
-                if import_error is not None and error is not import_error:
-                    raise RuntimeError(
-                        f"Static import failed: {import_error}. "
-                        f"Source cleanup also failed: {error}"
-                    ) from error
-                raise
-            if result is None:
-                if import_error is not None:
-                    raise import_error
-                raise RuntimeError("The source closed before importing a generation.")
+            selected = _download_import_source(tenant)
         else:
             database = (
                 settings.eve_link_settings.eve_sd_settings.sde_database_file
                 if source is None
                 else source
             )
-            with open_release_source(database, release=release) as selected:
-                result = import_release(settings, source=selected)
+            selected = open_release_source(database, release=release)
+        result = import_from_source(settings, source=selected)
         write_json(result, indent=indent)
 
 

@@ -79,6 +79,9 @@ The Python offline import API is `import_release(settings, source=source)` in
 for the source. The application must be stopped during import and restarted
 afterwards. Import stages and verifies a release database before registering
 it, completing its report and selecting it in one catalog transaction.
+Alternatively, pass a source context to
+`import_from_source(settings, source=context)`. It enters and closes the
+context and reports whether a cleanup failure occurred after publication.
 Publication requires the staging and release directories to be on the same
 filesystem and support hard links. It never replaces an existing release file.
 
@@ -183,8 +186,8 @@ When an app update changes a supported schema, download a compatible Eve-SD
 release and import it. Use `--download` to acquire the latest release, or use
 an existing Eve-SD database. A successful import retains the old Argus
 generation. A failed import keeps the previous generation selected.
-If source cleanup fails after publication, the command reports the newly
-active generation rather than claiming the import was rolled back.
+If source cleanup fails after publication, the command identifies the
+generation it activated rather than claiming the import was rolled back.
 If import and cleanup both fail, it reports both errors.
 If that generation is incompatible with the current app, its records remain
 unavailable until a compatible import succeeds.

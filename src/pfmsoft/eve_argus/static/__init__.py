@@ -19,7 +19,11 @@ from pfmsoft.eve_argus.static.catalog import (
     rollback_release,
     select_release,
 )
-from pfmsoft.eve_argus.static.importer import ReleaseSource, import_release
+from pfmsoft.eve_argus.static.importer import (
+    ReleaseSource,
+    import_from_source,
+    import_release,
+)
 from pfmsoft.eve_argus.static.metadata import (
     SUPPORTED_DATASETS,
     SUPPORTED_SDE_BUILD_NUMBER,
@@ -113,6 +117,7 @@ __all__ = [
     "active_generation",
     "check_active_schema",
     "check_source_schema",
+    "import_from_source",
     "import_release",
     "import_report",
     "import_report_summary",
