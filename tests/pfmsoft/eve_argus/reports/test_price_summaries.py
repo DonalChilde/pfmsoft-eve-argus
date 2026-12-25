@@ -393,26 +393,32 @@ def test_price_summaries_argus_static_reads_localized_generation(
 
 
 def test_argus_price_summaries_match_legacy_results(
-    argus_environment: Environment,
+    argus_environment: Environment, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Preserve price calculations and scope behavior for equivalent inputs."""
     from dataclasses import replace
 
-    from pfmsoft.eve_argus.application.price_summaries import (
-        collect_regional_price_summaries,
-    )
+    from pfmsoft.eve_argus.application import price_summaries as operation
 
     hub = MARKET_HUBS[0]
     assert isinstance(argus_environment.settings, Mock)
     argus_environment.settings.configure_mock(language="en")
     generated_at = Instant.parse_iso("2026-10-19T00:00:00Z")
-    legacy = collect_regional_price_summaries(
+    collector = Mock(wraps=operation.collect_price_summaries)
+    monkeypatch.setattr(operation, "collect_price_summaries", collector)
+    legacy = operation.collect_regional_price_summaries(
         argus_environment.settings,
         region_ids=(hub.region_id,),
         system_ids=(hub.system_id,),
         generated_at=generated_at,
     )
-    argus = collect_regional_price_summaries(
+    assert collector.call_count
+    assert all(
+        isinstance(path, tuple)
+        for call in collector.call_args_list
+        for path in call.kwargs["market_groups"].values()
+    )
+    argus = operation.collect_regional_price_summaries(
         argus_environment.settings,
         region_ids=(hub.region_id,),
         system_ids=(hub.system_id,),

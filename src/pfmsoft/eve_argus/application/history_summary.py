@@ -166,7 +166,7 @@ def collect_history_summaries(
                 record.typeID: record
                 for _, record in legacy.records("types", converter=converters.types)
             }
-            market_groups = legacy.market_groups()
+            market_groups = legacy.market_group_paths()
         reports: list[HistorySummaryReport] = []
         for region_id in selected:
             region_name = regions[region_id]

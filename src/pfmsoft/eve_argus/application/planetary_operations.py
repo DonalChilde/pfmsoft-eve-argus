@@ -93,7 +93,7 @@ def collect_planetary_operations(
                 record.typeID: record
                 for _, record in legacy.records("types", converter=converters.types)
             }
-            groups = legacy.market_groups()
+            groups = legacy.market_group_paths()
             release_id = legacy.release_id
         jita, forge = (
             collect_price_summaries(

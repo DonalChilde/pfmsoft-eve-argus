@@ -360,20 +360,26 @@ def test_argus_history_matches_legacy_and_does_not_hold_dynamic_lock(
     """Keep summary metrics without the legacy lock or derived-group adapter."""
     from dataclasses import replace
 
-    from pfmsoft.eve_argus.application.history_summary import (
-        HistorySummaryEvent,
-        collect_history_summaries,
-    )
+    from pfmsoft.eve_argus.application import history_summary as operation
+    from pfmsoft.eve_argus.application.history_summary import HistorySummaryEvent
 
     assert isinstance(argus_environment.settings, Mock)
     argus_environment.settings.configure_mock(language="en")
     generated_at = Instant.parse_iso("2026-11-02T18:00:00Z")
-    legacy = collect_history_summaries(
+    collector = Mock(wraps=operation.collect_history_summary_report)
+    monkeypatch.setattr(operation, "collect_history_summary_report", collector)
+    legacy = operation.collect_history_summaries(
         argus_environment.settings,
         region_ids=(REGION_ID,),
         period_days=3,
         start_date="2026-10-20",
         generated_at=generated_at,
+    )
+    assert collector.call_count
+    assert all(
+        isinstance(path, tuple)
+        for call in collector.call_args_list
+        for path in call.kwargs["market_groups"].values()
     )
     events: list[HistorySummaryEvent] = []
 
@@ -387,7 +393,7 @@ def test_argus_history_matches_legacy_and_does_not_hold_dynamic_lock(
             connection.rollback()
         events.append(event)
 
-    argus = collect_history_summaries(
+    argus = operation.collect_history_summaries(
         argus_environment.settings,
         region_ids=(REGION_ID,),
         period_days=3,

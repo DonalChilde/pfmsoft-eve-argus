@@ -96,6 +96,7 @@ def test_standalone_report_uses_latest_orders_and_keeps_scope_separate(
         for type_id, material in catalog.items()
     ]
     snapshot.market_groups.return_value = {}
+    snapshot.market_group_paths.return_value = {}
 
     def static_context(_settings: EveArgusSettings) -> nullcontext[Mock]:
         return nullcontext(snapshot)
@@ -112,6 +113,7 @@ def test_standalone_report_uses_latest_orders_and_keeps_scope_separate(
     context = {SETTINGS_KEY: settings}
     result = runner.invoke(app, arguments, obj=context)
     assert result.exit_code == 0, (result.output, result.exception)
+    snapshot.market_group_paths.assert_called_once()
     assert "stale" in result.output
     assert "No priced The Forge history" in result.output
     assert "Open" not in result.output
