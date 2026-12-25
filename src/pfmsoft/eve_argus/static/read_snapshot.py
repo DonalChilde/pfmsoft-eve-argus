@@ -48,12 +48,28 @@ def _ids(value: str) -> tuple[int, ...]:
     return tuple(result)
 
 
+def _localized_name(row: sqlite3.Row, *, key: str) -> str:
+    value = row["name"]
+    if not isinstance(value, str):
+        raise ValueError(f"Missing static name translation for {key} {row[key]}")
+    return value
+
+
+def _localized_description(row: sqlite3.Row, *, key: str) -> str | None:
+    value = row["description"]
+    if (value is not None and not isinstance(value, str)) or (
+        (value is not None) != bool(row["description_present"])
+    ):
+        raise ValueError(f"Invalid static description translation for {key} {row[key]}")
+    return value
+
+
 def _type_record(row: sqlite3.Row) -> TypeRecord:
     return TypeRecord(
         type_id=row["type_id"],
         group_id=row["group_id"],
-        name=row["name"],
-        description=row["description"],
+        name=_localized_name(row, key="type_id"),
+        description=_localized_description(row, key="type_id"),
         base_price=row["base_price"],
         capacity=row["capacity"],
         faction_id=row["faction_id"],
@@ -88,8 +104,8 @@ def _group_record(row: sqlite3.Row) -> MarketGroupRecord:
         parent_group_id=row["parent_group_id"],
         has_types=bool(row["has_types"]),
         icon_id=row["icon_id"],
-        name=row["name"],
-        description=row["description"],
+        name=_localized_name(row, key="market_group_id"),
+        description=_localized_description(row, key="market_group_id"),
     )
 
 
@@ -143,14 +159,15 @@ class ArgusSnapshot:
         return {
             row["category_id"]: CategoryRecord(
                 category_id=row["category_id"],
-                name=row["name"],
+                name=_localized_name(row, key="category_id"),
                 icon_id=row["icon_id"],
                 published=bool(row["published"]),
             )
             for row in self._connection.execute(
                 "SELECT c.*, l.name FROM categories c "
-                "JOIN category_translations l USING (category_id) "
-                "WHERE l.language=? ORDER BY c.category_id",
+                "LEFT JOIN category_translations l "
+                "ON l.category_id=c.category_id AND l.language=? "
+                "ORDER BY c.category_id",
                 (selected,),
             )
         }
@@ -279,7 +296,7 @@ class ArgusSnapshot:
             row["group_id"]: GroupRecord(
                 group_id=row["group_id"],
                 category_id=row["category_id"],
-                name=row["name"],
+                name=_localized_name(row, key="group_id"),
                 icon_id=row["icon_id"],
                 anchorable=_optional_bool(row["anchorable"]),
                 anchored=_optional_bool(row["anchored"]),
@@ -289,8 +306,9 @@ class ArgusSnapshot:
             )
             for row in self._connection.execute(
                 "SELECT g.*, l.name FROM groups g "
-                "JOIN group_translations l USING (group_id) "
-                "WHERE l.language=? ORDER BY g.group_id",
+                "LEFT JOIN group_translations l "
+                "ON l.group_id=g.group_id AND l.language=? "
+                "ORDER BY g.group_id",
                 (selected,),
             )
         }
@@ -304,8 +322,8 @@ class ArgusSnapshot:
         return {
             row["meta_group_id"]: MetaGroupRecord(
                 meta_group_id=row["meta_group_id"],
-                name=row["name"],
-                description=row["description"],
+                name=_localized_name(row, key="meta_group_id"),
+                description=_localized_description(row, key="meta_group_id"),
                 icon_id=row["icon_id"],
                 icon_suffix=row["icon_suffix"],
                 color=(
@@ -318,8 +336,9 @@ class ArgusSnapshot:
             )
             for row in self._connection.execute(
                 "SELECT g.*, l.name, l.description FROM meta_groups g "
-                "JOIN meta_group_translations l USING (meta_group_id) "
-                "WHERE l.language=? ORDER BY g.meta_group_id",
+                "LEFT JOIN meta_group_translations l "
+                "ON l.meta_group_id=g.meta_group_id AND l.language=? "
+                "ORDER BY g.meta_group_id",
                 (selected,),
             )
         }
@@ -331,20 +350,21 @@ class ArgusSnapshot:
         return {
             row["region_id"]: RegionRecord(
                 region_id=row["region_id"],
-                name=row["name"],
+                name=_localized_name(row, key="region_id"),
                 constellation_ids=_ids(row["constellation_ids"]),
                 nebula_id=row["nebula_id"],
                 faction_id=row["faction_id"],
                 wormhole_class_id=row["wormhole_class_id"],
-                description=row["description"],
+                description=_localized_description(row, key="region_id"),
                 position=Position3D(
                     x=row["position_x"], y=row["position_y"], z=row["position_z"]
                 ),
             )
             for row in self._connection.execute(
                 "SELECT r.*, l.name, l.description FROM regions r "
-                "JOIN region_translations l USING (region_id) "
-                "WHERE l.language=? ORDER BY r.region_id",
+                "LEFT JOIN region_translations l "
+                "ON l.region_id=r.region_id AND l.language=? "
+                "ORDER BY r.region_id",
                 (selected,),
             )
         }
@@ -358,7 +378,7 @@ class ArgusSnapshot:
         return {
             row["solar_system_id"]: SolarSystemRecord(
                 solar_system_id=row["solar_system_id"],
-                name=row["name"],
+                name=_localized_name(row, key="solar_system_id"),
                 constellation_id=row["constellation_id"],
                 region_id=row["region_id"],
                 planet_ids=_ids(row["planet_ids"]),
@@ -398,8 +418,9 @@ class ArgusSnapshot:
             )
             for row in self._connection.execute(
                 "SELECT s.*, l.name FROM solar_systems s "
-                "JOIN solar_system_translations l USING (solar_system_id) "
-                "WHERE l.language=? ORDER BY s.solar_system_id",
+                "LEFT JOIN solar_system_translations l "
+                "ON l.solar_system_id=s.solar_system_id AND l.language=? "
+                "ORDER BY s.solar_system_id",
                 (selected,),
             )
         }
@@ -409,9 +430,9 @@ class ArgusSnapshot:
         selected = self._resolve_language(language)
         row = self._connection.execute(
             "SELECT t.*, l.name, l.description FROM types t "
-            "JOIN type_translations l USING (type_id) "
-            "WHERE t.type_id=? AND l.language=?",
-            (type_id, selected),
+            "LEFT JOIN type_translations l "
+            "ON l.type_id=t.type_id AND l.language=? WHERE t.type_id=?",
+            (selected, type_id),
         ).fetchone()
         if row is None:
             raise LookupError(f"Unknown static type: {type_id}")
@@ -424,14 +445,15 @@ class ArgusSnapshot:
         selected = self._resolve_language(language)
         if published is not None and type(published) is not bool:
             raise ValueError("published must be bool or None")
-        condition = "" if published is None else "AND t.published=?"
+        condition = "" if published is None else "WHERE t.published=?"
         parameters = (selected,) if published is None else (selected, published)
         return {
             row["type_id"]: _type_record(row)
             for row in self._connection.execute(
                 "SELECT t.*, l.name, l.description FROM types t "
-                "JOIN type_translations l USING (type_id) "
-                f"WHERE l.language=? {condition} ORDER BY t.type_id",
+                "LEFT JOIN type_translations l "
+                "ON l.type_id=t.type_id AND l.language=? "
+                f"{condition} ORDER BY t.type_id",
                 parameters,
             )
         }
@@ -443,9 +465,10 @@ class ArgusSnapshot:
         selected = self._resolve_language(language)
         row = self._connection.execute(
             "SELECT g.*, l.name, l.description FROM market_groups g "
-            "JOIN market_group_translations l USING (market_group_id) "
-            "WHERE g.market_group_id=? AND l.language=?",
-            (group_id, selected),
+            "LEFT JOIN market_group_translations l "
+            "ON l.market_group_id=g.market_group_id AND l.language=? "
+            "WHERE g.market_group_id=?",
+            (selected, group_id),
         ).fetchone()
         if row is None:
             raise LookupError(f"Unknown static market group: {group_id}")
@@ -460,8 +483,9 @@ class ArgusSnapshot:
             row["market_group_id"]: _group_record(row)
             for row in self._connection.execute(
                 "SELECT g.*, l.name, l.description FROM market_groups g "
-                "JOIN market_group_translations l USING (market_group_id) "
-                "WHERE l.language=? ORDER BY g.market_group_id",
+                "LEFT JOIN market_group_translations l "
+                "ON l.market_group_id=g.market_group_id AND l.language=? "
+                "ORDER BY g.market_group_id",
                 (selected,),
             )
         }

@@ -104,7 +104,7 @@ not authenticate the source data or switch generations. Activation runs the
 same checks before switching and leaves the current generation active if any
 check fails. It requires an existing catalog and does not initialize one.
 Snapshot reads validate derived market paths before using them and reject
-missing path translations instead of returning partial paths.
+missing required translations instead of returning partial records or paths.
 Pruning removes exactly one inactive generation. It preserves import diagnostics
 and records the removed ID as `retired_generation_id`. It never removes the
 active generation. If file removal fails after catalog update, recovery lists

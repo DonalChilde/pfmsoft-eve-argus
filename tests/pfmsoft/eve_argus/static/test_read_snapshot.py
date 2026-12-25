@@ -185,6 +185,56 @@ def test_missing_path_translation_is_an_error(settings: EveArgusSettings) -> Non
             snapshot.market_group_path(20)
 
 
+@pytest.mark.parametrize("operation", ["type", "types"])
+def test_missing_type_translation_is_not_hidden(
+    settings: EveArgusSettings, operation: str
+) -> None:
+    """Do not treat an untranslated type as unknown or omit it from a collection."""
+    database = StaticSettings.from_application(settings).releases / "fixture.sqlite"
+    with open_database(database, read_only=False) as connection:
+        connection.execute(
+            "DELETE FROM type_translations WHERE type_id=34 AND language='de'"
+        )
+    with open_static_snapshot(settings) as snapshot:
+        with pytest.raises(ValueError, match="translation"):
+            if operation == "type":
+                snapshot.type(34, language="de")
+            else:
+                snapshot.types(language="de")
+        assert tuple(snapshot.types(published=False, language="de")) == (35,)
+
+
+def test_missing_description_translation_is_not_hidden(
+    settings: EveArgusSettings,
+) -> None:
+    """Reject a missing localized description when the source field was present."""
+    database = StaticSettings.from_application(settings).releases / "fixture.sqlite"
+    with open_database(database, read_only=False) as connection:
+        connection.execute("UPDATE types SET description_present=1 WHERE type_id=34")
+    with open_static_snapshot(settings) as snapshot:
+        with pytest.raises(ValueError, match="description translation"):
+            snapshot.type(34)
+
+
+@pytest.mark.parametrize("operation", ["group", "groups", "inventory_groups"])
+def test_missing_group_translation_is_not_hidden(
+    settings: EveArgusSettings, operation: str
+) -> None:
+    """Do not omit untranslated market groups or inventory groups."""
+    database = StaticSettings.from_application(settings).releases / "fixture.sqlite"
+    with open_database(database, read_only=False) as connection:
+        connection.execute("DELETE FROM market_group_translations WHERE language='en'")
+        connection.execute("DELETE FROM group_translations WHERE language='en'")
+    with open_static_snapshot(settings) as snapshot:
+        with pytest.raises(ValueError, match="translation"):
+            if operation == "group":
+                snapshot.market_group(10)
+            elif operation == "groups":
+                snapshot.market_groups()
+            else:
+                snapshot.groups()
+
+
 def test_legacy_generation_remains_readable_without_new_tables(
     settings: EveArgusSettings,
 ) -> None:
