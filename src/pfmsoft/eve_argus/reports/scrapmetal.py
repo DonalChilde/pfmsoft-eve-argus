@@ -27,16 +27,11 @@ from pfmsoft.eve_argus.dynamic.models import (
     OrderSummaryDataset,
     ResponseMetadata,
 )
-from pfmsoft.eve_argus.eve_sde_msgspec.models import (
-    TypeMaterialsRecord as LegacyTypeMaterialsRecord,
-)
-from pfmsoft.eve_argus.eve_sde_msgspec.models import (
-    TypesRecord,
-)
 from pfmsoft.eve_argus.market_history.models import HistorySummaryRecord
 from pfmsoft.eve_argus.models.market_hubs import MarketHub
 from pfmsoft.eve_argus.static.market_paths import (
     DerivedMarketGroup,
+    LegacyPublishedMarketType,
     resolve_market_path,
 )
 from pfmsoft.eve_argus.static.models import (
@@ -47,6 +42,49 @@ from pfmsoft.eve_argus.static.models import (
 from pfmsoft.eve_argus.static.models import (
     TypeMaterialsRecord as ArgusTypeMaterialsRecord,
 )
+
+
+class LegacyScrapmetalType(LegacyPublishedMarketType, Protocol):
+    """Legacy type fields used by scrapmetal calculations."""
+
+    @property
+    def packagedVolume(self) -> object:
+        """Packaged volume, or an unset value."""
+        ...
+
+    @property
+    def volume(self) -> object:
+        """Volume, or an unset value."""
+        ...
+
+    @property
+    def portionSize(self) -> object:
+        """Reprocessing portion size, or an unset value."""
+        ...
+
+
+class LegacyMaterial(Protocol):
+    """A fixed material from a legacy type-material record."""
+
+    @property
+    def materialTypeID(self) -> int:
+        """Material type ID."""
+        ...
+
+    @property
+    def quantity(self) -> int:
+        """Material quantity."""
+        ...
+
+
+class LegacyTypeMaterials(Protocol):
+    """Legacy record containing fixed reprocessing materials."""
+
+    @property
+    def materials(self) -> Sequence[LegacyMaterial]:
+        """Fixed materials."""
+        ...
+
 
 SCHEMA_VERSION: Literal[2] = 2
 EXCLUDED_MARKET_GROUP_IDS = frozenset({1031, 1032, 1034})
@@ -60,8 +98,8 @@ FAR_BELOW_HISTORY_PERCENT = Decimal(-30)
 CENT = Decimal("0.01")
 
 type Scenario = Literal["sell_to_buy_orders", "list_sell_orders"]
-type StaticType = TypesRecord | TypeRecord
-type StaticMaterials = LegacyTypeMaterialsRecord | ArgusTypeMaterialsRecord
+type StaticType = LegacyScrapmetalType | TypeRecord
+type StaticMaterials = LegacyTypeMaterials | ArgusTypeMaterialsRecord
 type DealStatus = Literal["profitable", "thin", "incomplete"]
 type HistoryLookup = Callable[[int], HistorySummaryRecord | None]
 """Return the regional history summary for a type ID, or None if unavailable."""
