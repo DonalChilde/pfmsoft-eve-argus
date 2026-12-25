@@ -27,11 +27,11 @@ Atomic publication and persistent failure reports were completed earlier in
 #### Next slice
 
 The types-export, map-dataset, price-summary, history-summary, planetary
-operations, market-order file-selection, hub-trades, station-trades and
-corporation-blueprint slices are complete. Format-4 imports also include
-industry activities. Next migrate corporation jobs using that dataset. Keep the
-legacy path available during migration. Commit verified steps and update this
-record.
+operations, market-order file-selection, hub-trades, station-trades,
+corporation-blueprint and corporation-jobs slices are complete. Format-4
+imports also include industry activities. Inspect the remaining callers and
+select the next bounded migration. Keep the legacy path available during
+migration. Commit verified steps and update this record.
 
 Inspect each remaining caller before choosing its dataset scope. Do not remove
 the old snapshot or its dynamic-resource coordination while callers still
@@ -124,6 +124,16 @@ This handoff requests continued development, not another investigation of that
 completion issue.
 
 ### Implementation progress
+
+**2026-12-25: corporation jobs migrated behind an opt-in flag.** The CLI
+`reports corporation-jobs --argus-static` and Python
+`prepare_corporation_jobs(..., argus_static=True)` use localized Argus types,
+market-group paths and unlocalized industry activities from one generation.
+ESI name resolution remains unchanged. The legacy path is still the default;
+the Argus path does not fall back or take the legacy lifecycle write lock.
+Format-1 through format-3 generations need a new import for this report.
+Validation: 151 focused tests and 1,411 maintained regression tests passed.
+Changed files passed lint, format, type and Pylance syntax checks.
 
 **2026-12-25: industry activity dataset implemented.** Format-4 generations
 store each official activity ID, unlocalized name and description. The public

@@ -651,6 +651,187 @@ def test_wrong_location_category_is_not_treated_as_a_name(
         collect(jobs, type_record)
 
 
+def test_argus_corporation_jobs_match_legacy_without_write_lock(
+    jobs: CorporationIndustryJobsDataset,
+    type_record: TypesRecord,
+    names_fetch: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    make_report_sde: Callable[
+        [Path, dict[str, tuple[str, list[dict[str, object]]]]], Path
+    ],
+) -> None:
+    """Keep activity, product and blueprint data pinned to one Argus generation."""
+    from pfmsoft.eve_argus.application import corporation_jobs as operation
+    from pfmsoft.eve_argus.cli import app
+    from pfmsoft.eve_argus.cli.reports import corporation_jobs as command
+    from pfmsoft.eve_argus.dynamic import util, write
+    from pfmsoft.eve_argus.static import import_release
+    from pfmsoft.eve_argus.static.metadata import supported_schemas
+    from pfmsoft.eve_argus.static.source import SdeReleaseSource
+
+    job = replace(next(iter(jobs.records.values())), product_type_id=81073)
+    dynamic_path = tmp_path / "dynamic.sqlite"
+    with closing(sqlite3.connect(dynamic_path)) as connection:
+        connection.executescript(util.load_table_definitions())
+        write.corporation_industry_jobs(
+            connection,
+            GetCorporationsCorporationIdIndustryJobs.model_validate(
+                {
+                    "corporation_id": jobs.corporation_id,
+                    "received_at": jobs.received_at,
+                    "expires_at": None,
+                    "industry_jobs": [asdict(job)],
+                }
+            ),
+        )
+    product = msgspec.structs.replace(
+        type_record, typeID=81073, name=Localized(en="Product")
+    )
+    types = [msgspec.to_builtins(item) for item in (type_record, product)]
+    for row in types:
+        row["name"]["de"] = f"DE {row['name']['en']}"
+    groups: list[dict[str, object]] = [
+        {"marketGroupID": 1, "name": {"en": "Blueprints"}, "hasTypes": False},
+        {
+            "marketGroupID": 10,
+            "name": {"en": "Components"},
+            "parentGroupID": 1,
+            "hasTypes": True,
+        },
+    ]
+    activities: list[dict[str, object]] = [
+        {"activityID": 4, "description": "", "name": "ME research"}
+    ]
+    make_report_sde(
+        dynamic_path,
+        {
+            "marketGroups": ("marketGroupID", groups),
+            "types": ("typeID", types),
+            "industryActivities": ("activityID", activities),
+        },
+    )
+    settings = Mock(spec=EveArgusSettings)
+    settings.application_directory = tmp_path
+    settings.argus_dynamic_database = dynamic_path
+    settings.eve_link_settings = get_settings(tmp_path).eve_link_settings
+    settings.corporation_id = jobs.corporation_id
+    settings.language = "en"
+    clock = Instant.parse_iso("2026-10-18T00:00:00Z")
+    prepared = operation.prepare_corporation_jobs(
+        settings, corporation_id=jobs.corporation_id
+    )
+    legacy_report = asyncio.run(
+        operation.collect_prepared_corporation_jobs(
+            prepared, esi_link=Mock(spec=EveLink), generated_at=clock
+        )
+    )
+    source = Mock(spec=SdeReleaseSource)
+    source.release_id = "argus-release"
+    source.build_number = 1
+    source.tenant = "tranquility"
+    source.schema.side_effect = supported_schemas().__getitem__
+    source.records.side_effect = {
+        "categories": [
+            {"categoryID": 1, "name": {"en": "Category"}, "published": True}
+        ],
+        "groups": [{"groupID": 1, "categoryID": 1, "name": {"en": "Group"}}],
+        "metaGroups": [],
+        "marketGroups": groups,
+        "types": types,
+        "mapRegions": [],
+        "mapSolarSystems": [],
+        "industryActivities": activities,
+    }.__getitem__
+    import_release(settings, source=source)
+    legacy_open = Mock(side_effect=AssertionError("Legacy source must not be opened"))
+    monkeypatch.setattr(operation, "open_snapshot", legacy_open)
+
+    def preflight(_response: object) -> None:
+        with closing(sqlite3.connect(dynamic_path, timeout=0)) as writer:
+            writer.execute("BEGIN IMMEDIATE")
+            writer.rollback()
+
+    prepared = operation.prepare_corporation_jobs(
+        settings,
+        corporation_id=jobs.corporation_id,
+        on_selected=preflight,
+        argus_static=True,
+    )
+    report = asyncio.run(
+        operation.collect_prepared_corporation_jobs(
+            prepared, esi_link=Mock(spec=EveLink), generated_at=clock
+        )
+    )
+    assert report == replace(legacy_report, static_release_id="argus-release")
+    assert report.jobs[0].activity_name == "ME research"
+    settings.language = "de"
+    manager = Mock()
+    manager.__aenter__ = AsyncMock(return_value=Mock())
+    manager.__aexit__ = AsyncMock(return_value=False)
+    monkeypatch.setattr(command, "EveArgusResources", Mock(return_value=manager))
+    output = tmp_path / "argus-jobs"
+    result = CliRunner().invoke(
+        app,
+        [
+            "reports",
+            "corporation-jobs",
+            "--to",
+            str(output),
+            "--argus-static",
+            "--quiet",
+        ],
+        obj={SETTINGS_KEY: settings},
+    )
+    assert result.exit_code == 0, (result.output, result.exception)
+    payload = json.loads(next(output.glob("*.json")).read_text())
+    assert payload["static_release_id"] == "argus-release"
+    assert payload["jobs"][0]["blueprint_name"].startswith("DE ")
+    assert payload["jobs"][0]["product_name"] == "DE Product"
+    assert payload["jobs"][0]["activity_name"] == "ME research"
+    legacy_open.assert_not_called()
+    assert names_fetch.await_count == 3
+
+
+def test_missing_argus_jobs_fails_before_network(
+    names_fetch: AsyncMock, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A missing Argus catalog must not open the legacy snapshot or ESI."""
+    from pfmsoft.eve_argus.application import corporation_jobs as operation
+    from pfmsoft.eve_argus.cli import app
+    from pfmsoft.eve_argus.cli.reports import corporation_jobs as command
+    from pfmsoft.eve_argus.dynamic import util
+
+    settings = get_settings(tmp_path)
+    with closing(sqlite3.connect(settings.argus_dynamic_database)) as connection:
+        connection.executescript(util.load_table_definitions())
+    legacy = Mock(side_effect=AssertionError("Legacy source must not be opened"))
+    monkeypatch.setattr(operation, "open_snapshot", legacy)
+    resources = Mock()
+    monkeypatch.setattr(command, "EveArgusResources", resources)
+    output = tmp_path / "missing-jobs"
+    result = CliRunner().invoke(
+        app,
+        [
+            "reports",
+            "corporation-jobs",
+            "--corporation-id",
+            "98000001",
+            "--to",
+            str(output),
+            "--argus-static",
+            "--quiet",
+        ],
+        obj={SETTINGS_KEY: settings},
+    )
+    assert result.exit_code == 1
+    assert "Static catalog" in result.output
+    assert not output.exists()
+    resources.assert_not_called()
+    legacy.assert_not_called()
+    names_fetch.assert_not_awaited()
+
+
 @pytest.mark.parametrize("empty", [False, True])
 def test_cli_end_to_end_with_real_collection_and_renderers(
     jobs: CorporationIndustryJobsDataset,

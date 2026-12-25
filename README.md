@@ -156,10 +156,11 @@ These paths use the configured application language and do not fall back to
 Eve-SD. They read stored market orders or history without holding the legacy
 static lifecycle lock. Without the flag, reports keep their existing behavior.
 
-Corporation blueprint reports can also use Argus static data:
+Corporation blueprint and industry-job reports can also use Argus static data:
 
 ```bash
 uv run eve-argus reports corporation-blueprints --argus-static --corporation-id 98000001 --to ./dev/tmp/blueprints
+uv run eve-argus reports corporation-jobs --argus-static --corporation-id 98000001 --to ./dev/tmp/jobs
 ```
 
 They still resolve corporation and station names through ESI. Without the flag,

@@ -1,6 +1,7 @@
 """Prepare and collect corporation industry-job reports from stored data."""
 
 from collections.abc import Callable, Mapping
+from contextlib import ExitStack
 from dataclasses import dataclass
 
 from pfmsoft.eve_link import EveLink
@@ -16,12 +17,18 @@ from pfmsoft.eve_argus.eve_sde_msgspec.models import (
     IndustryActivitiesRecord,
     TypesRecord,
 )
+from pfmsoft.eve_argus.helpers.connection_helpers import db_connection_manager
 from pfmsoft.eve_argus.reports.corp_industry_jobs import (
     CorporationJobsReport,
     collect_corporation_jobs_report,
 )
 from pfmsoft.eve_argus.settings import EveArgusSettings
-from pfmsoft.eve_argus.static.derived_market_groups import DerivedMarketGroup
+from pfmsoft.eve_argus.static import open_static_snapshot
+from pfmsoft.eve_argus.static.derived_market_groups import (
+    DerivedMarketGroup,
+    argus_market_paths,
+)
+from pfmsoft.eve_argus.static.models import IndustryActivityRecord, TypeRecord
 from pfmsoft.eve_argus.static.snapshot import open_snapshot
 
 
@@ -30,9 +37,9 @@ class PreparedCorporationJobs:
     """Stored jobs and static records from one pinned release."""
 
     jobs: CorporationIndustryJobsDataset
-    types: Mapping[int, TypesRecord]
+    types: Mapping[int, TypesRecord | TypeRecord]
     market_groups: Mapping[int, DerivedMarketGroup]
-    industry_activities: Mapping[int, IndustryActivitiesRecord]
+    industry_activities: Mapping[int, IndustryActivitiesRecord | IndustryActivityRecord]
     static_release_id: str
 
 
@@ -41,21 +48,35 @@ def prepare_corporation_jobs(
     *,
     corporation_id: int,
     on_selected: Callable[[CorporationIndustryJobsResponse], None] | None = None,
+    argus_static: bool = False,
 ) -> PreparedCorporationJobs:
     """Read the latest corporation jobs and release-pinned static data.
 
     The synchronous `on_selected` callback runs before job records are read,
     enabling output preflight. Its errors propagate and the snapshot closes.
-    No ESI resource is initialized or network request made.
+    The Argus path does not take the legacy lifecycle write lock or fall back
+    to Eve-SD. No ESI resource is initialized or network request made.
 
     Raises:
         ValueError: If the corporation ID, source snapshot, or static data is invalid.
     """
     if corporation_id <= 0:
         raise ValueError("Corporation ID must be positive.")
-    with open_snapshot(settings) as static:
+    with ExitStack() as stack:
+        if argus_static:
+            dynamic = stack.enter_context(
+                db_connection_manager(settings.argus_dynamic_database, read_only=True)
+            )
+            argus = stack.enter_context(open_static_snapshot(settings))
+            legacy = None
+            release_id = argus.release_id
+        else:
+            legacy = stack.enter_context(open_snapshot(settings))
+            argus = None
+            dynamic = legacy.dynamic_connection
+            release_id = legacy.release_id
         responses = dynamic_read.corporation_industry_jobs_responses(
-            static.dynamic_connection, corporation_id=corporation_id
+            dynamic, corporation_id=corporation_id
         )
         if not responses:
             raise ValueError(
@@ -66,27 +87,33 @@ def prepare_corporation_jobs(
         if on_selected is not None:
             on_selected(latest)
         jobs = dynamic_read.corporation_industry_jobs(
-            static.dynamic_connection, response_metadata_id=latest.response_metadata_id
+            dynamic, response_metadata_id=latest.response_metadata_id
         )
-        market_groups = static.market_groups()
-        types: dict[int, TypesRecord] = {}
-        for key, record in static.records("types", converter=converters.types):
-            if not isinstance(key, int):
-                raise ValueError(f"Invalid static type key {key!r}.")
-            types[key] = record
-        activities: dict[int, IndustryActivitiesRecord] = {}
-        for key, record in static.records(
-            "industryActivities", converter=converters.industryActivities
-        ):
-            if not isinstance(key, int):
-                raise ValueError(f"Invalid static industry activity key {key!r}.")
-            activities[key] = record
+        if argus is not None:
+            market_groups = argus_market_paths(argus)
+            types = argus.types()
+            activities = argus.industry_activities()
+        else:
+            assert legacy is not None
+            market_groups = legacy.market_groups()
+            types = {}
+            for key, record in legacy.records("types", converter=converters.types):
+                if not isinstance(key, int):
+                    raise ValueError(f"Invalid static type key {key!r}.")
+                types[key] = record
+            activities = {}
+            for key, record in legacy.records(
+                "industryActivities", converter=converters.industryActivities
+            ):
+                if not isinstance(key, int):
+                    raise ValueError(f"Invalid static industry activity key {key!r}.")
+                activities[key] = record
         return PreparedCorporationJobs(
             jobs=jobs,
             types=types,
             market_groups=market_groups,
             industry_activities=activities,
-            static_release_id=static.release_id,
+            static_release_id=release_id,
         )
 
 

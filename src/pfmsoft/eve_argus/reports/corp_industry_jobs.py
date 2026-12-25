@@ -26,6 +26,7 @@ from pfmsoft.eve_argus.static.derived_market_groups import (
     DerivedMarketGroup,
     resolve_market_path,
 )
+from pfmsoft.eve_argus.static.models import IndustryActivityRecord, TypeRecord
 
 logger = logging.getLogger(__name__)
 
@@ -134,9 +135,11 @@ def _location_name(
 async def collect_corporation_jobs_report(
     *,
     jobs: CorporationIndustryJobsDataset,
-    types: Mapping[int, TypesRecord],
+    types: Mapping[int, TypesRecord | TypeRecord],
     market_groups: Mapping[int, DerivedMarketGroup],
-    industry_activities: Mapping[int, IndustryActivitiesRecord],
+    industry_activities: Mapping[
+        int, IndustryActivitiesRecord | IndustryActivityRecord
+    ],
     static_release_id: str,
     esi_link: EveLink,
     generated_at: Instant,
@@ -197,11 +200,21 @@ async def collect_corporation_jobs_report(
             types.get(job.product_type_id) if job.product_type_id is not None else None
         )
         if job.product_type_id is not None and (
-            product is None or product.typeID != job.product_type_id
+            product is None
+            or (product.type_id if isinstance(product, TypeRecord) else product.typeID)
+            != job.product_type_id
         ):
             raise ValueError(f"Missing static product type {job.product_type_id}.")
         activity = industry_activities.get(job.activity_id)
-        if activity is None or activity.activityID != job.activity_id:
+        if (
+            activity is None
+            or (
+                activity.activity_id
+                if isinstance(activity, IndustryActivityRecord)
+                else activity.activityID
+            )
+            != job.activity_id
+        ):
             raise ValueError(f"Missing static industry activity {job.activity_id}.")
         group_id, _, _, path_names = resolve_market_path(
             type_id=job.blueprint_type_id, types=types, market_groups=market_groups
@@ -224,7 +237,9 @@ async def collect_corporation_jobs_report(
             CorporationJobReportRow(
                 **asdict(job),
                 activity_name=activity.name,
-                blueprint_name=blueprint.name.en,
+                blueprint_name=blueprint.name
+                if isinstance(blueprint, TypeRecord)
+                else blueprint.name.en,
                 blueprint_market_group_id=group_id,
                 blueprint_market_path=path_names,
                 blueprint_location_name="UNKNOWN",
@@ -253,7 +268,13 @@ async def collect_corporation_jobs_report(
                     warnings=warnings,
                 ),
                 output_location_name="UNKNOWN",
-                product_name=product.name.en if product else None,
+                product_name=(
+                    None
+                    if product is None
+                    else product.name
+                    if isinstance(product, TypeRecord)
+                    else product.name.en
+                ),
                 effective_status=effective_status,
                 remaining_seconds=remaining,
             )

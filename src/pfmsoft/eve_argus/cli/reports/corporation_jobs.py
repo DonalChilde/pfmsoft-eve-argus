@@ -52,6 +52,13 @@ def corporation_jobs(
         bool,
         typer.Option("--quiet", help="Suppress progress, but not errors or warnings."),
     ] = False,
+    argus_static: Annotated[
+        bool,
+        typer.Option(
+            "--argus-static",
+            help="Read the active Argus generation; never fall back to Eve-SD.",
+        ),
+    ] = False,
 ) -> None:
     """Report stored corporation jobs without refreshing the source snapshot."""
     settings = get_eve_argus_settings_from_context(ctx)
@@ -71,6 +78,7 @@ def corporation_jobs(
                 overwrite=overwrite,
                 messenger=messenger,
                 warnings=warnings,
+                argus_static=argus_static,
             )
         )
     except (
@@ -78,6 +86,7 @@ def corporation_jobs(
         sqlite3.Error,
         SdeError,
         ValueError,
+        LookupError,
         RuntimeError,
         TemplateError,
     ) as error:
@@ -94,6 +103,7 @@ async def _generate_reports(
     overwrite: bool,
     messenger: Console,
     warnings: Console,
+    argus_static: bool,
 ) -> None:
     """Load the latest scoped snapshot, collect once, and write all three formats."""
     if destination.exists() and not destination.is_dir():
@@ -118,7 +128,10 @@ async def _generate_reports(
         )
 
     prepared = prepare_corporation_jobs(
-        settings, corporation_id=corporation_id, on_selected=preflight
+        settings,
+        corporation_id=corporation_id,
+        on_selected=preflight,
+        argus_static=argus_static,
     )
     async with EveArgusResources(settings) as resources:
         report = await collect_prepared_corporation_jobs(
