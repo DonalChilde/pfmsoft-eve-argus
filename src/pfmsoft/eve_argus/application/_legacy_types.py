@@ -50,3 +50,13 @@ def legacy_types(snapshot: StaticSnapshot) -> dict[int, TypeRecord]:
         record.typeID: legacy_type(record)
         for _, record in snapshot.records("types", converter=converters.types)
     }
+
+
+def legacy_types_by_key(snapshot: StaticSnapshot) -> dict[int, TypeRecord]:
+    """Convert types keyed by their validated legacy dataset keys."""
+    types: dict[int, TypeRecord] = {}
+    for key, record in snapshot.records("types", converter=converters.types):
+        if not isinstance(key, int):
+            raise ValueError(f"Invalid static type key {key!r}.")
+        types[key] = legacy_type(record)
+    return types

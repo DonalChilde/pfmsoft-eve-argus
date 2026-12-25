@@ -3,6 +3,7 @@
 import msgspec
 
 from pfmsoft.eve_argus.application._legacy_types import _optional
+from pfmsoft.eve_argus.eve_sde_msgspec import converters
 from pfmsoft.eve_argus.eve_sde_msgspec.models import (
     BlueprintsRecord,
     blueprints_InventionActivity,
@@ -14,7 +15,27 @@ from pfmsoft.eve_argus.static import (
     Blueprint_Product,
     Blueprint_Skill,
     BlueprintRecord,
+    IndustryActivityRecord,
 )
+from pfmsoft.eve_argus.static.snapshot import StaticSnapshot
+
+
+def legacy_industry_activities(
+    snapshot: StaticSnapshot,
+) -> dict[int, IndustryActivityRecord]:
+    """Convert industry activities keyed by their validated legacy dataset keys."""
+    activities: dict[int, IndustryActivityRecord] = {}
+    for key, record in snapshot.records(
+        "industryActivities", converter=converters.industryActivities
+    ):
+        if not isinstance(key, int):
+            raise ValueError(f"Invalid static industry activity key {key!r}.")
+        activities[key] = IndustryActivityRecord(
+            activity_id=record.activityID,
+            name=record.name,
+            description=record.description,
+        )
+    return activities
 
 
 def legacy_blueprint(record: BlueprintsRecord) -> BlueprintRecord:

@@ -89,16 +89,11 @@ def prepare_corporation_blueprints(
             types = argus.types()
             market_groups = argus.market_group_paths()
         else:
-            from pfmsoft.eve_argus.application._legacy_types import legacy_type
-            from pfmsoft.eve_argus.eve_sde_msgspec import converters
+            from pfmsoft.eve_argus.application._legacy_types import legacy_types_by_key
 
             assert legacy is not None
             market_groups = legacy.market_group_paths()
-            types = {}
-            for key, record in legacy.records("types", converter=converters.types):
-                if not isinstance(key, int):
-                    raise ValueError(f"Invalid static type key {key!r}.")
-                types[key] = legacy_type(record)
+            types = legacy_types_by_key(legacy)
         return PreparedCorporationBlueprints(
             blueprints=blueprints,
             types=types,

@@ -117,6 +117,48 @@ def test_legacy_types_read_and_convert_snapshot_records() -> None:
     snapshot.records.assert_called_once_with("types", converter=converters.types)
 
 
+def test_legacy_types_preserve_and_validate_source_keys() -> None:
+    """Corporation reports retain source keys and reject non-integer keys."""
+    from pfmsoft.eve_argus.application._legacy_types import legacy_types_by_key
+    from pfmsoft.eve_argus.eve_sde_msgspec.models import Localized, TypesRecord
+    from pfmsoft.eve_argus.static import TypeRecord
+    from pfmsoft.eve_argus.static.snapshot import StaticSnapshot
+
+    snapshot = Mock(spec=StaticSnapshot)
+    record = TypesRecord(typeID=34, groupID=1, name=Localized(en="Mineral"))
+    snapshot.records.return_value = [(99, record)]
+    assert legacy_types_by_key(snapshot) == {
+        99: TypeRecord(type_id=34, group_id=1, name="Mineral")
+    }
+    snapshot.records.return_value = [("invalid", record)]
+    with pytest.raises(ValueError, match="Invalid static type key 'invalid'"):
+        legacy_types_by_key(snapshot)
+
+
+def test_legacy_activities_preserve_and_validate_source_keys() -> None:
+    """Corporation jobs retain activity keys and reject non-integer keys."""
+    from pfmsoft.eve_argus.application._legacy_industry_inputs import (
+        legacy_industry_activities,
+    )
+    from pfmsoft.eve_argus.eve_sde_msgspec.models import IndustryActivitiesRecord
+    from pfmsoft.eve_argus.static import IndustryActivityRecord
+    from pfmsoft.eve_argus.static.snapshot import StaticSnapshot
+
+    snapshot = Mock(spec=StaticSnapshot)
+    record = IndustryActivitiesRecord(
+        activityID=1, name="Manufacturing", description="Build items"
+    )
+    snapshot.records.return_value = [(99, record)]
+    assert legacy_industry_activities(snapshot) == {
+        99: IndustryActivityRecord(
+            activity_id=1, name="Manufacturing", description="Build items"
+        )
+    }
+    snapshot.records.return_value = [("invalid", record)]
+    with pytest.raises(ValueError, match="Invalid static industry activity key"):
+        legacy_industry_activities(snapshot)
+
+
 @dataclass
 class DatabasePaths:
     """Mutable synthetic datasets and paths for a single SDE release."""

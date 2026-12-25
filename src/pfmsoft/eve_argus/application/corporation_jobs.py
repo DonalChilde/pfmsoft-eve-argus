@@ -95,27 +95,15 @@ def prepare_corporation_jobs(
             types = argus.types()
             activities = argus.industry_activities()
         else:
-            from pfmsoft.eve_argus.application._legacy_types import legacy_type
-            from pfmsoft.eve_argus.eve_sde_msgspec import converters
+            from pfmsoft.eve_argus.application._legacy_industry_inputs import (
+                legacy_industry_activities,
+            )
+            from pfmsoft.eve_argus.application._legacy_types import legacy_types_by_key
 
             assert legacy is not None
             market_groups = legacy.market_group_paths()
-            types = {}
-            for key, record in legacy.records("types", converter=converters.types):
-                if not isinstance(key, int):
-                    raise ValueError(f"Invalid static type key {key!r}.")
-                types[key] = legacy_type(record)
-            activities = {}
-            for key, record in legacy.records(
-                "industryActivities", converter=converters.industryActivities
-            ):
-                if not isinstance(key, int):
-                    raise ValueError(f"Invalid static industry activity key {key!r}.")
-                activities[key] = IndustryActivityRecord(
-                    activity_id=record.activityID,
-                    name=record.name,
-                    description=record.description,
-                )
+            types = legacy_types_by_key(legacy)
+            activities = legacy_industry_activities(legacy)
         return PreparedCorporationJobs(
             jobs=jobs,
             types=types,
