@@ -70,6 +70,7 @@ Use the explicit Argus-owned commands during offline maintenance:
 
 ```bash
 uv run eve-argus static supported
+uv run eve-argus static check-schema
 uv run eve-argus static import --offline
 # Or import a retained release from another existing Eve-SD database:
 uv run eve-argus static import --from /path/to/source.sqlite --release RELEASE_ID --offline
@@ -83,6 +84,17 @@ uv run eve-argus static activate --generation GENERATION_ID --offline
 `--offline` confirms that all database users are stopped. Restart them after
 import or activation. These commands do not synchronize or mutate the Eve-SD
 source database. Read commands do not initialize a missing catalog.
+
+`static check-schema` reads only candidate metadata, the official
+`_schemaChangelog`, and required schemas from an existing Eve-SD database.
+It accepts the same `--from` and `--release` options as import. It never imports
+dataset records or publishes an Argus database.
+
+The advisory JSON report identifies changelog coverage and actual comparisons.
+Missing, incomplete or out-of-range history causes a full supported-schema
+comparison. No relevant entries means "no schema changes recorded", not that
+all schemas were compared. Confirmed incompatibility returns a nonzero exit.
+Import always checks its actual source again.
 
 **Migration in progress:** the old `static create`, `sync`, `rollback`, `reset`
 and `releases` commands still manage the legacy Eve-SD-backed workflow.

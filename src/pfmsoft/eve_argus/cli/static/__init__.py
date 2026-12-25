@@ -34,6 +34,7 @@ from pfmsoft.eve_argus.static.metadata import (
     SUPPORTED_SDE_BUILD_NUMBER,
     SUPPORTED_SDE_RELEASE_ID,
 )
+from pfmsoft.eve_argus.static.preflight import check_source_schema
 from pfmsoft.eve_argus.static.source import open_release_source
 
 app = typer.Typer(
@@ -61,6 +62,19 @@ OfflineOption = Annotated[
         "--offline",
         help="Confirm all database users are stopped; restart applications afterwards.",
     ),
+]
+SourceDatabaseOption = Annotated[
+    Path | None,
+    typer.Option(
+        "--from",
+        dir_okay=False,
+        exists=True,
+        help="Existing Eve-SD database; defaults to the embedded source database.",
+    ),
+]
+SourceReleaseOption = Annotated[
+    str | None,
+    typer.Option("--release", help="Retained source release; defaults to current."),
 ]
 
 
@@ -252,19 +266,8 @@ def _require_offline(offline: bool) -> None:
 @app.command("import")
 def import_static(
     ctx: typer.Context,
-    source: Annotated[
-        Path | None,
-        typer.Option(
-            "--from",
-            dir_okay=False,
-            exists=True,
-            help="Existing Eve-SD database; defaults to the embedded source database.",
-        ),
-    ] = None,
-    release: Annotated[
-        str | None,
-        typer.Option("--release", help="Retained source release; defaults to current."),
-    ] = None,
+    source: SourceDatabaseOption = None,
+    release: SourceReleaseOption = None,
     offline: OfflineOption = False,
     indent: IndentOption = DEFAULT_INDENT,
 ) -> None:
@@ -356,3 +359,31 @@ def supported(indent: IndentOption = DEFAULT_INDENT) -> None:
         },
         indent=indent,
     )
+
+
+@app.command("check-schema")
+def check_schema(
+    ctx: typer.Context,
+    source: SourceDatabaseOption = None,
+    release: SourceReleaseOption = None,
+    indent: IndentOption = DEFAULT_INDENT,
+) -> None:
+    """Check a pinned source's schemas without importing or initializing Argus storage.
+
+    Scan the official changelog first. Compare all supported schemas when its
+    coverage is missing or incomplete, or when the candidate is older.
+    Output an advisory JSON report; exit nonzero for confirmed incompatibility.
+    Import still compares its actual source before publication.
+    """
+    with report_errors():
+        settings = get_eve_argus_settings_from_context(ctx)
+        database = (
+            settings.eve_link_settings.eve_sd_settings.sde_database_file
+            if source is None
+            else source
+        )
+        with open_release_source(database, release=release) as selected:
+            report = check_source_schema(selected)
+        write_json(report, indent=indent)
+    if not report.complete or not report.comparison.compatible:
+        raise typer.Exit(code=1)

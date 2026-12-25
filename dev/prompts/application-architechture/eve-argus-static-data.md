@@ -81,9 +81,32 @@ The snapshot now exposes `market_group_path()` and
 Published memberships can include descendants without loading type records.
 Type-path lookup delegates to the group-path query.
 
-Next: implement independent changelog-first schema preflight, then continue
-caller migration. Remaining lifecycle operations, retention, recovery and
-removal of the old snapshot remain pending.
+**2026-12-25: independent schema preflight implemented.** `static check-schema`
+reads a pinned existing Eve-SD source. It scans `_schemaChangelog` first, selects
+supported table changes, and compares only affected schemas when history covers
+the build range. Renamed tables still trigger comparison of the supported name.
+Missing, malformed or truncated history and older candidates explicitly fall
+back to comparing all supported schemas.
+
+The typed report distinguishes recorded changes from confirmed differences,
+lists actual compared datasets, records coverage/reasons, and recommends the
+next action. No relevant entries are reported as "no schema changes recorded".
+Confirmed incompatibility exits nonzero. Source-integrity errors propagate.
+No dataset import or Argus publication occurs; import rechecks its actual
+source regardless of a previous advisory result.
+
+Official metadata uses `afterBuildNumber`: a change applies after that
+threshold. Preflight selects thresholds at or above the supported build and
+strictly below the candidate build. See the
+[official SDE documentation](https://developers.eveonline.com/docs/services/static-data/)
+and the
+[official changelog schema](https://sde.evetech.net/tranquility/20261217T111834Z/_schemaChangelog.schema.json).
+The source adapter owns a complete retained changelog read; truncated coverage
+before the supported build does not authorize the shortcut.
+
+Next: complete tenant mismatch guards, then continue caller migration.
+Remaining lifecycle operations, retention, recovery and removal of the old
+snapshot remain pending.
 
 This prompt defines the first implementation slice from the architecture work
 in

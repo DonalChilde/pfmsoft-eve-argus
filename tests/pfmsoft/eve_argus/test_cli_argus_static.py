@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import pytest
+from pfmsoft.eve_sd.errors import DatasetNotFoundError
 from typer.testing import CliRunner
 
 from pfmsoft.eve_argus.cli import app
@@ -181,3 +182,69 @@ def test_failed_import_preserves_report_and_reports_error(tmp_path: Path) -> Non
     )
     assert reports.exit_code == 0, reports.output
     assert json.loads(reports.stdout)[0]["status"] == "failed"
+
+
+@pytest.mark.parametrize(
+    "outcome", ["no-changes", "matching", "changed", "missing-changelog"]
+)
+def test_schema_preflight_never_imports_or_initializes(
+    tmp_path: Path, outcome: str
+) -> None:
+    """Expose changelog coverage and confirmed comparisons without publication."""
+    settings = get_settings(tmp_path)
+    source = _source()
+    source.build_number += 1
+    history = [{"afterBuildNumber": 2960198, "date": "2025-09-16", "tables": []}]
+    if outcome in {"matching", "changed"}:
+        history.append(
+            {
+                "afterBuildNumber": 3857798,
+                "date": "2026-12-25",
+                "tables": [{"table": "types", "fields": [{"field": "name"}]}],
+            }
+        )
+    source.records.side_effect = None
+    source.records.return_value = history
+    if outcome == "missing-changelog":
+        source.records.side_effect = DatasetNotFoundError("_schemaChangelog")
+    if outcome == "changed":
+        schemas = supported_schemas()
+        schemas["types"]["new-field"] = {}
+        source.schema.side_effect = schemas.__getitem__
+    with (
+        patch(
+            "pfmsoft.eve_argus.cli.static.open_release_source",
+            return_value=nullcontext(source),
+        ),
+        patch("pfmsoft.eve_argus.cli.static.import_release") as imported,
+    ):
+        result = CliRunner().invoke(
+            app,
+            [
+                "static",
+                "check-schema",
+                "--release",
+                source.release_id,
+                "--indent",
+                "-1",
+            ],
+            obj={SETTINGS_KEY: settings},
+        )
+    assert result.exit_code == (1 if outcome == "changed" else 0), result.output
+    report = json.loads(result.stdout)
+    assert report["candidate_release_id"] == source.release_id
+    assert report["complete"] is True
+    assert report["comparison"]["changed"] == (
+        ["types"] if outcome == "changed" else []
+    )
+    if outcome == "missing-changelog":
+        assert report["changelog_coverage"] == "unavailable"
+        assert report["datasets_compared"] == ["marketGroups", "types"]
+    elif outcome == "no-changes":
+        assert report["datasets_compared"] == []
+        assert "no schema changes recorded" in report["recommended_action"].lower()
+    else:
+        assert report["datasets_compared"] == ["types"]
+    source.records.assert_called_once_with("_schemaChangelog")
+    imported.assert_not_called()
+    assert not StaticSettings.from_application(settings).root.exists()

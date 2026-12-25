@@ -23,12 +23,19 @@ def supported_schemas() -> dict[str, dict[str, object]]:
     return result
 
 
-def check_schemas(candidate: Mapping[str, object]) -> SchemaComparison:
+def check_schemas(
+    candidate: Mapping[str, object], *, datasets: tuple[str, ...] | None = None
+) -> SchemaComparison:
     """Compare parsed schema structures; do not infer semantic compatibility."""
     matched: list[str] = []
     changed: list[str] = []
     missing: list[str] = []
-    for dataset, schema in supported_schemas().items():
+    baseline = supported_schemas()
+    selected = tuple(baseline) if datasets is None else tuple(dict.fromkeys(datasets))
+    for dataset in selected:
+        if dataset not in baseline:
+            raise ValueError(f"Unsupported schema comparison dataset: {dataset}")
+        schema = baseline[dataset]
         if dataset not in candidate:
             missing.append(dataset)
         elif candidate[dataset] != schema:
