@@ -27,7 +27,11 @@ from pfmsoft.eve_argus.static.derived_market_groups import (
     DerivedMarketGroup,
     resolve_market_path,
 )
-from pfmsoft.eve_argus.static.models import IndustryActivityRecord, TypeRecord
+from pfmsoft.eve_argus.static.models import (
+    IndustryActivityRecord,
+    MarketGroupPath,
+    TypeRecord,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -137,7 +141,7 @@ async def collect_corporation_jobs_report(
     *,
     jobs: CorporationIndustryJobsDataset,
     types: Mapping[int, TypesRecord | TypeRecord],
-    market_groups: Mapping[int, DerivedMarketGroup],
+    market_groups: Mapping[int, DerivedMarketGroup | MarketGroupPath],
     industry_activities: Mapping[
         int, IndustryActivitiesRecord | IndustryActivityRecord
     ],
@@ -153,6 +157,7 @@ async def collect_corporation_jobs_report(
     unpublished types. All derived statuses/countdowns use generated_at; raw
     timestamps and status remain unchanged. Only public names require network I/O.
     Private blueprint/output location names are always UNKNOWN for this version.
+    Market groups may be native static paths or legacy derived groups.
 
     Raises:
         RuntimeError: If any universe-name request fails or returns no batches.

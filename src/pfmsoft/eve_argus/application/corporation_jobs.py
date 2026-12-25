@@ -25,21 +25,25 @@ from pfmsoft.eve_argus.reports.corp_industry_jobs import (
 )
 from pfmsoft.eve_argus.settings import EveArgusSettings
 from pfmsoft.eve_argus.static import open_static_snapshot
-from pfmsoft.eve_argus.static.market_paths import (
-    DerivedMarketGroup,
-    argus_market_paths,
+from pfmsoft.eve_argus.static.market_paths import DerivedMarketGroup
+from pfmsoft.eve_argus.static.models import (
+    IndustryActivityRecord,
+    MarketGroupPath,
+    TypeRecord,
 )
-from pfmsoft.eve_argus.static.models import IndustryActivityRecord, TypeRecord
 from pfmsoft.eve_argus.static.snapshot import open_snapshot
 
 
 @dataclass(slots=True, kw_only=True, frozen=True)
 class PreparedCorporationJobs:
-    """Stored jobs and static records from one pinned release."""
+    """Stored jobs and static records from one pinned release.
+
+    Market groups contain native paths for Argus or derived groups for Eve-SD.
+    """
 
     jobs: CorporationIndustryJobsDataset
     types: Mapping[int, TypesRecord | TypeRecord]
-    market_groups: Mapping[int, DerivedMarketGroup]
+    market_groups: Mapping[int, DerivedMarketGroup | MarketGroupPath]
     industry_activities: Mapping[int, IndustryActivitiesRecord | IndustryActivityRecord]
     static_release_id: str
     language: Language | None = None
@@ -92,7 +96,7 @@ def prepare_corporation_jobs(
             dynamic, response_metadata_id=latest.response_metadata_id
         )
         if argus is not None:
-            market_groups = argus_market_paths(argus)
+            market_groups = argus.market_group_paths()
             types = argus.types()
             activities = argus.industry_activities()
         else:

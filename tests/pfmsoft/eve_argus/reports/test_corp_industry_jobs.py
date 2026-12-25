@@ -692,10 +692,14 @@ def test_argus_corporation_jobs_match_legacy_without_write_lock(
     for row in types:
         row["name"]["de"] = f"DE {row['name']['en']}"
     groups: list[dict[str, object]] = [
-        {"marketGroupID": 1, "name": {"en": "Blueprints"}, "hasTypes": False},
+        {
+            "marketGroupID": 1,
+            "name": {"en": "Blueprints", "de": "Baupläne"},
+            "hasTypes": False,
+        },
         {
             "marketGroupID": 10,
-            "name": {"en": "Components"},
+            "name": {"en": "Components", "de": "Komponenten"},
             "parentGroupID": 1,
             "hasTypes": True,
         },
@@ -748,6 +752,12 @@ def test_argus_corporation_jobs_match_legacy_without_write_lock(
     import_release(settings, source=source)
     legacy_open = Mock(side_effect=AssertionError("Legacy source must not be opened"))
     monkeypatch.setattr(operation, "open_snapshot", legacy_open)
+    monkeypatch.setattr(
+        operation,
+        "argus_market_paths",
+        Mock(side_effect=AssertionError("Derived-group adapter used")),
+        raising=False,
+    )
 
     def preflight(_response: object) -> None:
         with closing(sqlite3.connect(dynamic_path, timeout=0)) as writer:
@@ -760,6 +770,8 @@ def test_argus_corporation_jobs_match_legacy_without_write_lock(
         on_selected=preflight,
         argus_static=True,
     )
+    assert prepared.market_groups[1] == ((1,), ("Blueprints",))
+    assert prepared.market_groups[10] == ((1, 10), ("Blueprints", "Components"))
     report = asyncio.run(
         operation.collect_prepared_corporation_jobs(
             prepared, esi_link=Mock(spec=EveLink), generated_at=clock
@@ -791,6 +803,7 @@ def test_argus_corporation_jobs_match_legacy_without_write_lock(
     assert payload["jobs"][0]["blueprint_name"].startswith("DE ")
     assert payload["jobs"][0]["product_name"] == "DE Product"
     assert payload["jobs"][0]["activity_name"] == "ME research"
+    assert payload["jobs"][0]["blueprint_market_path"] == ["Baupläne", "Komponenten"]
     assert names_fetch.await_args is not None
     assert names_fetch.await_args.kwargs["language"] == "de"
     legacy_open.assert_not_called()

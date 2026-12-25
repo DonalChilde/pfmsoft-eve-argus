@@ -1555,6 +1555,8 @@ report = await collect_prepared_corporation_jobs(prepared, esi_link=link)
 
 The optional `on_selected` callback allows preflight before jobs are read.
 Preparation releases its static snapshot before name lookup begins.
+With `argus_static=True`, `prepared.market_groups` contains native
+`MarketGroupPath` values. The legacy default returns derived-group values.
 
 The destination directory is created when necessary. All three files use the stem
 `corporation-jobs-<corporation_id>-<file_safe_received_at>`, where `received_at` is
