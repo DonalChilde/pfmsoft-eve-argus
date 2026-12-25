@@ -2,6 +2,7 @@
 
 import msgspec
 
+from pfmsoft.eve_argus.eve_sde_msgspec import converters
 from pfmsoft.eve_argus.eve_sde_msgspec.models import (
     TypeMaterialsRecord as LegacyTypeMaterialsRecord,
 )
@@ -10,6 +11,7 @@ from pfmsoft.eve_argus.static import (
     TypeMaterials_RandomizedMaterial,
     TypeMaterialsRecord,
 )
+from pfmsoft.eve_argus.static.snapshot import StaticSnapshot
 
 
 def legacy_materials(record: LegacyTypeMaterialsRecord) -> TypeMaterialsRecord:
@@ -36,3 +38,13 @@ def legacy_materials(record: LegacyTypeMaterialsRecord) -> TypeMaterialsRecord:
             )
         ),
     )
+
+
+def legacy_type_materials(snapshot: StaticSnapshot) -> dict[int, TypeMaterialsRecord]:
+    """Convert type materials from a pinned legacy snapshot."""
+    return {
+        record.typeID: legacy_materials(record)
+        for _, record in snapshot.records(
+            "typeMaterials", converter=converters.typeMaterials
+        )
+    }

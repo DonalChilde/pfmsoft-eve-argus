@@ -140,6 +140,47 @@ def static_datasets() -> dict[str, tuple[str, list[dict[str, object]]]]:
     }
 
 
+def test_legacy_materials_read_from_snapshot() -> None:
+    """Keep fixed and randomized materials in the release-pinned adapter."""
+    from pfmsoft.eve_argus.application._legacy_materials import (
+        legacy_type_materials,
+    )
+    from pfmsoft.eve_argus.static import (
+        TypeMaterials_Material,
+        TypeMaterials_RandomizedMaterial,
+    )
+    from pfmsoft.eve_argus.static import (
+        TypeMaterialsRecord as ArgusTypeMaterialsRecord,
+    )
+    from pfmsoft.eve_argus.static.snapshot import StaticSnapshot
+
+    snapshot = Mock(spec=StaticSnapshot)
+    record = converters.typeMaterials(
+        {
+            "typeID": 100,
+            "materials": [{"materialTypeID": 34, "quantity": 200}],
+            "randomizedMaterials": [
+                {"materialTypeID": 35, "quantityMin": 1, "quantityMax": 3}
+            ],
+        }
+    )
+    snapshot.records.return_value = [(100, record)]
+    assert legacy_type_materials(snapshot) == {
+        100: ArgusTypeMaterialsRecord(
+            type_id=100,
+            materials=(TypeMaterials_Material(material_type_id=34, quantity=200),),
+            randomized_materials=(
+                TypeMaterials_RandomizedMaterial(
+                    material_type_id=35, quantity_min=1, quantity_max=3
+                ),
+            ),
+        )
+    }
+    snapshot.records.assert_called_once_with(
+        "typeMaterials", converter=converters.typeMaterials
+    )
+
+
 @dataclass(slots=True, kw_only=True, frozen=True)
 class Static:
     """Generated records and their derived market paths."""

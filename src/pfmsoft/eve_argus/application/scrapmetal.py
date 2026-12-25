@@ -171,18 +171,14 @@ def collect_scrapmetal_reports(
                 argus.market_group_paths(group_ids=group_ids) if group_ids else {}
             )
         else:
-            from pfmsoft.eve_argus.application._legacy_materials import legacy_materials
+            from pfmsoft.eve_argus.application._legacy_materials import (
+                legacy_type_materials,
+            )
             from pfmsoft.eve_argus.application._legacy_types import legacy_types
-            from pfmsoft.eve_argus.eve_sde_msgspec import converters
 
             assert legacy is not None
             types = legacy_types(legacy)
-            type_materials = {
-                record.typeID: legacy_materials(record)
-                for _, record in legacy.records(
-                    "typeMaterials", converter=converters.typeMaterials
-                )
-            }
+            type_materials = legacy_type_materials(legacy)
             market_groups = legacy.market_group_paths()
         deals: list[ScrapmetalHubReport] = []
         price_inputs: list[HubPriceInputs] = []
