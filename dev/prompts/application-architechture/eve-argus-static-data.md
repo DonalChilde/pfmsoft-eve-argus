@@ -27,8 +27,9 @@ Atomic publication and persistent failure reports were completed earlier in
 #### Next slice
 
 The types-export, map-dataset, price-summary, history-summary, planetary
-operations, market-order file-selection, hub-trades and station-trades slices
-are complete; see the implementation progress below.
+operations, market-order file-selection, hub-trades, station-trades and
+corporation-blueprint slices are complete; see the implementation progress
+below.
 Inspect the remaining callers and select the next bounded migration. Keep the
 legacy path available during migration. Commit verified steps and update this
 record.
@@ -124,6 +125,16 @@ This handoff requests continued development, not another investigation of that
 completion issue.
 
 ### Implementation progress
+
+**2026-12-25: corporation blueprints migrated behind an opt-in flag.** The CLI
+`reports corporation-blueprints --argus-static` and Python
+`prepare_corporation_blueprints(..., argus_static=True)` use localized Argus
+types and all market-group paths, including the blueprint root. Inventory and
+missing-original calculations retain their existing behavior. ESI name
+resolution remains unchanged. The legacy path is still the default; the Argus
+path does not fall back or take the legacy lifecycle write lock.
+Validation: 110 focused tests and 1,404 maintained regression tests passed.
+Changed files passed lint, format, type and Pylance syntax checks.
 
 **2026-12-25: station trades migrated behind an opt-in flag.** The CLI
 `reports station-trades --argus-static` and Python

@@ -55,6 +55,13 @@ def corporation_blueprints(
             "--quiet", help="Suppress progress, but not errors or stale-data warnings."
         ),
     ] = False,
+    argus_static: Annotated[
+        bool,
+        typer.Option(
+            "--argus-static",
+            help="Read the active Argus generation; never fall back to Eve-SD.",
+        ),
+    ] = False,
 ) -> None:
     """Report all owned blueprints and missing originals without refreshing inventory."""
     settings = get_eve_argus_settings_from_context(ctx)
@@ -73,6 +80,7 @@ def corporation_blueprints(
                 overwrite=overwrite,
                 messenger=Console(stderr=True, quiet=quiet),
                 errors=errors,
+                argus_static=argus_static,
             )
         )
     except (
@@ -80,6 +88,7 @@ def corporation_blueprints(
         sqlite3.Error,
         SdeError,
         ValueError,
+        LookupError,
         RuntimeError,
         TemplateError,
     ) as error:
@@ -96,6 +105,7 @@ async def _generate_reports(
     overwrite: bool,
     messenger: Console,
     errors: Console,
+    argus_static: bool,
 ) -> None:
     """Select a scoped snapshot, collect once, render all views, then write files."""
     if destination.exists() and not destination.is_dir():
@@ -124,7 +134,10 @@ async def _generate_reports(
         )
 
     prepared = prepare_corporation_blueprints(
-        settings, corporation_id=corporation_id, on_selected=preflight
+        settings,
+        corporation_id=corporation_id,
+        on_selected=preflight,
+        argus_static=argus_static,
     )
     async with EveArgusResources(settings) as resources:
         report = await collect_prepared_corporation_blueprints(

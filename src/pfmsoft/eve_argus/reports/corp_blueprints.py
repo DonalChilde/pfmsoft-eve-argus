@@ -24,6 +24,7 @@ from pfmsoft.eve_argus.static.derived_market_groups import (
     DerivedMarketGroup,
     resolve_market_path,
 )
+from pfmsoft.eve_argus.static.models import TypeRecord
 
 logger = logging.getLogger(__name__)
 type BlueprintKind = Literal["original", "stack", "copy"]
@@ -117,7 +118,7 @@ def collect_universe_name_ids(blueprints: CorporationBlueprintsDataset) -> set[i
 
 def _comparison_universe(
     *,
-    types: Mapping[int, TypesRecord],
+    types: Mapping[int, TypesRecord | TypeRecord],
     market_groups: Mapping[int, DerivedMarketGroup],
 ) -> set[int]:
     root = market_groups.get(2)
@@ -125,7 +126,9 @@ def _comparison_universe(
         raise ValueError("Missing or invalid static blueprint market group root 2.")
     eligible: set[int] = set()
     for type_id, record in types.items():
-        if record.typeID != type_id:
+        if (
+            record.type_id if isinstance(record, TypeRecord) else record.typeID
+        ) != type_id:
             raise ValueError(f"Static type key {type_id} disagrees with record ID.")
         _, _, path_ids, _ = resolve_market_path(
             type_id=type_id, types=types, market_groups=market_groups
@@ -184,7 +187,7 @@ def _summarize_originals(
 async def collect_corporation_blueprints_report(
     *,
     blueprints: CorporationBlueprintsDataset,
-    types: Mapping[int, TypesRecord],
+    types: Mapping[int, TypesRecord | TypeRecord],
     market_groups: Mapping[int, DerivedMarketGroup],
     static_release_id: str,
     esi_link: EveLink,
@@ -269,7 +272,9 @@ async def collect_corporation_blueprints_report(
         rows.append(
             CorporationBlueprintReportRow(
                 **asdict(row),
-                type_name=type_record.name.en,
+                type_name=type_record.name
+                if isinstance(type_record, TypeRecord)
+                else type_record.name.en,
                 published=type_record.published is True,
                 market_group_id=group_id,
                 market_path=path_names,
@@ -288,17 +293,20 @@ async def collect_corporation_blueprints_report(
         )
         if group_id is None or path_names is None:
             raise ValueError(f"Eligible blueprint type {type_id} has no market group.")
+        price = (
+            type_record.base_price
+            if isinstance(type_record, TypeRecord)
+            else type_record.basePrice
+        )
         missing.append(
             MissingBpoRow(
                 type_id=type_id,
-                name=type_record.name.en,
+                name=type_record.name
+                if isinstance(type_record, TypeRecord)
+                else type_record.name.en,
                 market_group_id=group_id,
                 market_path=path_names,
-                base_price=(
-                    float(type_record.basePrice)
-                    if isinstance(type_record.basePrice, (int, float))
-                    else None
-                ),
+                base_price=(float(price) if isinstance(price, (int, float)) else None),
             )
         )
     expiry = blueprints.argus_expires_at or blueprints.expires_at
