@@ -1,7 +1,7 @@
 """Release-pinned market-history selection and active-type discovery."""
 
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from enum import StrEnum
 
 from pfmsoft.eve_link import EsiFailure, EveLink
@@ -20,11 +20,8 @@ from pfmsoft.eve_argus.models.types import Language
 from pfmsoft.eve_argus.settings import EveArgusSettings
 from pfmsoft.eve_argus.static import open_static_snapshot
 from pfmsoft.eve_argus.static.helpers import types_in_blueprint
-from pfmsoft.eve_argus.static.market_paths import (
-    DerivedMarketGroup,
-    argus_market_paths,
-)
-from pfmsoft.eve_argus.static.models import RegionRecord, TypeRecord
+from pfmsoft.eve_argus.static.market_paths import DerivedMarketGroup
+from pfmsoft.eve_argus.static.models import MarketGroupPath, RegionRecord, TypeRecord
 from pfmsoft.eve_argus.static.snapshot import open_snapshot
 
 type SelectionType = TypesRecord | TypeRecord
@@ -122,12 +119,12 @@ async def active_type_ids(
 
 def select_market_type_ids(
     *,
-    market_groups: Mapping[int, DerivedMarketGroup],
+    market_groups: Mapping[int, DerivedMarketGroup | MarketGroupPath],
     types: Mapping[int, SelectionType],
     include: set[int],
     exclude: set[int],
 ) -> set[int]:
-    """Validate static paths and select published, market-listed types.
+    """Validate native paths or legacy groups and select published market types.
 
     Raises:
         ValueError: If datasets are missing, filters are unknown, or published
@@ -147,15 +144,28 @@ def select_market_type_ids(
         group_id = _market_group_id(record)
         if isinstance(group_id, int) and group_id not in market_groups:
             raise ValueError(f"Missing market group {group_id} for type {type_id}.")
+    members: dict[int, set[int]] = {}
+    for type_id in published_ids:
+        group_id = _market_group_id(types[type_id])
+        if isinstance(group_id, int):
+            members.setdefault(group_id, set()).add(type_id)
+    selected: set[int] = set()
+    excluded: set[int] = set()
     for group_id, group in market_groups.items():
+        if isinstance(group, DerivedMarketGroup):
+            path_ids, path_names = group.path_ids, group.path_names
+            type_ids = set(group.type_ids)
+        else:
+            path_ids, path_names = group
+            type_ids = members.get(group_id, set())
         if (
-            not group.path_ids
-            or len(group.path_ids) != len(group.path_names)
-            or group.path_ids[-1] != group_id
-            or not set(group.path_ids) <= market_groups.keys()
+            not path_ids
+            or len(path_ids) != len(path_names)
+            or path_ids[-1] != group_id
+            or not set(path_ids) <= market_groups.keys()
         ):
             raise ValueError(f"Invalid market path for group {group_id}.")
-        for type_id in group.type_ids:
+        for type_id in type_ids:
             if (
                 type_id in published_ids
                 and _market_group_id(types[type_id]) != group_id
@@ -163,12 +173,11 @@ def select_market_type_ids(
                 raise ValueError(
                     f"Market group {group_id} has an inconsistent reference to type {type_id}."
                 )
-    return (
-        filter_type_ids_by_market_path(
-            market_groups, include=include or None, exclude=exclude
-        )
-        & published_ids
-    )
+        if not include or not include.isdisjoint(path_ids):
+            selected.update(type_ids)
+        if not exclude.isdisjoint(path_ids):
+            excluded.update(type_ids)
+    return (selected - excluded) & published_ids
 
 
 def validate_market_type_ids(
@@ -242,18 +251,7 @@ def _prepare_argus_selection(
             or request.include
             or request.exclude
         ):
-            groups = argus_market_paths(snapshot)
-            members: dict[int, list[int]] = {}
-            for type_id, record in types.items():
-                group_id = _market_group_id(record)
-                if record.published is True and isinstance(group_id, int):
-                    members.setdefault(group_id, []).append(type_id)
-            groups = {
-                group_id: replace(
-                    group, type_ids=tuple(sorted(members.get(group_id, ())))
-                )
-                for group_id, group in groups.items()
-            }
+            groups = snapshot.market_group_paths()
             try:
                 selected_ids = select_market_type_ids(
                     market_groups=groups,
@@ -264,8 +262,11 @@ def _prepare_argus_selection(
             except ValueError as error:
                 raise HistorySelectionError(str(error)) from error
             if request.exclude:
-                excluded_ids = filter_type_ids_by_market_path(
-                    groups, include=set(request.exclude)
+                excluded_ids = select_market_type_ids(
+                    market_groups=groups,
+                    types=types,
+                    include=set(request.exclude),
+                    exclude=set(),
                 )
         unpublished_ids = {
             type_id for type_id, record in types.items() if record.published is not True

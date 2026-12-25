@@ -238,7 +238,10 @@ def test_python_selection_uses_one_release_without_cli(
     [
         ("explicit", {11, 99}, set(), set()),
         ("validated", {10, 12}, set(), set()),
+        ("market", set(), set(), set()),
         ("market", set(), {1}, {3}),
+        ("market", set(), {2}, set()),
+        ("market", set(), set(), {1}),
         ("active", set(), {1}, {3}),
         ("industry", set(), {1}, {3}),
         ("scrapmetal", set(), {1}, {3}),
@@ -312,6 +315,12 @@ def test_argus_history_selection_matches_legacy(
     monkeypatch.setattr(
         selection, "open_snapshot", Mock(side_effect=AssertionError("legacy used"))
     )
+    monkeypatch.setattr(
+        selection,
+        "argus_market_paths",
+        Mock(side_effect=AssertionError("derived-group adapter used")),
+        raising=False,
+    )
     argus = prepare_history_selection(
         environment.settings, request=request, argus_static=True
     )
@@ -338,16 +347,44 @@ def test_argus_history_selection_matches_legacy(
             "industry": ["--industry-types"],
             "scrapmetal": ["--scrapmetal"],
         }[mode]
-    if include:
-        args += ["--include", "1"]
-    if exclude:
-        args += ["--exclude", "3"]
+    for group_id in sorted(include):
+        args += ["--include", str(group_id)]
+    for group_id in sorted(exclude):
+        args += ["--exclude", str(group_id)]
     result = invoke(environment, *args, "--argus-static")
     assert result.exit_code == 0, (result.output, result.exception)
     assert "Beispiel" in result.output
-    environment.fetch.assert_awaited_once()
-    assert environment.fetch.await_args is not None
-    assert environment.fetch.await_args.kwargs["type_ids"] == argus_result.type_ids
+    if argus_result.type_ids:
+        environment.fetch.assert_awaited_once()
+        assert environment.fetch.await_args is not None
+        assert environment.fetch.await_args.kwargs["type_ids"] == argus_result.type_ids
+    else:
+        environment.fetch.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "paths",
+    [
+        {1: ((), ())},
+        {1: ((1,), ())},
+        {1: ((2, 1), ("Missing", "Root"))},
+        {1: ((2,), ("Wrong leaf",))},
+    ],
+)
+def test_native_selection_rejects_invalid_paths(
+    paths: dict[int, tuple[tuple[int, ...], tuple[str, ...]]],
+) -> None:
+    """Do not select types from missing or inconsistent native paths."""
+    from pfmsoft.eve_argus.static.models import TypeRecord
+
+    record = TypeRecord(type_id=10, group_id=1, name="Ten", published=True)
+    with pytest.raises(ValueError, match="Invalid market path for group 1"):
+        selection.select_market_type_ids(
+            market_groups=paths,
+            types={10: record},
+            include=set(),
+            exclude=set(),
+        )
 
 
 def test_argus_history_missing_catalog_never_falls_back(
