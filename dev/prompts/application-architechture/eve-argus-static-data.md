@@ -14,6 +14,9 @@ Recent completed steps include:
 
 | Commit | Completed step |
 | --- | --- |
+| `959eaf3` | Verify native market-group import and queries need no legacy cache |
+| `35562a3` | Distinguish JSON Booleans from numbers in schema comparison |
+| `95e897d` | Correct batched market export validation and language overrides |
 | `c7f5ec1` | Verify isolated Eve-SD source upgrades and schema rejection |
 | `b2adea7` | Batch published market-group memberships for exports |
 | `ffef7b6` | Record failed imports for numeric overflow |
@@ -68,8 +71,8 @@ corporation blueprints, station trades, hub trades, scrapmetal, industry inputs
 and market-history selection pass native market paths directly on the Argus
 path. Their legacy inputs remain supported.
 
-The maintained suite passed 1,573 tests after batched market-group memberships
-and isolated-source upgrade coverage. It excludes
+The maintained suite passed 1,581 tests after schema-comparison and
+market-group export fixes. It excludes
 `tests/test_market_order_summary_performance_proof.py`, whose historical proof
 module is absent. Project-wide Ruff reports 28 existing issues in unrelated
 files; project-wide format check reports an existing Python example in this
@@ -88,6 +91,13 @@ and a later compatible release imports without altering the retained generation.
 The README documents preparing this separate source. Keep legacy coordination
 and the legacy default until the remaining callers and lifecycle commands are
 cut over.
+
+Market-group paths belong in the Argus static release: derive them during
+import and query the stored data. Published memberships come from the types
+table. Do not introduce a separate derived-data cache for the Argus path.
+The existing cache serves only the legacy workflow; remove it and its
+dynamic-database coordination after that workflow has been cut over. Native
+imports and reads are tested with the legacy cache module unavailable.
 
 When an app update changes a supported schema, download and import a compatible
 Eve-SD release. The packaged baseline determines import compatibility; an older
