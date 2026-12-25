@@ -190,6 +190,14 @@ _DATASETS = {
         },
         False,
     ),
+    "industryActivities": (
+        "industry_activities",
+        "",
+        {"activity_id": "activityID"},
+        "activity_id",
+        {"activity_id"},
+        False,
+    ),
 }
 _BOOLEANS = {
     "has_types",
@@ -350,6 +358,12 @@ def _insert_dataset(
         else:
             suffix = None
         insert_values: dict[str, int | float | bool | str | None] = dict(values)
+        if dataset == "industryActivities":
+            for field in ("name", "description"):
+                value = record.get(field)
+                if not isinstance(value, str):
+                    raise ValueError(f"Invalid industryActivities.{field}: {value!r}")
+                insert_values[field] = value
         if dataset == "metaGroups":
             insert_values["icon_suffix"] = suffix
         if dataset in {"mapRegions", "mapSolarSystems"}:
@@ -359,37 +373,39 @@ def _insert_dataset(
             f"VALUES ({', '.join('?' for _ in insert_values)})",
             tuple(insert_values.values()),
         )
-        names = _translations(
-            record,
-            dataset=dataset,
-            record_key=str(record_id),
-            field="name",
-            fallbacks=fallbacks,
-        )
-        descriptions = (
-            _translations(
+        if dataset != "industryActivities":
+            names = _translations(
                 record,
                 dataset=dataset,
                 record_key=str(record_id),
-                field="description",
+                field="name",
                 fallbacks=fallbacks,
             )
-            if has_description and "description" in record
-            else {}
-        )
-        if has_description:
-            translation_rows = [
-                (record_id, language, names[language], descriptions.get(language))
-                for language in LANGUAGES
-            ]
-        else:
-            translation_rows = [
-                (record_id, language, names[language]) for language in LANGUAGES
-            ]
-        placeholders = "?, ?, ?, ?" if has_description else "?, ?, ?"
-        connection.executemany(
-            f"INSERT INTO {translation_table} VALUES ({placeholders})", translation_rows
-        )
+            descriptions = (
+                _translations(
+                    record,
+                    dataset=dataset,
+                    record_key=str(record_id),
+                    field="description",
+                    fallbacks=fallbacks,
+                )
+                if has_description and "description" in record
+                else {}
+            )
+            if has_description:
+                translation_rows = [
+                    (record_id, language, names[language], descriptions.get(language))
+                    for language in LANGUAGES
+                ]
+            else:
+                translation_rows = [
+                    (record_id, language, names[language]) for language in LANGUAGES
+                ]
+            placeholders = "?, ?, ?, ?" if has_description else "?, ?, ?"
+            connection.executemany(
+                f"INSERT INTO {translation_table} VALUES ({placeholders})",
+                translation_rows,
+            )
         counts[dataset] += 1
         record_hashes.append(
             hashlib.sha256(
@@ -499,7 +515,7 @@ def import_release(
                 ).hexdigest()
                 imported_at = timestamp()
                 connection.execute(
-                    "INSERT INTO release_metadata VALUES (1, ?, ?, ?, ?, ?, ?, 3, 1, ?)",
+                    "INSERT INTO release_metadata VALUES (1, ?, ?, ?, ?, ?, ?, 4, 1, ?)",
                     (
                         source.release_id,
                         source.build_number,

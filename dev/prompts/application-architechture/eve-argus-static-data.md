@@ -28,9 +28,8 @@ Atomic publication and persistent failure reports were completed earlier in
 
 The types-export, map-dataset, price-summary, history-summary, planetary
 operations, market-order file-selection, hub-trades, station-trades and
-corporation-blueprint slices are complete; see the implementation progress
-below.
-Inspect the remaining callers and select the next bounded migration. Keep the
+corporation-blueprint slices are complete. Format-4 imports also include
+industry activities. Next migrate corporation jobs using that dataset. Keep the
 legacy path available during migration. Commit verified steps and update this
 record.
 
@@ -125,6 +124,16 @@ This handoff requests continued development, not another investigation of that
 completion issue.
 
 ### Implementation progress
+
+**2026-12-25: industry activity dataset implemented.** Format-4 generations
+store each official activity ID, unlocalized name and description. The public
+snapshot returns ID-keyed records. Formats 1 through 3 remain readable and
+unchanged; activity queries on those generations require a new import.
+The packaged schema matches the official baseline. All six official activity
+records imported successfully in memory. Validation: 355 focused tests and
+1,409 maintained regression tests passed. Changed Python files passed lint and
+format checks; the static package and changed static tests passed `ty` and
+Pylance syntax checks.
 
 **2026-12-25: corporation blueprints migrated behind an opt-in flag.** The CLI
 `reports corporation-blueprints --argus-static` and Python

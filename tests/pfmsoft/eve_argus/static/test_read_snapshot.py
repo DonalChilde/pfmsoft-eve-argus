@@ -186,3 +186,22 @@ def test_version_two_generation_keeps_type_datasets_without_maps(
             with pytest.raises(LookupError, match="unavailable in generation"):
                 read()
     assert hashlib.sha256(database.read_bytes()).digest() == before
+
+
+def test_version_three_generation_keeps_maps_without_industry_activities(
+    settings: EveArgusSettings,
+) -> None:
+    """Keep retained format-3 generations immutable and report missing activity data."""
+    database = StaticSettings.from_application(settings).releases / "fixture.sqlite"
+    with sqlite3.connect(database) as connection:
+        connection.executescript(
+            "DROP TABLE industry_activities; PRAGMA user_version=3;"
+        )
+    before = hashlib.sha256(database.read_bytes()).digest()
+    select_release(settings, generation_id="fixture")
+    with open_static_snapshot(settings) as snapshot:
+        assert snapshot.type(34).name == "34 en"
+        assert snapshot.regions() == {}
+        with pytest.raises(LookupError, match="industryActivities.*unavailable"):
+            snapshot.industry_activities()
+    assert hashlib.sha256(database.read_bytes()).digest() == before

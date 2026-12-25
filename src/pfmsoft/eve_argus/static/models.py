@@ -9,6 +9,15 @@ LANGUAGES: tuple[Language, ...] = ("en", "de", "fr", "ja", "ru", "zh", "es", "ko
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class IndustryActivityRecord:
+    """One official industry activity with its unlocalized name and description."""
+
+    activity_id: int
+    name: str
+    description: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class CategoryRecord:
     """One localized source category."""
 

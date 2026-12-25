@@ -1,5 +1,5 @@
 PRAGMA foreign_keys = ON;
-PRAGMA user_version = 3;
+PRAGMA user_version = 4;
 
 CREATE TABLE release_metadata (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -18,6 +18,12 @@ CREATE TABLE dataset_schemas (
     dataset TEXT PRIMARY KEY,
     schema_json TEXT NOT NULL CHECK (json_valid(schema_json)),
     schema_hash TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE industry_activities (
+    activity_id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL
 ) STRICT;
 
 CREATE TABLE market_groups (

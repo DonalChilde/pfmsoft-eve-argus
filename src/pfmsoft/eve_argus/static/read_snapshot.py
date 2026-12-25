@@ -14,6 +14,7 @@ from pfmsoft.eve_argus.static.models import (
     LANGUAGES,
     CategoryRecord,
     GroupRecord,
+    IndustryActivityRecord,
     MarketGroupRecord,
     MetaGroupColor,
     MetaGroupRecord,
@@ -134,6 +135,21 @@ class ArgusSnapshot:
                 "JOIN category_translations l USING (category_id) "
                 "WHERE l.language=? ORDER BY c.category_id",
                 (selected,),
+            )
+        }
+
+    def industry_activities(self) -> dict[int, IndustryActivityRecord]:
+        """Read unlocalized industry activities keyed by their source IDs."""
+        self._require_dataset("industryActivities", version=4)
+        return {
+            row["activity_id"]: IndustryActivityRecord(
+                activity_id=row["activity_id"],
+                name=row["name"],
+                description=row["description"],
+            )
+            for row in self._connection.execute(
+                "SELECT activity_id, name, description FROM industry_activities "
+                "ORDER BY activity_id"
             )
         }
 

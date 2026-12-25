@@ -84,6 +84,7 @@ class Source:
             "metaGroups": [],
             "mapRegions": [],
             "mapSolarSystems": [],
+            "industryActivities": [],
         }
     )
 
@@ -168,6 +169,7 @@ def test_imports_linked_type_datasets_and_localized_fields(tmp_path: Path) -> No
         "metaGroups": 1,
         "mapRegions": 0,
         "mapSolarSystems": 0,
+        "industryActivities": 0,
     }
 
 
@@ -281,6 +283,51 @@ def test_imports_complete_localized_regions_and_solar_systems(tmp_path: Path) ->
         assert other.border is None
 
 
+def test_imports_complete_industry_activities(tmp_path: Path) -> None:
+    """Keep the official ID, name and description without localization."""
+    settings = get_settings(tmp_path)
+    source = Source()
+    source.data["industryActivities"] = [
+        {"activityID": 1, "name": "Manufacturing", "description": "Build items"},
+        {"activityID": 8, "name": "Invention", "description": "Invent copies"},
+    ]
+    result = import_release(settings, source=source)
+    with open_static_snapshot(settings) as snapshot:
+        activities = snapshot.industry_activities()
+        assert tuple(activities) == (1, 8)
+        assert (
+            activities[1].activity_id,
+            activities[1].name,
+            activities[1].description,
+        ) == (1, "Manufacturing", "Build items")
+    assert (
+        import_report(settings, import_id=result.import_id).dataset_counts[
+            "industryActivities"
+        ]
+        == 2
+    )
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        {"activityID": True, "name": "Manufacturing", "description": "Build items"},
+        {"activityID": 1, "name": None, "description": "Build items"},
+        {"activityID": 1, "name": "Manufacturing"},
+    ],
+)
+def test_invalid_industry_activity_fails_import(
+    tmp_path: Path, record: dict[str, object]
+) -> None:
+    """Reject malformed activity IDs and non-string required fields."""
+    settings = get_settings(tmp_path)
+    source = Source()
+    source.data["industryActivities"] = [record]
+    with pytest.raises(ValueError, match="industryActivities"):
+        import_release(settings, source=source)
+    assert list_import_reports(settings)[0].status == "failed"
+
+
 @pytest.mark.parametrize("broken", ["region", "position", "identifiers"])
 def test_map_import_rejects_invalid_relationships_and_values(
     tmp_path: Path, broken: str
@@ -339,6 +386,7 @@ def test_import_localization_publication_and_report(tmp_path: Path) -> None:
         "metaGroups": 0,
         "mapRegions": 0,
         "mapSolarSystems": 0,
+        "industryActivities": 0,
     }
     assert len(report.fallbacks) == 48
     paths = StaticSettings.from_application(settings)
@@ -501,6 +549,7 @@ def test_publication_failure_is_atomic(tmp_path: Path, stage: str) -> None:
         "metaGroups": 0,
         "mapRegions": 0,
         "mapSolarSystems": 0,
+        "industryActivities": 0,
     }
     assert len(failed.fallbacks) == 48
     assert failed.error_message == "injected publication failure"
@@ -558,6 +607,7 @@ def test_source_read_failure_retains_partial_diagnostics(
         "metaGroups": 0,
         "mapRegions": 0,
         "mapSolarSystems": 0,
+        "industryActivities": 0,
     }
     assert len(failed.fallbacks) == 20
     with open_static_snapshot(settings) as snapshot:
@@ -609,6 +659,7 @@ def test_import_rejects_a_different_tenant(tmp_path: Path) -> None:
         "metaGroups": 0,
         "mapRegions": 0,
         "mapSolarSystems": 0,
+        "industryActivities": 0,
     }
     assert failed.fallbacks == ()
 

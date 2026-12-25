@@ -16,6 +16,7 @@ SUPPORTED_DATASETS = (
     "metaGroups",
     "mapRegions",
     "mapSolarSystems",
+    "industryActivities",
 )
 
 

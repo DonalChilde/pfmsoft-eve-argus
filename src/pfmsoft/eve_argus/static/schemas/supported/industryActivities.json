@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "x-sde-key": "activityID",
+  "type": "object",
+  "properties": {
+    "activityID": {
+      "type": "integer",
+      "format": "int32"
+    },
+    "description": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "activityID",
+    "description",
+    "name"
+  ],
+  "additionalProperties": false
+}

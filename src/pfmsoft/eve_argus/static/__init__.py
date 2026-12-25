@@ -19,6 +19,7 @@ from pfmsoft.eve_argus.static.metadata import (
 from pfmsoft.eve_argus.static.models import (
     CategoryRecord,
     GroupRecord,
+    IndustryActivityRecord,
     MarketGroupRecord,
     MetaGroupColor,
     MetaGroupRecord,
@@ -50,6 +51,7 @@ __all__ = [
     "GroupRecord",
     "ImportReport",
     "ImportedRelease",
+    "IndustryActivityRecord",
     "MarketGroupRecord",
     "MetaGroupColor",
     "MetaGroupRecord",
