@@ -741,6 +741,32 @@ def test_direct_source_identity_is_pinned(
         assert list(source.records("types"))[0]["typeID"] == 34
 
 
+def test_direct_source_schema_cannot_mutate_cached_baseline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep caller modifications from changing later preflight or import reads."""
+    from pfmsoft.eve_argus.static import (
+        check_source_schema,
+        download_release_source,
+        import_release,
+    )
+
+    release = _local_release(
+        tmp_path, release="20261217T111834Z", build=3857798, name="Original"
+    )
+    requests = _mock_downloads(monkeypatch, (release,))
+    with download_release_source(tenant="tranquility") as source:
+        schema = source.schema("types")
+        properties = schema["properties"]
+        assert isinstance(properties, dict)
+        properties.clear()
+        report = check_source_schema(source, use_changelog=False)
+        assert report.comparison.compatible
+        imported = import_release(get_settings(tmp_path / "application"), source=source)
+        assert imported.source_release_id == release.name
+    assert sum(url.endswith("/types.schema.json") for url in requests) == 1
+
+
 def test_direct_download_rejects_non_https_asset(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

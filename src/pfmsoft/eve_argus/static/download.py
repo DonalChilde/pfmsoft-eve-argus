@@ -6,6 +6,7 @@ import shutil
 import zlib
 from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
+from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -151,7 +152,7 @@ class _DownloadedSource:
             )
 
     def schema(self, dataset: str) -> dict[str, object]:
-        """Read and cache a supported schema from the captured manifest."""
+        """Return a copy of the supported schema from the captured manifest."""
         table = self._check(dataset)
         if dataset not in self._schemas:
             path = self._directory / f"{dataset}.schema.json"
@@ -163,7 +164,7 @@ class _DownloadedSource:
             except (msgspec.DecodeError, msgspec.ValidationError) as error:
                 raise ValueError(f"Invalid schema for {dataset}: {error}") from error
             self._schemas[dataset] = schema
-        return self._schemas[dataset]
+        return deepcopy(self._schemas[dataset])
 
     def records(self, dataset: str) -> Generator[Mapping[str, object]]:
         """Download a dataset on first access and stream JSON objects from it."""
