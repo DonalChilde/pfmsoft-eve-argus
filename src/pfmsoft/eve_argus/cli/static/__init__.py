@@ -37,7 +37,7 @@ from pfmsoft.eve_argus.static import (
 
 app = typer.Typer(
     no_args_is_help=True,
-    help="Commands for working with static data sets.",
+    help="Manage legacy Eve-SD data and Argus-owned static generations.",
 )
 
 IndentOption = Annotated[
@@ -178,7 +178,11 @@ def init(
 
 @app.command()
 def releases(ctx: typer.Context, indent: IndentOption = DEFAULT_INDENT) -> None:
-    """List retained local releases, newest first."""
+    """List legacy Eve-SD releases, newest first.
+
+    This opens legacy lifecycle coordination and can initialize dynamic data.
+    For Argus-owned generations, use `static generations` instead.
+    """
     with report_errors():
         from pfmsoft.eve_argus.application.static import list_static_releases
 
@@ -199,7 +203,11 @@ def create(
     source: SourceOption = None,
     indent: IndentOption = DEFAULT_INDENT,
 ) -> None:
-    """Create and seed the Argus static database."""
+    """Create and seed the legacy Eve-SD database and rebuild its cache.
+
+    To create an Argus-owned generation, use `static import` with an existing
+    Eve-SD source database instead.
+    """
     if tenant is None:
         tenant = get_eve_argus_settings_from_context(
             ctx
@@ -225,7 +233,11 @@ def sync(
     source: SourceOption = None,
     indent: IndentOption = DEFAULT_INDENT,
 ) -> None:
-    """Synchronize remote latest or a complete local release."""
+    """Synchronize the legacy Eve-SD database and rebuild its cache.
+
+    This does not update Argus-owned generations. Use `static import` with an
+    existing updated Eve-SD source to create a new generation.
+    """
     with report_errors():
         from pfmsoft.eve_argus.application.static import sync_static
 
@@ -245,7 +257,11 @@ def rollback(
     ],
     indent: IndentOption = DEFAULT_INDENT,
 ) -> None:
-    """Activate an earlier retained release without deleting history."""
+    """Activate a retained legacy Eve-SD release and rebuild its cache.
+
+    This does not change Argus-owned generations. Use `static activate` for
+    those generations instead.
+    """
     with report_errors():
         from pfmsoft.eve_argus.application.static import rollback_static
 
@@ -264,7 +280,11 @@ def reset(
     source: SourceOption = None,
     indent: IndentOption = DEFAULT_INDENT,
 ) -> None:
-    """Replace the Argus static database from a complete release."""
+    """Replace the legacy Eve-SD database from a complete release.
+
+    This replaces the legacy database and rebuilds its cache; it does not
+    replace Argus-owned generations. Use `static import` to add a generation.
+    """
     with report_errors():
         _require_source(download=download, source=source)
         from pfmsoft.eve_argus.application.static import reset_static
@@ -299,8 +319,9 @@ def import_static(
 ) -> None:
     """Import and activate an Argus-owned generation offline; restart afterwards.
 
-    Retain older generations and complete import reports. Existing report and
-    export commands still use the legacy source until their callers migrate.
+    Retain older generations and complete import reports. Supported report,
+    export and fetch commands read this generation with --argus-static.
+    Without that option, they still use the legacy source by default.
     """
     with report_errors():
         _require_offline(offline)

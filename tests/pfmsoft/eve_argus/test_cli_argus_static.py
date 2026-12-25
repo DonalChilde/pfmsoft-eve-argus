@@ -252,6 +252,43 @@ def test_initialize_help_describes_argus_offline_option(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
+    ("command", "replacement"),
+    [
+        ("create", "import"),
+        ("sync", "import"),
+        ("reset", "import"),
+        ("rollback", "activate"),
+        ("releases", "generations"),
+    ],
+)
+def test_legacy_lifecycle_help_identifies_store_and_native_command(
+    tmp_path: Path, command: str, replacement: str
+) -> None:
+    """Distinguish legacy lifecycle operations from Argus generations."""
+    settings = get_settings(tmp_path)
+    result = CliRunner().invoke(
+        app, ["static", command, "--help"], obj={SETTINGS_KEY: settings}
+    )
+    assert result.exit_code == 0
+    assert "legacy" in result.stdout.lower()
+    assert replacement in result.stdout
+    assert not StaticSettings.from_application(settings).root.exists()
+    assert not settings.argus_dynamic_database.exists()
+
+
+def test_import_help_identifies_native_opt_in_readers(tmp_path: Path) -> None:
+    """Explain that imports do not change the default legacy readers."""
+    settings = get_settings(tmp_path)
+    result = CliRunner().invoke(
+        app, ["static", "import", "--help"], obj={SETTINGS_KEY: settings}
+    )
+    assert result.exit_code == 0
+    assert "--argus-static" in result.stdout
+    assert "legacy" in result.stdout.lower()
+    assert not StaticSettings.from_application(settings).root.exists()
+
+
+@pytest.mark.parametrize(
     "options,expected",
     [
         (["--argus-static"], "--offline"),
