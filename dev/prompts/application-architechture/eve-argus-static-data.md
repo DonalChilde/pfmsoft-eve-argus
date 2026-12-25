@@ -91,6 +91,8 @@ depend on it.
   counts by dataset, language and outcome; import logs one concise summary.
 - Corporation report name lookups pass the captured application language to
   ESI. Eve-Link includes the effective language header in its cache identity.
+  Market-order fetch requests also use the configured language; their stored
+  order records contain no localized names.
 - Collection methods return dictionaries keyed by record ID. Publication
   filtering runs in SQL and preserves missing flags as `None`.
 - Preflight is advisory. It checks official `afterBuildNumber` thresholds and

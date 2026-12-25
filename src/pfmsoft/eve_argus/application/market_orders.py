@@ -8,6 +8,7 @@ from pfmsoft.eve_argus.eve_argus import EveArgusResources
 from pfmsoft.eve_argus.fetch_esi import update_market_orders
 from pfmsoft.eve_argus.fetch_esi.market_orders import MarketOrdersUpdateResult
 from pfmsoft.eve_argus.fetch_esi.update import UpdateStatus
+from pfmsoft.eve_argus.models.types import Language
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -31,6 +32,7 @@ async def fetch_market_orders(
     *,
     region_ids: Sequence[int],
     compatibility_date: str | None = None,
+    language: Language | None = None,
     on_event: Callable[[MarketOrdersStarted | MarketOrdersResult], None] | None = None,
 ) -> tuple[MarketOrdersResult, ...]:
     """Fetch unique regions in order, stopping after failure or a missing response.
@@ -49,6 +51,7 @@ async def fetch_market_orders(
             resources.argus_dynamic_db_connection,
             region_id=region_id,
             compatibility_date=compatibility_date,
+            language=language,
         )
         response = (
             update.previous_state

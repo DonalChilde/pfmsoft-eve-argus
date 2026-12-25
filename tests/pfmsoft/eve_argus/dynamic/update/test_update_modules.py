@@ -206,10 +206,14 @@ def test_update_market_orders_persists_new_region_response(
     )
 
     result = asyncio.run(
-        market_orders.update_market_orders(object(), connection, region_id=region_id)
+        market_orders.update_market_orders(
+            object(), connection, region_id=region_id, language="de"
+        )
     )
 
     fetch.assert_awaited_once()
+    assert fetch.await_args is not None
+    assert fetch.await_args.kwargs["language"] == "de"
     assert result.status is UpdateStatus.UPDATED
     assert result.new_state is not None
     assert result.new_state.region_id == region_id

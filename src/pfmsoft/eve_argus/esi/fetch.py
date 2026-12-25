@@ -4,9 +4,17 @@ from itertools import batched
 
 import msgspec
 from pfmsoft.eve_link import EsiRequest, EsiResult, EveLink
-from pfmsoft.eve_link.models import EsiAuthorization
+from pfmsoft.eve_link.models import EsiAuthorization, JsonValue
 
 from pfmsoft.eve_argus.models.types import Language, LanguageEnum
+
+
+def _language_header(
+    language: Language | None,
+) -> dict[str, JsonValue] | msgspec.UnsetType:
+    if language is not None and language not in LanguageEnum:
+        raise ValueError(f"Unsupported ESI language: {language}")
+    return msgspec.UNSET if language is None else {"Accept-Language": language}
 
 
 async def _run(esi_link: EveLink, request: EsiRequest) -> EsiResult:
@@ -57,6 +65,7 @@ async def region_market_orders(
     *,
     region_id: int,
     compatibility_date: str | None = None,
+    language: Language | None = None,
 ) -> EsiResult:
     """Fetch market orders for a region."""
     return await _run(
@@ -64,6 +73,7 @@ async def region_market_orders(
         EsiRequest(
             operation_id="GetMarketsRegionIdOrders",
             compatibility_date=compatibility_date,
+            header_parameters=_language_header(language),
             path_parameters={"region_id": region_id},
             query_parameters={"order_type": "all"},
         ),
@@ -93,15 +103,12 @@ async def universe_names(
     language: Language | None = None,
 ) -> list[EsiResult]:
     """Fetch universe names in batches of at most 950."""
-    if language is not None and language not in LanguageEnum:
-        raise ValueError(f"Unsupported ESI language: {language}")
+    headers = _language_header(language)
     requests = [
         EsiRequest(
             operation_id="PostUniverseNames",
             compatibility_date=compatibility_date,
-            header_parameters=(
-                msgspec.UNSET if language is None else {"Accept-Language": language}
-            ),
+            header_parameters=headers,
             request_body=list(batch),
         )
         for batch in batched(ids, 950, strict=False)

@@ -235,6 +235,23 @@ def test_universe_names_batches_requests_and_consumes_all_results() -> None:
     link.run.assert_not_called()
 
 
+def test_market_orders_include_requested_language(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Include the selected language in the Eve-Link request."""
+    import asyncio
+    from unittest.mock import AsyncMock, Mock
+
+    from pfmsoft.eve_argus.esi import fetch
+
+    run = AsyncMock()
+    monkeypatch.setattr(fetch, "_run", run)
+    asyncio.run(fetch.region_market_orders(Mock(), region_id=42, language="de"))
+    assert run.await_args is not None
+    request = run.await_args.args[1]
+    assert request.header_parameters == {"Accept-Language": "de"}
+
+
 def test_job_terminal_failure_is_not_hidden_by_result() -> None:
     """A job-level failure after a result propagates to the caller."""
     import asyncio

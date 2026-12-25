@@ -202,6 +202,8 @@ uv run eve-argus reports corporation-jobs --argus-static --corporation-id 980000
 
 They still resolve corporation and station names through ESI using the
 configured language. Without the flag, they use the legacy static source.
+Market-order fetch requests also carry the configured ESI language; stored
+order data contains no localized names.
 
 See the [static implementation plan](dev/prompts/application-architechture/eve-argus-static-data.md)
 for the current boundary and next steps.

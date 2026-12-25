@@ -171,5 +171,6 @@ async def _fetch_region_orders(
             resources,
             region_ids=region_ids,
             compatibility_date=settings.compatibility_date,
+            language=settings.language,
             on_event=report_progress,
         )

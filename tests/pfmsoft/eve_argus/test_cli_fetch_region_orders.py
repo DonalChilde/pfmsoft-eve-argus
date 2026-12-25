@@ -47,6 +47,7 @@ def test_market_orders_api_stops_on_failure_and_preserves_results() -> None:
                 resources,
                 region_ids=(42, 42, 43),
                 compatibility_date="2026-01-01",
+                language="de",
                 on_event=events.append,
             )
         )
@@ -63,6 +64,7 @@ def test_market_orders_api_stops_on_failure_and_preserves_results() -> None:
         resources.argus_dynamic_db_connection,
         region_id=42,
         compatibility_date="2026-01-01",
+        language="de",
     )
 
 
@@ -162,7 +164,7 @@ def environment(monkeypatch: pytest.MonkeyPatch) -> CommandEnvironment:
     order_counter = Mock(return_value=12345)
     monkeypatch.setattr(operation.read, "market_order_count", order_counter)
     return CommandEnvironment(
-        settings=Mock(spec=EveArgusSettings),
+        settings=Mock(spec=EveArgusSettings, language="de"),
         resources=resources,
         factory=factory,
         manager=manager,
@@ -206,6 +208,7 @@ def test_fetch_selected_regions(
             environment.resources.argus_dynamic_db_connection,
             region_id=region_id,
             compatibility_date=environment.settings.compatibility_date,
+            language="de",
         )
         for region_id in region_ids
     ]
