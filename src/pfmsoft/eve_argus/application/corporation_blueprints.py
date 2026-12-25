@@ -22,21 +22,21 @@ from pfmsoft.eve_argus.reports.corp_blueprints import (
 )
 from pfmsoft.eve_argus.settings import EveArgusSettings
 from pfmsoft.eve_argus.static import open_static_snapshot
-from pfmsoft.eve_argus.static.market_paths import (
-    DerivedMarketGroup,
-    argus_market_paths,
-)
-from pfmsoft.eve_argus.static.models import TypeRecord
+from pfmsoft.eve_argus.static.market_paths import DerivedMarketGroup
+from pfmsoft.eve_argus.static.models import MarketGroupPath, TypeRecord
 from pfmsoft.eve_argus.static.snapshot import open_snapshot
 
 
 @dataclass(slots=True, kw_only=True, frozen=True)
 class PreparedCorporationBlueprints:
-    """Stored inventory and static records from one pinned release."""
+    """Stored inventory and static records from one pinned release.
+
+    Market groups contain native paths for Argus or derived groups for Eve-SD.
+    """
 
     blueprints: CorporationBlueprintsDataset
     types: Mapping[int, TypesRecord | TypeRecord]
-    market_groups: Mapping[int, DerivedMarketGroup]
+    market_groups: Mapping[int, DerivedMarketGroup | MarketGroupPath]
     static_release_id: str
     language: Language | None = None
 
@@ -90,7 +90,7 @@ def prepare_corporation_blueprints(
         )
         if argus is not None:
             types = argus.types()
-            market_groups = argus_market_paths(argus)
+            market_groups = argus.market_group_paths()
         else:
             assert legacy is not None
             market_groups = legacy.market_groups()

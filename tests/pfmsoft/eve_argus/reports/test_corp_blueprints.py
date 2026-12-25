@@ -226,6 +226,33 @@ def test_complete_collection(inputs: Inputs) -> None:
 
 
 @pytest.mark.parametrize(
+    "root",
+    [((2,), ()), ((1, 2), ("Root", "Blueprints")), ((), ())],
+)
+def test_native_blueprint_paths_reject_invalid_root_before_network(
+    inputs: Inputs, root: tuple[tuple[int, ...], tuple[str, ...]]
+) -> None:
+    """Malformed native blueprint roots cannot define the comparison universe."""
+    groups = {
+        group_id: (group.path_ids, group.path_names)
+        for group_id, group in inputs.groups.items()
+    }
+    groups[2] = root
+    with pytest.raises(ValueError, match="blueprint market group root"):
+        asyncio.run(
+            collect_corporation_blueprints_report(
+                blueprints=inputs.blueprints,
+                types=inputs.types,
+                market_groups=groups,
+                static_release_id=RELEASE,
+                esi_link=Mock(spec=EveLink),
+                generated_at=Instant.parse_iso("2026-10-18T00:00:00Z"),
+            )
+        )
+    inputs.names.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
     "location", [2004, 30000001, 59999999, 64000000, 2**31, 1040000000001]
 )
 def test_lookup_excludes_nonstation_namespaces(inputs: Inputs, location: int) -> None:
@@ -783,6 +810,12 @@ def test_argus_blueprints_match_legacy_and_keep_full_comparison_universe(
     import_release(settings, source=source)
     legacy_open = Mock(side_effect=AssertionError("Legacy source must not be opened"))
     monkeypatch.setattr(operation, "open_snapshot", legacy_open)
+    monkeypatch.setattr(
+        operation,
+        "argus_market_paths",
+        Mock(side_effect=AssertionError("Derived-group adapter used")),
+        raising=False,
+    )
 
     def preflight(_response: object) -> None:
         with closing(sqlite3.connect(dynamic_path, timeout=0)) as writer:
@@ -792,6 +825,8 @@ def test_argus_blueprints_match_legacy_and_keep_full_comparison_universe(
     prepared = operation.prepare_corporation_blueprints(
         settings, corporation_id=98000001, on_selected=preflight, argus_static=True
     )
+    assert prepared.market_groups[2] == ((2,), ("Blueprints",))
+    assert prepared.market_groups[20] == ((2, 20), ("Blueprints", "Components"))
     report = asyncio.run(
         operation.collect_prepared_corporation_blueprints(
             prepared, esi_link=Mock(spec=EveLink), generated_at=clock
@@ -824,6 +859,10 @@ def test_argus_blueprints_match_legacy_and_keep_full_comparison_universe(
     assert payload["static_release_id"] == "argus-release"
     assert all(row["type_name"].startswith("DE ") for row in payload["inventory"])
     assert all(row["name"].startswith("DE ") for row in payload["missing_bpos"])
+    assert payload["missing_bpos"][0]["market_path"] == [
+        "DE Blueprints",
+        "DE Components",
+    ]
     assert inputs.names.await_args is not None
     assert inputs.names.await_args.kwargs["language"] == "de"
     legacy_open.assert_not_called()

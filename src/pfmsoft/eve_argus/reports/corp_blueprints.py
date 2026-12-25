@@ -25,7 +25,7 @@ from pfmsoft.eve_argus.static.derived_market_groups import (
     DerivedMarketGroup,
     resolve_market_path,
 )
-from pfmsoft.eve_argus.static.models import TypeRecord
+from pfmsoft.eve_argus.static.models import MarketGroupPath, TypeRecord
 
 logger = logging.getLogger(__name__)
 type BlueprintKind = Literal["original", "stack", "copy"]
@@ -120,10 +120,17 @@ def collect_universe_name_ids(blueprints: CorporationBlueprintsDataset) -> set[i
 def _comparison_universe(
     *,
     types: Mapping[int, TypesRecord | TypeRecord],
-    market_groups: Mapping[int, DerivedMarketGroup],
+    market_groups: Mapping[int, DerivedMarketGroup | MarketGroupPath],
 ) -> set[int]:
     root = market_groups.get(2)
-    if root is None or root.path_ids != (2,) or len(root.path_names) != 1:
+    if root is None:
+        raise ValueError("Missing or invalid static blueprint market group root 2.")
+    root_ids, root_names = (
+        (root.path_ids, root.path_names)
+        if isinstance(root, DerivedMarketGroup)
+        else root
+    )
+    if root_ids != (2,) or len(root_names) != 1:
         raise ValueError("Missing or invalid static blueprint market group root 2.")
     eligible: set[int] = set()
     for type_id, record in types.items():
@@ -189,7 +196,7 @@ async def collect_corporation_blueprints_report(
     *,
     blueprints: CorporationBlueprintsDataset,
     types: Mapping[int, TypesRecord | TypeRecord],
-    market_groups: Mapping[int, DerivedMarketGroup],
+    market_groups: Mapping[int, DerivedMarketGroup | MarketGroupPath],
     static_release_id: str,
     esi_link: EveLink,
     generated_at: Instant,
@@ -201,6 +208,7 @@ async def collect_corporation_blueprints_report(
     All owned types remain visible, but missing originals are compared only
     against published types beneath market group 2.
     Unsupported or omitted location names are UNKNOWN with diagnostics in JSON/logs.
+    Market groups may be native static paths or legacy derived groups.
 
     Raises:
         ValueError: For invalid quantities, timestamps, source/static references, or names.

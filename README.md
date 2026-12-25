@@ -1287,6 +1287,8 @@ report = await collect_prepared_corporation_blueprints(prepared, esi_link=link)
 Preparation owns and releases its static snapshot; an optional `on_selected`
 callback allows preflight before inventory is read. Name lookup uses the
 caller-owned link after the static lifecycle lock is released.
+With `argus_static=True`, `prepared.market_groups` contains native
+`MarketGroupPath` values. The legacy default returns derived-group values.
 
 ## Industry production report
 
