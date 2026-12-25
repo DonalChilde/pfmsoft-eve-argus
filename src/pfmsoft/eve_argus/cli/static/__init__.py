@@ -29,7 +29,9 @@ from pfmsoft.eve_argus.static import (
     check_source_schema,
     import_release,
     import_report,
+    import_report_summary,
     list_generations,
+    list_import_report_summaries,
     list_import_reports,
     open_release_source,
     prune_generation,
@@ -315,16 +317,29 @@ def import_reports(
         str | None,
         typer.Option("--import-id", help="Inspect one attempt, including fallbacks."),
     ] = None,
+    summary: Annotated[
+        bool,
+        typer.Option(
+            "--summary", help="Show grouped counts without individual fallbacks."
+        ),
+    ] = False,
     indent: IndentOption = DEFAULT_INDENT,
 ) -> None:
     """Inspect persisted Argus import attempts and their localization diagnostics."""
     with report_errors():
         settings = get_eve_argus_settings_from_context(ctx)
-        result = (
-            list_import_reports(settings)
-            if import_id is None
-            else import_report(settings, import_id=import_id)
-        )
+        if summary:
+            result = (
+                list_import_report_summaries(settings)
+                if import_id is None
+                else import_report_summary(settings, import_id=import_id)
+            )
+        else:
+            result = (
+                list_import_reports(settings)
+                if import_id is None
+                else import_report(settings, import_id=import_id)
+            )
         write_json(result, indent=indent)
 
 

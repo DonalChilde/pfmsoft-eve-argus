@@ -37,6 +37,20 @@ class ImportReport:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class ImportReportSummary:
+    """Stored attempt and grouped diagnostics without individual fallback rows."""
+
+    import_id: str
+    status: str
+    generation_id: str | None
+    source_release_id: str | None
+    dataset_counts: dict[str, int]
+    fallback_counts: tuple[TranslationFallbackCount, ...]
+    error_message: str | None
+    retired_generation_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class ImportedRelease:
     """A completed immutable database generation."""
 
@@ -187,6 +201,77 @@ def import_report(settings: EveArgusSettings, *, import_id: str) -> ImportReport
                 if "retired_generation_id" in row.keys()
                 else None
             ),
+        )
+
+
+def _report_summary(
+    connection: sqlite3.Connection, *, row: sqlite3.Row
+) -> ImportReportSummary:
+    import_id = row["import_id"]
+    counts = {
+        entry["dataset"]: entry["record_count"]
+        for entry in connection.execute(
+            "SELECT dataset, record_count FROM import_dataset_reports "
+            "WHERE import_id=? ORDER BY dataset",
+            (import_id,),
+        )
+    }
+    fallback_counts = tuple(
+        TranslationFallbackCount(
+            dataset=entry["dataset"],
+            requested_language=entry["requested_language"],
+            outcome=entry["outcome"],
+            count=entry["total"],
+        )
+        for entry in connection.execute(
+            "SELECT dataset, requested_language, outcome, COUNT(*) AS total "
+            "FROM import_fallbacks WHERE import_id=? "
+            "GROUP BY dataset, requested_language, outcome "
+            "ORDER BY dataset, requested_language, outcome",
+            (import_id,),
+        )
+    )
+    return ImportReportSummary(
+        import_id=import_id,
+        status=row["status"],
+        generation_id=row["generation_id"],
+        source_release_id=row["source_release_id"],
+        dataset_counts=counts,
+        fallback_counts=fallback_counts,
+        error_message=row["error_message"],
+        retired_generation_id=(
+            row["retired_generation_id"]
+            if "retired_generation_id" in row.keys()
+            else None
+        ),
+    )
+
+
+def import_report_summary(
+    settings: EveArgusSettings, *, import_id: str
+) -> ImportReportSummary:
+    """Read grouped counts for one attempt without loading its fallback rows."""
+    paths = StaticSettings.from_application(settings)
+    with open_database(paths.catalog) as connection:
+        row = connection.execute(
+            "SELECT * FROM import_reports WHERE import_id=?", (import_id,)
+        ).fetchone()
+        if row is None:
+            raise LookupError(f"Unknown static import: {import_id}")
+        return _report_summary(connection, row=row)
+
+
+def list_import_report_summaries(
+    settings: EveArgusSettings,
+) -> tuple[ImportReportSummary, ...]:
+    """Read grouped counts for stored attempts in start-time order."""
+    paths = StaticSettings.from_application(settings)
+    with open_database(paths.catalog) as connection:
+        return tuple(
+            _report_summary(connection, row=row)
+            for row in connection.execute(
+                "SELECT * FROM import_reports ORDER BY started_at, import_id"
+            )
         )
 
 

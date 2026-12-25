@@ -89,6 +89,8 @@ depend on it.
 - All eight supported languages are prepared during import. Query methods
   return localized strings without doing fallback work. Reports group fallback
   counts by dataset, language and outcome; import logs one concise summary.
+  The import-report summary API and CLI option aggregate counts without loading
+  individual diagnostics, which remain available in detailed reports.
 - Corporation report name lookups pass the captured application language to
   ESI. Eve-Link includes the effective language header in its cache identity.
   Market-order fetch requests also use the configured language; their stored

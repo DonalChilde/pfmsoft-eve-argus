@@ -664,6 +664,38 @@ def test_failed_import_preserves_active_and_retains_report(tmp_path: Path) -> No
     )
 
 
+def test_import_report_summaries_include_counts_without_individual_fallbacks(
+    tmp_path: Path,
+) -> None:
+    """Inspect one or all attempts using grouped diagnostics only."""
+    from pfmsoft.eve_argus.static import (
+        import_report_summary,
+        list_import_report_summaries,
+    )
+
+    settings = get_settings(tmp_path)
+    imported = import_release(settings, source=Source())
+    broken = Source(release_id="broken")
+    broken.schemas["types"] = {"type": "object"}
+    with pytest.raises(ValueError):
+        import_release(settings, source=broken)
+
+    full = import_report(settings, import_id=imported.import_id)
+    summary = import_report_summary(settings, import_id=imported.import_id)
+    assert summary.import_id == full.import_id
+    assert summary.generation_id == full.generation_id
+    assert summary.dataset_counts == full.dataset_counts
+    assert summary.fallback_counts == full.fallback_counts
+    assert not hasattr(summary, "fallbacks")
+    summaries = list_import_report_summaries(settings)
+    assert len(summaries) == 2
+    failed = next(item for item in summaries if item.status == "failed")
+    assert failed.source_release_id == "broken"
+    assert failed.error_message
+    with pytest.raises(LookupError, match="missing"):
+        import_report_summary(settings, import_id="missing")
+
+
 def test_failed_relationship_reports_the_affected_record(tmp_path: Path) -> None:
     """Keep the previous generation and report the broken relationship."""
     settings = get_settings(tmp_path)
@@ -1396,7 +1428,7 @@ def test_prune_refuses_symlinked_release_file(tmp_path: Path) -> None:
 
 def test_prune_upgrades_catalog_one_without_losing_reports(tmp_path: Path) -> None:
     """Upgrade an older catalog only during explicit offline pruning."""
-    from pfmsoft.eve_argus.static import prune_generation
+    from pfmsoft.eve_argus.static import import_report_summary, prune_generation
 
     settings = get_settings(tmp_path)
     first = import_release(settings, source=Source())
@@ -1408,9 +1440,17 @@ def test_prune_upgrades_catalog_one_without_losing_reports(tmp_path: Path) -> No
     assert (
         import_report(settings, import_id=first.import_id).retired_generation_id is None
     )
+    assert (
+        import_report_summary(settings, import_id=first.import_id).retired_generation_id
+        is None
+    )
     prune_generation(settings, generation_id=first.generation_id)
     assert (
         import_report(settings, import_id=first.import_id).retired_generation_id
+        == first.generation_id
+    )
+    assert (
+        import_report_summary(settings, import_id=first.import_id).retired_generation_id
         == first.generation_id
     )
     with open_database(paths.catalog) as catalog:

@@ -119,6 +119,29 @@ def test_import_inspect_and_activate_argus_generations(tmp_path: Path) -> None:
     assert (
         sum(row["count"] for row in json.loads(report.stdout)["fallback_counts"]) == 14
     )
+    summaries = runner.invoke(
+        app, ["static", "import-reports", "--summary"], obj=context
+    )
+    assert summaries.exit_code == 0, summaries.output
+    summary_rows = json.loads(summaries.stdout)
+    assert len(summary_rows) == 2
+    assert all("fallbacks" not in row for row in summary_rows)
+    summary = runner.invoke(
+        app,
+        [
+            "static",
+            "import-reports",
+            "--summary",
+            "--import-id",
+            first_generation["import_id"],
+        ],
+        obj=context,
+    )
+    assert summary.exit_code == 0, summary.output
+    result = json.loads(summary.stdout)
+    assert result["dataset_counts"] == json.loads(report.stdout)["dataset_counts"]
+    assert result["fallback_counts"] == json.loads(report.stdout)["fallback_counts"]
+    assert "fallbacks" not in result
 
     activated = runner.invoke(
         app,
@@ -186,6 +209,15 @@ def test_recover_reports_interrupted_attempts_offline(tmp_path: Path) -> None:
     assert report["staging_entries"] == [str(staged)]
     assert "restart" in result.stderr.lower()
     assert staged.is_file()
+    summary = CliRunner().invoke(
+        app,
+        ["static", "import-reports", "--summary", "--import-id", "unfinished"],
+        obj={SETTINGS_KEY: settings},
+    )
+    assert summary.exit_code == 0, summary.output
+    data = json.loads(summary.stdout)
+    assert data["source_release_id"] is None
+    assert data["fallback_counts"] == []
 
 
 def test_validate_reports_generation_without_activation(tmp_path: Path) -> None:
@@ -231,11 +263,23 @@ def test_prune_removes_only_selected_inactive_generation(tmp_path: Path) -> None
     assert "restart" in result.stderr.lower()
 
 
-@pytest.mark.parametrize("command", ["generations", "state", "import-reports"])
-def test_missing_catalog_reads_never_initialize(tmp_path: Path, command: str) -> None:
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ("generations",),
+        ("state",),
+        ("import-reports",),
+        ("import-reports", "--summary"),
+    ],
+)
+def test_missing_catalog_reads_never_initialize(
+    tmp_path: Path, arguments: tuple[str, ...]
+) -> None:
     """Report missing catalog storage on stderr with no success-shaped output."""
     settings = get_settings(tmp_path)
-    result = CliRunner().invoke(app, ["static", command], obj={SETTINGS_KEY: settings})
+    result = CliRunner().invoke(
+        app, ["static", *arguments], obj={SETTINGS_KEY: settings}
+    )
     assert result.exit_code != 0
     assert result.stdout == ""
     assert "Error:" in result.stderr

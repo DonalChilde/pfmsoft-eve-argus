@@ -86,6 +86,8 @@ uv run eve-argus static generations
 uv run eve-argus static state
 uv run eve-argus static import-reports
 uv run eve-argus static import-reports --import-id IMPORT_ID
+uv run eve-argus static import-reports --summary
+uv run eve-argus static import-reports --summary --import-id IMPORT_ID
 uv run eve-argus static validate --generation GENERATION_ID
 uv run eve-argus static activate --generation GENERATION_ID --offline
 uv run eve-argus static recover --offline
@@ -109,6 +111,11 @@ Pruning removes exactly one inactive generation. It preserves import diagnostics
 and records the removed ID as `retired_generation_id`. It never removes the
 active generation. If file removal fails after catalog update, recovery lists
 the unregistered file for inspection.
+
+Import-report summaries return grouped fallback totals without loading or
+printing individual diagnostics. Python callers can use
+`import_report_summary()` and `list_import_report_summaries()`. Omit
+`--summary` to inspect individual diagnostics.
 
 Imports, activation and snapshot reads require the tenant configured by the
 embedded Eve-SD `default_tenant`. Configure that tenant before importing another
