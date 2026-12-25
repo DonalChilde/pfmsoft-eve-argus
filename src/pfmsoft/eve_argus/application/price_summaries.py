@@ -207,19 +207,14 @@ def collect_regional_price_summaries(
         else:
             from pfmsoft.eve_argus.application._legacy_regions import (
                 legacy_region_names,
+                legacy_solar_system_scopes,
             )
-            from pfmsoft.eve_argus.eve_sde_msgspec import converters
             from pfmsoft.eve_argus.static.snapshot import open_snapshot
 
             legacy = stack.enter_context(open_snapshot(settings))
             argus = None
             regions = legacy_region_names(legacy)
-            systems = {
-                record.solarSystemID: (record.regionID, record.name.en)
-                for _, record in legacy.records(
-                    "mapSolarSystems", converter=converters.mapSolarSystems
-                )
-            }
+            systems = legacy_solar_system_scopes(legacy)
             release_id = legacy.release_id
         scopes = _resolve_scopes(
             region_ids=region_ids,

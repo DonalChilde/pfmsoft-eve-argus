@@ -33,6 +33,16 @@ def legacy_region_names(snapshot: StaticSnapshot) -> dict[int, str]:
     }
 
 
+def legacy_solar_system_scopes(snapshot: StaticSnapshot) -> dict[int, tuple[int, str]]:
+    """Read each system's region and English name from a pinned legacy snapshot."""
+    return {
+        record.solarSystemID: (record.regionID, record.name.en)
+        for _, record in snapshot.records(
+            "mapSolarSystems", converter=converters.mapSolarSystems
+        )
+    }
+
+
 def load_legacy_region_ids(settings: EveArgusSettings) -> set[int]:
     """Read legacy region IDs under the snapshot lock."""
     from pfmsoft.eve_argus.static.snapshot import open_snapshot

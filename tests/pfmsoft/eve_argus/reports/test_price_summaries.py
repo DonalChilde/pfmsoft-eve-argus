@@ -133,6 +133,22 @@ def environment(
     )
 
 
+def test_legacy_solar_system_scopes_use_pinned_snapshot(
+    environment: Environment,
+) -> None:
+    """Resolve each system's region and English name from the selected release."""
+    from pfmsoft.eve_argus.application._legacy_regions import (
+        legacy_solar_system_scopes,
+    )
+    from pfmsoft.eve_argus.static.snapshot import open_snapshot
+
+    with open_snapshot(environment.settings) as snapshot:
+        systems = legacy_solar_system_scopes(snapshot)
+    assert systems == {
+        hub.system_id: (hub.region_id, hub.system_name) for hub in MARKET_HUBS
+    }
+
+
 def save(
     env: Environment,
     *,
