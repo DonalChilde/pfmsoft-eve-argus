@@ -819,7 +819,10 @@ def test_hub_trades_api_collects_reports_and_releases_lock_before_matching(
 
 
 def test_argus_hub_trades_match_legacy_and_do_not_take_write_lock(
-    environment: Environment, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    environment: Environment,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    run_without_legacy_static: Callable[..., None],
 ) -> None:
     """Keep subtree filters, packaged volume and event timing across sources."""
     from pfmsoft.eve_argus.application.hub_trades import (
@@ -868,10 +871,30 @@ def test_argus_hub_trades_match_legacy_and_do_not_take_write_lock(
         "blueprints": [],
     }.__getitem__
     import_release(environment.settings, source=source)
-    legacy_open = Mock(side_effect=AssertionError("Legacy source must not be opened"))
-    monkeypatch.setattr(
-        "pfmsoft.eve_argus.application.hub_trades.open_snapshot", legacy_open
+    run_without_legacy_static(
+        """
+from pathlib import Path
+from unittest.mock import Mock
+
+from pfmsoft.eve_argus.application.hub_trades import collect_hub_trade_reports
+from pfmsoft.eve_argus.reports.hub_trades import HubTradesOptions
+from pfmsoft.eve_argus.settings import EveArgusSettings, get_settings
+
+settings = Mock(spec=EveArgusSettings, language="en")
+settings.application_directory = Path(sys.argv[1])
+settings.argus_dynamic_database = Path(sys.argv[2])
+settings.eve_link_settings = get_settings(settings.application_directory).eve_link_settings
+reports = collect_hub_trade_reports(
+    settings, options=HubTradesOptions(include_market_group_ids=(9,)), argus_static=True
+)
+assert all(report.static_release_id == "argus-release" for report in reports)
+assert any(row.type_name == "Laser" for row in reports[0].records)
+""",
+        str(environment.settings.application_directory),
+        str(environment.dynamic_path),
     )
+    legacy_open = Mock(side_effect=AssertionError("Legacy source must not be opened"))
+    monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", legacy_open)
 
     def event_callback(event: HubTradesEvent) -> None:
         if isinstance(event, HubTradesReading):
@@ -926,9 +949,7 @@ def test_cli_missing_argus_hub_trades_never_falls_back(
     """Report missing Argus data even when quiet and do not write files."""
     save_orders(environment)
     legacy_open = Mock(side_effect=AssertionError("Legacy source must not be opened"))
-    monkeypatch.setattr(
-        "pfmsoft.eve_argus.application.hub_trades.open_snapshot", legacy_open
-    )
+    monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", legacy_open)
     output = tmp_path / "missing-hubs"
     result = invoke(environment, output, "--argus-static", "--quiet")
     assert result.exit_code == 1

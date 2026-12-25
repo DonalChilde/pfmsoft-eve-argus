@@ -57,8 +57,9 @@ the legacy module re-exports it for compatibility.
 History and price summary, station and hub trade, corporation blueprint and
 jobs, and scrapmetal collectors no longer import generated Eve-SD models. They
 accept legacy records through structural protocols until the cutover.
-The history-summary, price-summary, planetary-operations and station-trades
-applications load their legacy adapters only when the legacy path is selected.
+The history-summary, price-summary, planetary-operations, station-trades and
+hub-trades applications load their legacy adapters only when the legacy path is
+selected.
 History summaries, price summaries, planetary operations, corporation jobs,
 corporation blueprints, station trades, hub trades, scrapmetal, industry inputs
 and market-history selection pass native market paths directly on the Argus
