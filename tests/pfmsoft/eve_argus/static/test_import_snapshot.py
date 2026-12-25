@@ -1015,23 +1015,72 @@ def test_validate_missing_catalog_or_generation_does_not_initialize(
         validate_generation(settings, generation_id="missing")
 
 
-def test_validate_retained_format_five(tmp_path: Path) -> None:
-    """Validate and activate older retained models without newer datasets."""
+@pytest.mark.parametrize(
+    ("version", "datasets"),
+    [
+        (1, ("marketGroups", "types")),
+        (2, ("marketGroups", "types", "groups", "categories", "metaGroups")),
+        (
+            3,
+            (
+                "marketGroups",
+                "types",
+                "groups",
+                "categories",
+                "metaGroups",
+                "mapRegions",
+                "mapSolarSystems",
+            ),
+        ),
+        (
+            4,
+            (
+                "marketGroups",
+                "types",
+                "groups",
+                "categories",
+                "metaGroups",
+                "mapRegions",
+                "mapSolarSystems",
+                "industryActivities",
+            ),
+        ),
+        (
+            5,
+            (
+                "marketGroups",
+                "types",
+                "groups",
+                "categories",
+                "metaGroups",
+                "mapRegions",
+                "mapSolarSystems",
+                "industryActivities",
+                "typeMaterials",
+            ),
+        ),
+    ],
+)
+def test_validate_retained_older_formats(
+    tmp_path: Path, version: int, datasets: tuple[str, ...]
+) -> None:
+    """Validate and activate older retained models without newer dataset schemas."""
     from pfmsoft.eve_argus.static import validate_generation
 
     settings = get_settings(tmp_path)
     imported = import_release(settings, source=Source())
     imported.database.chmod(0o644)
     with sqlite3.connect(imported.database) as connection:
-        connection.executescript(
-            "DROP TABLE blueprint_materials; DROP TABLE blueprint_products;"
-            "DROP TABLE blueprint_skills; DROP TABLE blueprint_activities;"
-            "DROP TABLE blueprints; DELETE FROM dataset_schemas WHERE dataset='blueprints';"
-            "UPDATE release_metadata SET model_version=5; PRAGMA user_version=5;"
+        placeholders = ", ".join("?" for _ in datasets)
+        connection.execute(
+            f"DELETE FROM dataset_schemas WHERE dataset NOT IN ({placeholders})",
+            datasets,
         )
+        connection.execute("UPDATE release_metadata SET model_version=?", (version,))
+        connection.execute(f"PRAGMA user_version={version}")
     report = validate_generation(settings, generation_id=imported.generation_id)
-    assert report.model_version == 5
-    assert "typeMaterials" in report.datasets
+    assert report.model_version == version
+    assert set(report.datasets) == set(datasets)
     assert "blueprints" not in report.datasets
     import_release(settings, source=Source())
     rollback_release(settings, generation_id=imported.generation_id)

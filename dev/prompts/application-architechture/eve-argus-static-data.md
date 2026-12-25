@@ -99,7 +99,7 @@ installing or synchronizing dependencies. `PROJECT-OVERVIEW.md` was absent in
 this session; use the repository instructions, manifest and maintained source.
 Keep temporary files in `dev/tmp`. Do not push.
 
-The last maintained regression run passed **1,463 tests**:
+The last maintained regression run passed **1,472 tests**:
 
 ```bash
 uv run --no-sync pytest -q \
@@ -116,6 +116,8 @@ Start validation with the affected static and export tests. Use the full
 command above after targeted tests pass. Run `uv run --no-sync ruff check`,
 `uv run --no-sync ruff format --check` and `uv run --no-sync ty check` on the
 changed files. Relevant changed files passed Ruff, `ty` and Pylance syntax checks.
+Project-wide Ruff reports pre-existing issues in unrelated files. The
+project-wide format check also reports an unchanged Python example in this plan.
 
 The official baseline release `20261217T111834Z`, build `3857798`, was
 converted in an in-memory SQLite database. All 81,414 records in the ten
@@ -125,6 +127,8 @@ exactly. Some blueprint child type IDs are absent from the source types
 dataset, so the import preserves those references without child type foreign
 keys. None of the published manufacturing blueprints with a single product
 referenced a missing product type in that baseline.
+The original release schemas for formats 1-5 also passed in-memory validation
+with representative records.
 
 #### Previous session completion issue
 

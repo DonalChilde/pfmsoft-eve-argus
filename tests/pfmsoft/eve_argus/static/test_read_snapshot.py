@@ -8,7 +8,6 @@ from pathlib import Path
 import pytest
 
 from pfmsoft.eve_argus.settings import EveArgusSettings, get_settings
-from pfmsoft.eve_argus.static.catalog import select_release
 from pfmsoft.eve_argus.static.database import create_database, open_database
 from pfmsoft.eve_argus.static.read_snapshot import open_static_snapshot
 from pfmsoft.eve_argus.static.settings import StaticSettings
@@ -144,7 +143,7 @@ def test_missing_derived_path_is_an_error(settings: EveArgusSettings) -> None:
             snapshot.resolve_type_market_path(34)
 
 
-def test_legacy_generation_remains_selectable_without_new_tables(
+def test_legacy_generation_remains_readable_without_new_tables(
     settings: EveArgusSettings,
 ) -> None:
     """Keep old releases unchanged while rejecting unavailable dataset queries."""
@@ -157,7 +156,6 @@ def test_legacy_generation_remains_selectable_without_new_tables(
             "PRAGMA user_version=1;"
         )
     before = hashlib.sha256(database.read_bytes()).digest()
-    select_release(settings, generation_id="fixture")
     with open_static_snapshot(settings) as snapshot:
         assert snapshot.type(34).name == "34 en"
         for read in (snapshot.groups, snapshot.categories, snapshot.meta_groups):
@@ -169,7 +167,7 @@ def test_legacy_generation_remains_selectable_without_new_tables(
 def test_version_two_generation_keeps_type_datasets_without_maps(
     settings: EveArgusSettings,
 ) -> None:
-    """Allow retained format-2 reads and selection without inventing map data."""
+    """Allow retained format-2 reads without inventing map data."""
     database = StaticSettings.from_application(settings).releases / "fixture.sqlite"
     with sqlite3.connect(database) as connection:
         connection.executescript(
@@ -178,7 +176,6 @@ def test_version_two_generation_keeps_type_datasets_without_maps(
             "PRAGMA user_version=2;"
         )
     before = hashlib.sha256(database.read_bytes()).digest()
-    select_release(settings, generation_id="fixture")
     with open_static_snapshot(settings) as snapshot:
         assert snapshot.groups()[1].name == "Group"
         assert snapshot.type(34).name == "34 en"
@@ -198,7 +195,6 @@ def test_version_three_generation_keeps_maps_without_industry_activities(
             "DROP TABLE industry_activities; PRAGMA user_version=3;"
         )
     before = hashlib.sha256(database.read_bytes()).digest()
-    select_release(settings, generation_id="fixture")
     with open_static_snapshot(settings) as snapshot:
         assert snapshot.type(34).name == "34 en"
         assert snapshot.regions() == {}
@@ -218,7 +214,6 @@ def test_version_four_generation_keeps_activities_without_type_materials(
             "DROP TABLE type_materials; PRAGMA user_version=4;"
         )
     before = hashlib.sha256(database.read_bytes()).digest()
-    select_release(settings, generation_id="fixture")
     with open_static_snapshot(settings) as snapshot:
         assert snapshot.industry_activities() == {}
         assert snapshot.type(34).name == "34 en"
@@ -239,7 +234,6 @@ def test_version_five_generation_keeps_materials_without_blueprints(
             "DROP TABLE blueprints; PRAGMA user_version=5;"
         )
     before = hashlib.sha256(database.read_bytes()).digest()
-    select_release(settings, generation_id="fixture")
     with open_static_snapshot(settings) as snapshot:
         assert snapshot.type_materials() == {}
         assert snapshot.type(34).name == "34 en"
