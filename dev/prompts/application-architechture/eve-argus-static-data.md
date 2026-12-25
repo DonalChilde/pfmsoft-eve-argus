@@ -14,6 +14,10 @@ Recent completed steps include:
 
 | Commit | Completed step |
 | --- | --- |
+| `4165332` | Expose release source protocol from legacy adapter |
+| `2105e5c` | Share static source progress callback type |
+| `fff8118` | Test neutral progress in legacy static operations |
+| `fd2efda` | Normalize missing datasets in legacy source adapter |
 | `5bd1517` | Unify static release progress callbacks |
 | `514c15d` | Make legacy source progress events neutral |
 | `5b83061` | Isolate legacy industry planner snapshot reads |
@@ -128,7 +132,11 @@ Static source APIs now report progress using the public `SourceProgress` event,
 with the same dataset, asset type and completed/total fields for manifest
 downloads and Eve-SD-backed sources. The legacy SDK event is translated only
 inside the compatibility adapter. The CLI renders both source kinds through
-one progress handler.
+one progress handler, and `SourceProgressCallback` is defined once in the source
+contract. Source context managers are annotated with `ReleaseSource`, not their
+legacy implementation. Missing schema and record datasets from Eve-SD adapters
+are translated to `SourceDatasetNotFoundError`; direct Eve-SD errors from
+external/custom sources remain supported for compatibility.
 
 Next, review legacy lifecycle command consolidation and the remaining direct
 legacy snapshot dependencies in application adapters. Preserve explicit
@@ -164,7 +172,7 @@ legacy snapshot loading is isolated in `_legacy_history_selection.py`.
 Reports share legacy type and region-name readers instead of duplicating
 generated-model conversion.
 
-The maintained suite passed 1,702 tests after progress reporting was unified.
+The maintained suite passed 1,705 tests after the source-boundary changes.
 It excludes
 `tests/test_market_order_summary_performance_proof.py`, whose historical proof
 module is absent. Project-wide Ruff reports 28 existing issues in unrelated
