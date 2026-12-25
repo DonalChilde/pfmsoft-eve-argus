@@ -99,6 +99,8 @@ depend on it.
   configured ESI language. Their stored records contain no localized names.
 - Import relationship failures identify the affected table, rowid, parent table
   and foreign-key index. Schema incompatibility reports upgrade guidance.
+- A snapshot validates derived market paths before its first path or descendant
+  query. Missing ancestor translations fail instead of shortening a path.
 - Collection methods return dictionaries keyed by record ID. Publication
   filtering runs in SQL and preserves missing flags as `None`.
 - Preflight is advisory. It checks official `afterBuildNumber` thresholds and

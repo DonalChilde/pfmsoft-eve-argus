@@ -139,8 +139,50 @@ def test_missing_derived_path_is_an_error(settings: EveArgusSettings) -> None:
     ) as connection:
         connection.execute("DELETE FROM market_group_paths")
     with open_static_snapshot(settings) as snapshot:
-        with pytest.raises(ValueError, match="derived market path"):
+        with pytest.raises(ValueError, match="derived market.group path"):
             snapshot.resolve_type_market_path(34)
+
+
+@pytest.mark.parametrize("operation", ["path", "descendants"])
+def test_incomplete_derived_path_is_an_error(
+    settings: EveArgusSettings, operation: str
+) -> None:
+    """Reject partial paths instead of returning incomplete names or membership."""
+    database = StaticSettings.from_application(settings).releases / "fixture.sqlite"
+    with open_database(database, read_only=False) as connection:
+        connection.execute("INSERT INTO market_groups VALUES (20, 10, 1, NULL, 0)")
+        connection.execute(
+            "INSERT INTO market_group_translations VALUES (20, 'en', 'Child', NULL)"
+        )
+        connection.execute("INSERT INTO market_group_paths VALUES (20, 0, 20)")
+        connection.execute("UPDATE types SET market_group_id=20 WHERE type_id=34")
+
+    with open_static_snapshot(settings) as snapshot:
+        with pytest.raises(ValueError, match="derived market.*20"):
+            if operation == "path":
+                snapshot.resolve_type_market_path(34)
+            else:
+                snapshot.market_group_type_ids(10, descendants=True)
+
+
+def test_missing_path_translation_is_an_error(settings: EveArgusSettings) -> None:
+    """A missing ancestor translation must not shorten a valid ID path."""
+    database = StaticSettings.from_application(settings).releases / "fixture.sqlite"
+    with open_database(database, read_only=False) as connection:
+        connection.execute("INSERT INTO market_groups VALUES (20, 10, 1, NULL, 0)")
+        connection.execute(
+            "INSERT INTO market_group_translations VALUES (20, 'en', 'Child', NULL)"
+        )
+        connection.executemany(
+            "INSERT INTO market_group_paths VALUES (20, ?, ?)", [(0, 10), (1, 20)]
+        )
+        connection.execute(
+            "DELETE FROM market_group_translations WHERE market_group_id=10 AND language='en'"
+        )
+
+    with open_static_snapshot(settings) as snapshot:
+        with pytest.raises(ValueError, match="translation"):
+            snapshot.market_group_path(20)
 
 
 def test_legacy_generation_remains_readable_without_new_tables(

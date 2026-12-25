@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 from pfmsoft.eve_argus.settings import EveArgusSettings
 from pfmsoft.eve_argus.static.database import open_database, validate_release_identity
-from pfmsoft.eve_argus.static.derived_market_groups import market_group_id_paths
+from pfmsoft.eve_argus.static.derived_market_groups import validate_market_group_paths
 from pfmsoft.eve_argus.static.models import LANGUAGES
 from pfmsoft.eve_argus.static.settings import StaticSettings, validate_tenant
 
@@ -64,27 +64,6 @@ def _validate_translations(connection: sqlite3.Connection, *, version: int) -> N
             raise ValueError(
                 f"Incomplete static translations for {table} ID {invalid[0]}"
             )
-
-
-def _validate_market_paths(connection: sqlite3.Connection) -> None:
-    parents = {
-        row["market_group_id"]: row["parent_group_id"]
-        for row in connection.execute(
-            "SELECT market_group_id, parent_group_id FROM market_groups"
-        )
-    }
-    expected = market_group_id_paths(parents)
-    actual: dict[int, list[tuple[int, int]]] = {}
-    for row in connection.execute(
-        "SELECT market_group_id, position, ancestor_group_id "
-        "FROM market_group_paths ORDER BY market_group_id, position"
-    ):
-        actual.setdefault(row["market_group_id"], []).append(
-            (row["position"], row["ancestor_group_id"])
-        )
-    for group_id, path in expected.items():
-        if actual.get(group_id, []) != list(enumerate(path)):
-            raise ValueError(f"Invalid derived market-group path for group {group_id}")
 
 
 def _validate_schemas(
@@ -146,7 +125,7 @@ def validate_generation(
             )
         datasets = _validate_schemas(connection, version=version)
         _validate_translations(connection, version=version)
-        _validate_market_paths(connection)
+        validate_market_group_paths(connection)
         return GenerationValidation(
             generation_id=generation_id,
             release_id=metadata["release_id"],

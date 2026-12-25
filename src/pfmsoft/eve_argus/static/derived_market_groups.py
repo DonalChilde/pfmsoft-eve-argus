@@ -57,6 +57,33 @@ def market_group_id_paths(
     return paths
 
 
+def validate_market_group_paths(connection: sqlite3.Connection) -> None:
+    """Reject missing, stale or unexpected stored market-group paths."""
+    parents = {
+        row["market_group_id"]: row["parent_group_id"]
+        for row in connection.execute(
+            "SELECT market_group_id, parent_group_id FROM market_groups"
+        )
+    }
+    expected = market_group_id_paths(parents)
+    actual: dict[int, list[tuple[int, int]]] = {}
+    for row in connection.execute(
+        "SELECT market_group_id, position, ancestor_group_id "
+        "FROM market_group_paths ORDER BY market_group_id, position"
+    ):
+        actual.setdefault(row["market_group_id"], []).append(
+            (row["position"], row["ancestor_group_id"])
+        )
+    for group_id, path in expected.items():
+        if actual.get(group_id, []) != list(enumerate(path)):
+            raise ValueError(f"Invalid derived market-group path for group {group_id}")
+    unexpected = actual.keys() - expected.keys()
+    if unexpected:
+        raise ValueError(
+            f"Invalid derived market-group path for group {min(unexpected)}"
+        )
+
+
 def argus_market_paths(
     snapshot: ArgusSnapshot, *, types: Mapping[int, TypeRecord] | None = None
 ) -> dict[int, DerivedMarketGroup]:

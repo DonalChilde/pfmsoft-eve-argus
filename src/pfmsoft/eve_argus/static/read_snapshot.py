@@ -11,6 +11,7 @@ from pathlib import Path
 from pfmsoft.eve_argus.models.types import Language
 from pfmsoft.eve_argus.settings import EveArgusSettings
 from pfmsoft.eve_argus.static.database import open_database, validate_release_identity
+from pfmsoft.eve_argus.static.derived_market_groups import validate_market_group_paths
 from pfmsoft.eve_argus.static.models import (
     LANGUAGES,
     BlueprintActivityRecord,
@@ -106,6 +107,7 @@ class ArgusSnapshot:
     _language: Language
     _connection: sqlite3.Connection
     _closed: bool = False
+    _paths_validated: bool = False
 
     def _check(self) -> None:
         if self._closed:
@@ -117,6 +119,12 @@ class ArgusSnapshot:
         if resolved not in LANGUAGES:
             raise ValueError(f"Unsupported static language: {resolved}")
         return resolved
+
+    def _check_market_paths(self) -> None:
+        self._check()
+        if not self._paths_validated:
+            validate_market_group_paths(self._connection)
+            self._paths_validated = True
 
     def _require_dataset(self, dataset: str, *, version: int) -> None:
         self._check()
@@ -484,17 +492,20 @@ class ArgusSnapshot:
         """Read a group's precomputed root-to-leaf IDs and localized names."""
         selected = self._resolve_language(language)
         self.market_group(group_id, language=selected)
+        self._check_market_paths()
         rows = tuple(
             self._connection.execute(
                 "SELECT p.ancestor_group_id, l.name FROM market_group_paths p "
-                "JOIN market_group_translations l "
-                "ON l.market_group_id=p.ancestor_group_id "
-                "WHERE p.market_group_id=? AND l.language=? ORDER BY p.position",
-                (group_id, selected),
+                "LEFT JOIN market_group_translations l "
+                "ON l.market_group_id=p.ancestor_group_id AND l.language=? "
+                "WHERE p.market_group_id=? ORDER BY p.position",
+                (selected, group_id),
             )
         )
         if not rows:
             raise ValueError(f"Missing derived market path for group {group_id}")
+        if any(row[1] is None for row in rows):
+            raise ValueError(f"Missing market path translation for group {group_id}")
         return tuple(row[0] for row in rows), tuple(row[1] for row in rows)
 
     def market_group_type_ids(
@@ -506,6 +517,7 @@ class ArgusSnapshot:
             raise ValueError("descendants must be bool")
         self.market_group(group_id)
         if descendants:
+            self._check_market_paths()
             query = (
                 "SELECT t.type_id FROM types t JOIN market_group_paths p "
                 "ON p.market_group_id=t.market_group_id "
