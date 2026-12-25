@@ -105,7 +105,13 @@ def _download(url: str, destination: Path) -> None:
             sleep(0.25 * 2**attempt)
 
 
-@dataclass(slots=True, kw_only=True)
+@dataclass(slots=True)
+class _DownloadState:
+    completed: int = 0
+    closed: bool = False
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class _DownloadedSource:
     release_id: str
     build_number: int
@@ -117,15 +123,16 @@ class _DownloadedSource:
         default_factory=dict[str, dict[str, object]]
     )
     _downloaded: set[str] = field(default_factory=set[str])
-    _completed: int = 0
-    _closed: bool = False
+    _state: _DownloadState = field(
+        default_factory=_DownloadState, repr=False, compare=False
+    )
 
     def close(self) -> None:
         """Prevent access after the owning context exits."""
-        self._closed = True
+        self._state.closed = True
 
     def _check(self, dataset: str) -> _Table:
-        if self._closed:
+        if self._state.closed:
             raise RuntimeError("Downloaded static source is closed")
         if dataset not in SUPPORTED_DATASETS:
             raise ValueError(f"Unsupported static dataset: {dataset}")
@@ -135,9 +142,11 @@ class _DownloadedSource:
         self, *, dataset: str, asset: Literal["schema", "jsonl"], url: str, path: Path
     ) -> None:
         _download(url, path)
-        self._completed += 1
+        self._state.completed += 1
         if self._progress is not None:
-            self._progress(dataset, asset, self._completed, len(SUPPORTED_DATASETS) * 2)
+            self._progress(
+                dataset, asset, self._state.completed, len(SUPPORTED_DATASETS) * 2
+            )
 
     def schema(self, dataset: str) -> dict[str, object]:
         """Read and cache a supported schema from the captured manifest."""

@@ -624,6 +624,38 @@ def test_direct_source_closes_and_removes_temporary_files(
         list(source.records("types"))
 
 
+@pytest.mark.parametrize(
+    ("attribute", "replacement"),
+    [
+        ("release_id", "another-release"),
+        ("build_number", 999),
+        ("tenant", "another-tenant"),
+    ],
+)
+def test_direct_source_identity_is_pinned(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    attribute: str,
+    replacement: str | int,
+) -> None:
+    """Keep downloaded assets and their release identity tied to one manifest."""
+    from pfmsoft.eve_argus.static import download_release_source
+
+    release = _local_release(
+        tmp_path, release="20261217T111834Z", build=3857798, name="Original"
+    )
+    _mock_downloads(monkeypatch, (release,))
+    with download_release_source(tenant="tranquility") as source:
+        with pytest.raises(AttributeError):
+            setattr(source, attribute, replacement)
+        assert (source.release_id, source.build_number, source.tenant) == (
+            "20261217T111834Z",
+            3857798,
+            "tranquility",
+        )
+        assert list(source.records("types"))[0]["typeID"] == 34
+
+
 def test_direct_download_rejects_non_https_asset(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

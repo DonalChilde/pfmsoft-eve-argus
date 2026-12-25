@@ -72,7 +72,8 @@ and owns the source connection. Its release ID, build number and tenant cannot
 be changed. It performs no download or release switch.
 `download_release_source(tenant=...)` reads one official manifest and downloads
 only the requested supported schemas and datasets into temporary files. It
-streams JSONL records without creating an Eve-SD database. Use it with
+pins an immutable release identity and streams JSONL records without creating
+an Eve-SD database. Use it with
 `import_from_source()` to validate all required schemas before data downloads.
 `temporary_release_source(tenant=..., source=...)` prepares an isolated source
 from a caller-owned Eve-SD client or local release directory. It closes the
