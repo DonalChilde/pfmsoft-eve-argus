@@ -80,6 +80,8 @@ depend on it.
   inactive generation and retains its import diagnostics and retired ID.
 - Activation and rollback run retained-generation validation before switching.
   An invalid generation leaves the current selection unchanged.
+- Snapshot opening checks release identity and model version against the
+  selected catalog entry before exposing any records.
 - The embedded Eve-SD `default_tenant` controls import, activation and read
   tenant checks. Another tenant requires matching configuration.
 - All eight supported languages are prepared during import. Query methods
@@ -99,7 +101,7 @@ installing or synchronizing dependencies. `PROJECT-OVERVIEW.md` was absent in
 this session; use the repository instructions, manifest and maintained source.
 Keep temporary files in `dev/tmp`. Do not push.
 
-The last maintained regression run passed **1,472 tests**:
+The last maintained regression run passed **1,479 tests**:
 
 ```bash
 uv run --no-sync pytest -q \

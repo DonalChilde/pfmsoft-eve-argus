@@ -10,7 +10,7 @@ from pathlib import Path
 
 from pfmsoft.eve_argus.models.types import Language
 from pfmsoft.eve_argus.settings import EveArgusSettings
-from pfmsoft.eve_argus.static.database import open_database
+from pfmsoft.eve_argus.static.database import open_database, validate_release_identity
 from pfmsoft.eve_argus.static.models import (
     LANGUAGES,
     BlueprintActivityRecord,
@@ -534,6 +534,7 @@ def open_static_snapshot(settings: EveArgusSettings) -> Generator[ArgusSnapshot]
     validate_tenant(settings, tenant=release["tenant"])
     database = paths.releases / release["database_path"]
     with open_database(database) as connection:
+        validate_release_identity(connection, catalog_row=release, path=database)
         snapshot = ArgusSnapshot(
             generation_id=release["generation_id"],
             release_id=release["release_id"],

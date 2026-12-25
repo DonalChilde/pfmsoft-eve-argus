@@ -135,8 +135,10 @@ with open_static_snapshot(settings) as snapshot:
 ```
 
 Do not use the snapshot after its context closes. Argus queries do not open
-the source or dynamic database. Industry activity names and descriptions are
-unlocalized in the official data. Older generations remain readable, but
+the source or dynamic database. Opening a snapshot checks that the release
+file's identity and model version match the selected catalog entry. Industry
+activity names and descriptions are unlocalized in the official data. Older
+generations remain readable, but
 activity, material and blueprint queries require generations that contain those
 datasets. Blueprint material and product IDs preserve official references,
 including IDs absent from the source types dataset.

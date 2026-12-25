@@ -631,6 +631,32 @@ def test_failed_import_preserves_active_and_retains_report(tmp_path: Path) -> No
     assert failed.error_message and "types" in failed.error_message
 
 
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "UPDATE release_metadata SET release_id='other'",
+        "UPDATE release_metadata SET build_number=999",
+        "UPDATE release_metadata SET tenant='other'",
+        "UPDATE release_metadata SET source_content_hash='other'",
+        "UPDATE release_metadata SET model_version=5",
+        "UPDATE release_metadata SET derivation_version=999",
+        "DELETE FROM release_metadata",
+    ],
+)
+def test_snapshot_rejects_mismatched_release_identity(
+    tmp_path: Path, statement: str
+) -> None:
+    """Never label a replaced or inconsistent file as the selected generation."""
+    settings = get_settings(tmp_path)
+    imported = import_release(settings, source=Source())
+    imported.database.chmod(0o644)
+    with sqlite3.connect(imported.database) as connection:
+        connection.execute(statement)
+    with pytest.raises(ValueError, match="metadata mismatch"):
+        with open_static_snapshot(settings):
+            pytest.fail("Opened a snapshot with mismatched release metadata")
+
+
 def test_same_release_replacement_and_rollback(tmp_path: Path) -> None:
     """Different generations preserve old files and allow offline rollback."""
     settings = get_settings(tmp_path)

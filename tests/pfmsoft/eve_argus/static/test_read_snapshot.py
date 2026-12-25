@@ -24,7 +24,7 @@ def settings(tmp_path: Path) -> EveArgusSettings:
     with open_database(release, read_only=False) as connection:
         connection.execute(
             "INSERT INTO release_metadata VALUES "
-            "(1, 'source', 1, 'tranquility', 'hash', 'supported', 1, 1, 1, 'today')"
+            "(1, 'source', 1, 'tranquility', 'hash', 'supported', 1, 6, 1, 'today')"
         )
         connection.execute("INSERT INTO market_groups VALUES (10, NULL, 1, NULL, 0)")
         connection.execute("INSERT INTO categories VALUES (1, NULL, 1)")
@@ -153,7 +153,7 @@ def test_legacy_generation_remains_readable_without_new_tables(
             "DROP TABLE group_translations; DROP TABLE groups;"
             "DROP TABLE category_translations; DROP TABLE categories;"
             "DROP TABLE meta_group_translations; DROP TABLE meta_groups;"
-            "PRAGMA user_version=1;"
+            "UPDATE release_metadata SET model_version=1; PRAGMA user_version=1;"
         )
     before = hashlib.sha256(database.read_bytes()).digest()
     with open_static_snapshot(settings) as snapshot:
@@ -173,7 +173,7 @@ def test_version_two_generation_keeps_type_datasets_without_maps(
         connection.executescript(
             "DROP TABLE solar_system_translations; DROP TABLE solar_systems;"
             "DROP TABLE region_translations; DROP TABLE regions;"
-            "PRAGMA user_version=2;"
+            "UPDATE release_metadata SET model_version=2; PRAGMA user_version=2;"
         )
     before = hashlib.sha256(database.read_bytes()).digest()
     with open_static_snapshot(settings) as snapshot:
@@ -192,7 +192,8 @@ def test_version_three_generation_keeps_maps_without_industry_activities(
     database = StaticSettings.from_application(settings).releases / "fixture.sqlite"
     with sqlite3.connect(database) as connection:
         connection.executescript(
-            "DROP TABLE industry_activities; PRAGMA user_version=3;"
+            "DROP TABLE industry_activities;"
+            "UPDATE release_metadata SET model_version=3; PRAGMA user_version=3;"
         )
     before = hashlib.sha256(database.read_bytes()).digest()
     with open_static_snapshot(settings) as snapshot:
@@ -211,7 +212,8 @@ def test_version_four_generation_keeps_activities_without_type_materials(
     with sqlite3.connect(database) as connection:
         connection.executescript(
             "DROP TABLE type_material_fixed; DROP TABLE type_material_randomized;"
-            "DROP TABLE type_materials; PRAGMA user_version=4;"
+            "DROP TABLE type_materials;"
+            "UPDATE release_metadata SET model_version=4; PRAGMA user_version=4;"
         )
     before = hashlib.sha256(database.read_bytes()).digest()
     with open_static_snapshot(settings) as snapshot:
@@ -231,7 +233,8 @@ def test_version_five_generation_keeps_materials_without_blueprints(
         connection.executescript(
             "DROP TABLE blueprint_materials; DROP TABLE blueprint_products;"
             "DROP TABLE blueprint_skills; DROP TABLE blueprint_activities;"
-            "DROP TABLE blueprints; PRAGMA user_version=5;"
+            "DROP TABLE blueprints;"
+            "UPDATE release_metadata SET model_version=5; PRAGMA user_version=5;"
         )
     before = hashlib.sha256(database.read_bytes()).digest()
     with open_static_snapshot(settings) as snapshot:

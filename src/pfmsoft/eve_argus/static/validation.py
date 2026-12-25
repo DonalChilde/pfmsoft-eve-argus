@@ -6,7 +6,7 @@ import sqlite3
 from dataclasses import dataclass
 
 from pfmsoft.eve_argus.settings import EveArgusSettings
-from pfmsoft.eve_argus.static.database import open_database
+from pfmsoft.eve_argus.static.database import open_database, validate_release_identity
 from pfmsoft.eve_argus.static.derived_market_groups import market_group_id_paths
 from pfmsoft.eve_argus.static.models import LANGUAGES
 from pfmsoft.eve_argus.static.settings import StaticSettings, validate_tenant
@@ -135,18 +135,9 @@ def validate_generation(
     validate_tenant(settings, tenant=row["tenant"])
     database = paths.releases / row["database_path"]
     with open_database(database) as connection:
-        metadata = connection.execute("SELECT * FROM release_metadata").fetchone()
-        version = connection.execute("PRAGMA user_version").fetchone()[0]
-        if (
-            metadata is None
-            or metadata["release_id"] != row["release_id"]
-            or metadata["build_number"] != row["build_number"]
-            or metadata["tenant"] != row["tenant"]
-            or metadata["source_content_hash"] != row["source_content_hash"]
-            or metadata["model_version"] != version
-            or metadata["derivation_version"] != 1
-        ):
-            raise ValueError(f"Static generation metadata mismatch: {database}")
+        metadata, version = validate_release_identity(
+            connection, catalog_row=row, path=database
+        )
         if connection.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
             raise ValueError(f"Static database integrity check failed: {database}")
         if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:

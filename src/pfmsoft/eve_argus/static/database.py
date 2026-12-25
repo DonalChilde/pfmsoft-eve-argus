@@ -11,6 +11,25 @@ CATALOG_SCHEMA_VERSIONS = (1, 2)
 RELEASE_SCHEMA_VERSIONS = (1, 2, 3, 4, 5, 6)
 
 
+def validate_release_identity(
+    connection: sqlite3.Connection, *, catalog_row: sqlite3.Row, path: Path
+) -> tuple[sqlite3.Row, int]:
+    """Verify that a release file matches its catalog identity and model version."""
+    metadata = connection.execute("SELECT * FROM release_metadata").fetchone()
+    version = connection.execute("PRAGMA user_version").fetchone()[0]
+    if (
+        metadata is None
+        or metadata["release_id"] != catalog_row["release_id"]
+        or metadata["build_number"] != catalog_row["build_number"]
+        or metadata["tenant"] != catalog_row["tenant"]
+        or metadata["source_content_hash"] != catalog_row["source_content_hash"]
+        or metadata["model_version"] != version
+        or metadata["derivation_version"] != 1
+    ):
+        raise ValueError(f"Static generation metadata mismatch: {path}")
+    return metadata, version
+
+
 def create_database(path: Path, *, kind: Literal["release", "catalog"]) -> None:
     """Create a new typed database without replacing an existing file."""
     schema = (
