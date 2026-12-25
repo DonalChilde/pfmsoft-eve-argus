@@ -66,8 +66,8 @@ corporation blueprints, station trades, hub trades, scrapmetal, industry inputs
 and market-history selection pass native market paths directly on the Argus
 path. Their legacy inputs remain supported.
 
-The maintained suite passed 1,565 tests after the CLI and public-model import
-isolation steps. It excludes
+The maintained suite passed 1,567 tests after CLI isolation, public-model
+imports and batched export paths. It excludes
 `tests/test_market_order_summary_performance_proof.py`, whose historical proof
 module is absent. Native type and market-group exports and market-order
 selection now run through the full CLI without loading legacy adapters.
@@ -188,7 +188,7 @@ installing or synchronizing dependencies. `PROJECT-OVERVIEW.md` was absent in
 this session; use the repository instructions, manifest and maintained source.
 Keep temporary files in `dev/tmp`. Do not push.
 
-The last maintained regression run passed **1,565 tests**:
+The last maintained regression run passed **1,567 tests**:
 
 ```bash
 uv run --no-sync pytest -q \
