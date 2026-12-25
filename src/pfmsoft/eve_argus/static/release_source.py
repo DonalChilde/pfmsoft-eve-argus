@@ -1,6 +1,6 @@
 """Source-neutral contract for reading a pinned static release."""
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -13,6 +13,9 @@ class SourceProgress:
     asset_type: str
     completed: int
     total: int
+
+
+type SourceProgressCallback = Callable[[SourceProgress], None]
 
 
 class SourceDatasetNotFoundError(LookupError):

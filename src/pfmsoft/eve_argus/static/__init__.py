@@ -67,6 +67,7 @@ from pfmsoft.eve_argus.static.release_source import (
     ReleaseSource,
     SourceDatasetNotFoundError,
     SourceProgress,
+    SourceProgressCallback,
 )
 from pfmsoft.eve_argus.static.settings import StaticSettings
 from pfmsoft.eve_argus.static.source import (
@@ -111,6 +112,7 @@ __all__ = [
     "SolarSystemRecord",
     "SourceDatasetNotFoundError",
     "SourceProgress",
+    "SourceProgressCallback",
     "SchemaFieldChange",
     "SchemaPreflightReport",
     "SchemaTableChange",

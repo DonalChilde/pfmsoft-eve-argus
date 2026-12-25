@@ -22,12 +22,11 @@ from pfmsoft.eve_argus.static.market_group_cache import (
     MarketGroupCache,
     open_market_group_cache,
 )
-from pfmsoft.eve_argus.static.release_source import SourceProgress
+from pfmsoft.eve_argus.static.release_source import SourceProgressCallback
 from pfmsoft.eve_argus.static.snapshot import locked_dynamic_database
 from pfmsoft.eve_argus.static.source import _legacy_progress_callback
 
 type SourceFactory = Callable[[str], AbstractContextManager[Path | SdeClient]]
-type ProgressCallback = Callable[[SourceProgress], None]
 
 
 @dataclass(slots=True, kw_only=True, frozen=True)
@@ -111,7 +110,7 @@ def create_static(
     *,
     tenant: str,
     source: SourceFactory,
-    progress: ProgressCallback | None = None,
+    progress: SourceProgressCallback | None = None,
 ) -> StaticReleaseInfo:
     """Create and seed a static database, then rebuild its derived cache.
 
@@ -141,7 +140,7 @@ def sync_static(
     settings: EveArgusSettings,
     *,
     source: SourceFactory,
-    progress: ProgressCallback | None = None,
+    progress: SourceProgressCallback | None = None,
 ) -> ImportSummary:
     """Synchronize a release and rebuild derived data under the lifecycle lock."""
     with _change(settings, operation="sync") as change:
@@ -169,7 +168,7 @@ def reset_static(
     settings: EveArgusSettings,
     *,
     source: SourceFactory,
-    progress: ProgressCallback | None = None,
+    progress: SourceProgressCallback | None = None,
 ) -> StaticReleaseInfo:
     """Stage a replacement release and atomically replace the static database.
 

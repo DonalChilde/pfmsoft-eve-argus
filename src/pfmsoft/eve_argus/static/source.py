@@ -13,14 +13,14 @@ from pfmsoft.eve_sd.models import DownloadProgress
 from pfmsoft.eve_argus.static.release_source import (
     SourceDatasetNotFoundError,
     SourceProgress,
+    SourceProgressCallback,
 )
 
 _PAGE_SIZE = 500
-type ProgressCallback = Callable[[SourceProgress], None]
 
 
 def _legacy_progress_callback(
-    progress: ProgressCallback | None,
+    progress: SourceProgressCallback | None,
 ) -> Callable[[DownloadProgress], None] | None:
     """Adapt Eve-SD download events to the source-neutral progress contract."""
     if progress is None:
@@ -120,7 +120,7 @@ def temporary_release_source(
     *,
     tenant: str,
     source: Path | SdeClient,
-    progress: ProgressCallback | None = None,
+    progress: SourceProgressCallback | None = None,
 ) -> Generator[SdeReleaseSource]:
     """Prepare an isolated Eve-SD source and remove it after the context closes.
 

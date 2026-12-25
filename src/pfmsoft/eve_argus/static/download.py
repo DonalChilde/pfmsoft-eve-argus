@@ -4,7 +4,7 @@ import gzip
 import http.client
 import shutil
 import zlib
-from collections.abc import Callable, Generator, Mapping
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -24,10 +24,10 @@ from pfmsoft.eve_argus.static.release_source import (
     ReleaseSource,
     SourceDatasetNotFoundError,
     SourceProgress,
+    SourceProgressCallback,
 )
 
 type _NonEmpty = Annotated[str, msgspec.Meta(min_length=1)]
-type ProgressCallback = Callable[[SourceProgress], None]
 
 
 class _Jsonl(msgspec.Struct, frozen=True):
@@ -125,7 +125,7 @@ class _DownloadedSource:
     tenant: str
     _tables: dict[str, _Table]
     _directory: Path
-    _progress: ProgressCallback | None
+    _progress: SourceProgressCallback | None
     _schemas: dict[str, dict[str, object]] = field(
         default_factory=dict[str, dict[str, object]]
     )
@@ -197,7 +197,7 @@ class _DownloadedSource:
 
 @contextmanager
 def download_release_source(
-    *, tenant: str, progress: ProgressCallback | None = None
+    *, tenant: str, progress: SourceProgressCallback | None = None
 ) -> Generator[ReleaseSource]:
     """Own a pinned remote release and its temporary downloaded files.
 
