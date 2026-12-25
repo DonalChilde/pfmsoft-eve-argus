@@ -277,7 +277,7 @@ def _values(
     values: dict[str, int | float | bool | None] = {}
     for column, source_key in columns.items():
         value = record.get(source_key)
-        if value is None and column not in required:
+        if source_key not in record and column not in required:
             values[column] = None
         elif column in _BOOLEANS and type(value) is bool:
             values[column] = value
@@ -330,13 +330,16 @@ def _map_values(
             ("securityClass", "security_class"),
             ("visualEffect", "visual_effect"),
         ):
-            value = record.get(source_key)
-            if value is not None and not isinstance(value, str):
-                raise ValueError(f"Invalid {dataset}.{source_key}: {value!r}")
-            result[column] = value
+            if source_key in record:
+                value = record[source_key]
+                if not isinstance(value, str):
+                    raise ValueError(f"Invalid {dataset}.{source_key}: {value!r}")
+                result[column] = value
+            else:
+                result[column] = None
     for source_key, prefix, dimensions, required in positions:
         value = record.get(source_key)
-        if value is None and not required:
+        if source_key not in record and not required:
             continue
         if not isinstance(value, dict) or set(value) != set(dimensions):
             raise ValueError(f"Invalid {dataset}.{source_key}: {value!r}")
@@ -349,7 +352,7 @@ def _map_values(
             result[f"{prefix}_{dimension}"] = float(component)
     for source_key, column, required in arrays:
         value = record.get(source_key)
-        if value is None and not required:
+        if source_key not in record and not required:
             result[column] = None
         elif isinstance(value, list) and all(type(item) is int for item in value):
             result[column] = json.dumps(value, separators=(",", ":"))
@@ -487,7 +490,7 @@ def _insert_dataset(
         record_id = values[identifier]
         if dataset == "metaGroups":
             color = record.get("color")
-            if color is not None:
+            if "color" in record:
                 if not isinstance(color, dict) or set(color) != {"r", "g", "b"}:
                     raise ValueError(f"Invalid metaGroups.color: {color!r}")
                 for component in ("r", "g", "b"):
@@ -497,9 +500,12 @@ def _insert_dataset(
                             f"Invalid metaGroups.color.{component}: {value!r}"
                         )
                     values[f"color_{component}"] = float(value)
-            suffix = record.get("iconSuffix")
-            if suffix is not None and not isinstance(suffix, str):
-                raise ValueError(f"Invalid metaGroups.iconSuffix: {suffix!r}")
+            suffix = None
+            if "iconSuffix" in record:
+                value = record["iconSuffix"]
+                if not isinstance(value, str):
+                    raise ValueError(f"Invalid metaGroups.iconSuffix: {value!r}")
+                suffix = value
         else:
             suffix = None
         insert_values: dict[str, int | float | bool | str | None] = dict(values)

@@ -101,6 +101,8 @@ depend on it.
   and foreign-key index. Schema incompatibility reports upgrade guidance.
 - A snapshot validates derived market paths before its first path or descendant
   query. Missing ancestor translations fail instead of shortening a path.
+- The importer distinguishes absent optional source fields from invalid explicit
+  null values in the supported non-nullable schemas.
 - Collection methods return dictionaries keyed by record ID. Publication
   filtering runs in SQL and preserves missing flags as `None`.
 - Preflight is advisory. It checks official `afterBuildNumber` thresholds and

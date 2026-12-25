@@ -669,6 +669,61 @@ def test_failed_relationship_reports_the_affected_record(tmp_path: Path) -> None
     )
 
 
+@pytest.mark.parametrize(
+    ("dataset", "record", "field"),
+    [
+        ("types", {"typeID": 40, "groupID": 1, "name": {"en": "Test"}}, "published"),
+        ("types", {"typeID": 40, "groupID": 1, "name": {"en": "Test"}}, "volume"),
+        ("metaGroups", {"metaGroupID": 2, "name": {"en": "Test"}}, "color"),
+        ("metaGroups", {"metaGroupID": 2, "name": {"en": "Test"}}, "iconSuffix"),
+    ],
+)
+def test_import_rejects_null_optional_values(
+    tmp_path: Path, dataset: str, record: dict[str, object], field: str
+) -> None:
+    """Distinguish absent optional fields from invalid null source values."""
+    settings = get_settings(tmp_path)
+    source = Source()
+    source.data[dataset] = [record | {field: None}]
+    with pytest.raises(ValueError, match=field):
+        import_release(settings, source=source)
+    (failed,) = list_import_reports(settings)
+    assert failed.status == "failed"
+    assert failed.error_message and field in failed.error_message
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "position2D",
+        "securityClass",
+        "visualEffect",
+        "disallowedAnchorCategories",
+        "disallowedAnchorGroups",
+    ],
+)
+def test_import_rejects_null_optional_system_values(tmp_path: Path, field: str) -> None:
+    """Reject explicit nulls in optional compound and string map fields."""
+    settings = get_settings(tmp_path)
+    source = Source()
+    source.data["mapSolarSystems"] = [
+        {
+            "solarSystemID": 300,
+            "constellationID": 201,
+            "regionID": 100,
+            "name": {"en": "System"},
+            "planetIDs": [],
+            "stargateIDs": [],
+            "position": {"x": 0, "y": 0, "z": 0},
+            "radius": 0,
+            "securityStatus": 0,
+            field: None,
+        }
+    ]
+    with pytest.raises(ValueError, match=field):
+        import_release(settings, source=source)
+
+
 def test_import_does_not_replace_existing_generation_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
