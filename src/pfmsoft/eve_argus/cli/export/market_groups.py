@@ -19,12 +19,9 @@ from pfmsoft.eve_argus.cli.export._helpers import (
     write_outputs,
 )
 from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
-from pfmsoft.eve_argus.eve_sde_msgspec import converters
-from pfmsoft.eve_argus.eve_sde_msgspec.models import Localized
 from pfmsoft.eve_argus.models.types import Language
 from pfmsoft.eve_argus.settings import EveArgusSettings
 from pfmsoft.eve_argus.static import open_static_snapshot
-from pfmsoft.eve_argus.static.snapshot import open_snapshot
 
 logger = logging.getLogger(__name__)
 app = typer.Typer(no_args_is_help=True)
@@ -173,6 +170,10 @@ def _export_market_groups(
 def _load_legacy_market_groups(
     settings: EveArgusSettings,
 ) -> tuple[str, dict[int, _ExportMarketGroup]]:
+    from pfmsoft.eve_argus.eve_sde_msgspec import converters
+    from pfmsoft.eve_argus.eve_sde_msgspec.models import Localized
+    from pfmsoft.eve_argus.static.snapshot import open_snapshot
+
     with open_snapshot(settings) as snapshot:
         release_id = snapshot.release_id
         derived = snapshot.market_groups()

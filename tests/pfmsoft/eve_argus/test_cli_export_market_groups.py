@@ -2,6 +2,7 @@
 
 import csv
 import json
+from collections.abc import Callable
 from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import Mock
@@ -91,9 +92,7 @@ def test_argus_export_preserves_shape_and_localizes_paths(
 ) -> None:
     """Read only Argus storage and retain the established JSON/CSV contracts."""
     legacy = Mock(side_effect=AssertionError("Legacy source must not be opened"))
-    monkeypatch.setattr(
-        "pfmsoft.eve_argus.cli.export.market_groups.open_snapshot", legacy
-    )
+    monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", legacy)
     destination = tmp_path / "output"
     result = CliRunner().invoke(
         app,
@@ -153,15 +152,60 @@ def test_argus_market_group_queries_include_descendants(
             snapshot.market_group_type_ids(999)
 
 
+def test_native_market_group_export_without_legacy_imports(
+    argus_settings: EveArgusSettings,
+    tmp_path: Path,
+    run_without_legacy_static: Callable[..., None],
+) -> None:
+    """Run the native exporter independently of the still-eager CLI package."""
+    run_without_legacy_static(
+        """
+import json
+import sys
+from pathlib import Path
+from types import ModuleType
+
+import pfmsoft.eve_argus
+from rich.console import Console
+
+root = Path(pfmsoft.eve_argus.__file__).parent
+for name, path in (
+    ("pfmsoft.eve_argus.cli", root / "cli"),
+    ("pfmsoft.eve_argus.cli.export", root / "cli" / "export"),
+):
+    package = ModuleType(name)
+    package.__path__ = [str(path)]
+    sys.modules[name] = package
+
+from pfmsoft.eve_argus.cli.export.market_groups import _export_market_groups
+from pfmsoft.eve_argus.settings import get_settings
+
+destination = Path(sys.argv[1]) / "isolated"
+_export_market_groups(
+    settings=get_settings(Path(sys.argv[1])),
+    destination=destination,
+    overwrite=False,
+    messenger=Console(quiet=True),
+    argus_static=True,
+    language="de",
+)
+dataset = json.loads(
+    (destination / "market-groups-release-20260102T000000Z.json").read_text("utf-8")
+)
+assert dataset["9"]["str_path"] == ["Schiffe", "Fregatten"]
+assert dataset["9"]["types"] == [587]
+""",
+        str(tmp_path),
+    )
+
+
 def test_argus_export_does_not_fall_back_when_catalog_is_missing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Never query Eve-SD or create output after selecting unavailable Argus storage."""
     settings = get_settings(tmp_path)
     legacy = Mock(side_effect=AssertionError("No legacy fallback"))
-    monkeypatch.setattr(
-        "pfmsoft.eve_argus.cli.export.market_groups.open_snapshot", legacy
-    )
+    monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", legacy)
     destination = tmp_path / "output"
     result = CliRunner().invoke(
         app,
@@ -179,9 +223,7 @@ def test_language_option_requires_argus_storage(
 ) -> None:
     """Do not accept a language override that the legacy source cannot honor."""
     snapshot = Mock()
-    monkeypatch.setattr(
-        "pfmsoft.eve_argus.cli.export.market_groups.open_snapshot", snapshot
-    )
+    monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", snapshot)
     result = CliRunner().invoke(
         app,
         [
@@ -238,9 +280,7 @@ def snapshot(monkeypatch: pytest.MonkeyPatch) -> Mock:
     def open_mock(_settings: EveArgusSettings) -> nullcontext[Mock]:
         return nullcontext(snapshot)
 
-    monkeypatch.setattr(
-        "pfmsoft.eve_argus.cli.export.market_groups.open_snapshot", open_mock
-    )
+    monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", open_mock)
     return snapshot
 
 
