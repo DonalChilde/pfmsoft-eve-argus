@@ -100,7 +100,8 @@ depend on it.
 - Market-price, industry-index and corporation snapshot fetches pass the
   configured ESI language. Their stored records contain no localized names.
 - Import relationship failures identify the affected table, rowid, parent table
-  and foreign-key index. Schema incompatibility reports upgrade guidance.
+  and foreign-key index. Missing or changed schemas report both candidate and
+  supported releases and builds, with upgrade guidance.
 - A snapshot validates derived market paths before its first path or descendant
   query. Missing required translations fail instead of shortening a path or
   silently removing records from a collection.

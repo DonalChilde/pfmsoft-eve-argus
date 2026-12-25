@@ -9,7 +9,7 @@ from collections.abc import Iterable, Mapping
 from typing import Protocol
 from uuid import uuid4
 
-from pfmsoft.eve_sd.errors import SdeError
+from pfmsoft.eve_sd.errors import DatasetNotFoundError, SdeError
 
 from pfmsoft.eve_argus.settings import EveArgusSettings
 from pfmsoft.eve_argus.static.catalog import (
@@ -628,12 +628,20 @@ def import_release(
             )
         try:
             validate_tenant(settings, tenant=source.tenant)
-            schemas = {dataset: source.schema(dataset) for dataset in counts}
+            schemas = {}
+            for dataset in counts:
+                try:
+                    schemas[dataset] = source.schema(dataset)
+                except DatasetNotFoundError:
+                    continue
             comparison = check_schemas(schemas)
             if not comparison.compatible:
                 raise ValueError(
-                    f"Unsupported static schemas: changed={comparison.changed}, "
-                    f"missing={comparison.missing}; update Eve Argus and Eve-SD "
+                    f"Unsupported static schemas for source release "
+                    f"{source.release_id} (build {source.build_number}): "
+                    f"changed={comparison.changed}, missing={comparison.missing}. "
+                    f"Eve Argus supports release {SUPPORTED_SDE_RELEASE_ID} "
+                    f"(build {SUPPORTED_SDE_BUILD_NUMBER}); update Eve Argus and Eve-SD "
                     "to compatible releases."
                 )
             create_database(staging, kind="release")

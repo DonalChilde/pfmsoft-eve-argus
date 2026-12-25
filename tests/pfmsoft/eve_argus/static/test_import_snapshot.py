@@ -9,7 +9,7 @@ from unittest.mock import Mock
 from uuid import UUID, uuid4
 
 import pytest
-from pfmsoft.eve_sd.errors import SdeError
+from pfmsoft.eve_sd.errors import DatasetNotFoundError, SdeError
 
 from pfmsoft.eve_argus.settings import EveArgusSettings, get_settings
 from pfmsoft.eve_argus.static import (
@@ -662,6 +662,35 @@ def test_failed_import_preserves_active_and_retains_report(tmp_path: Path) -> No
     assert (
         failed.error_message and "update Eve Argus and Eve-SD" in failed.error_message
     )
+    assert all(
+        detail in failed.error_message
+        for detail in ("later", "3857799", "20261217T111834Z", "3857798")
+    )
+
+
+def test_missing_source_schema_reports_release_and_preserves_active(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Treat a missing supported schema as an incompatible candidate."""
+    settings = get_settings(tmp_path)
+    first = import_release(settings, source=Source())
+    source = Source(release_id="later", build_number=3857799)
+    original_schema = source.schema
+
+    def schema(dataset: str) -> dict[str, object]:
+        if dataset == "types":
+            raise DatasetNotFoundError(dataset)
+        return original_schema(dataset)
+
+    monkeypatch.setattr(source, "schema", schema)
+    with pytest.raises(ValueError, match="later.*3857799.*missing=.*types"):
+        import_release(settings, source=source)
+    with open_static_snapshot(settings) as snapshot:
+        assert snapshot.generation_id == first.generation_id
+    failed = next(
+        report for report in list_import_reports(settings) if report.status == "failed"
+    )
+    assert failed.error_message and "20261217T111834Z" in failed.error_message
 
 
 def test_import_report_summaries_include_counts_without_individual_fallbacks(
