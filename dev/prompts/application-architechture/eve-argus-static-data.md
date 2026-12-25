@@ -52,6 +52,8 @@ without loading the legacy generated-model adapter. The temporary Argus
 report-path adapter has been removed. Legacy reports retain their derived-group
 interface, and the legacy snapshot retains its locking. Snapshots provide a
 batch `market_group_paths()` query for all or selected groups.
+Shared path resolution no longer imports the legacy generated-model adapter;
+the legacy module re-exports it for compatibility.
 History summaries, price summaries, planetary operations, corporation jobs,
 corporation blueprints, station trades, hub trades, scrapmetal, industry inputs
 and market-history selection pass native market paths directly on the Argus

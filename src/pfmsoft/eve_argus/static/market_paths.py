@@ -5,6 +5,12 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+from pfmsoft.eve_argus.static.models import MarketGroupPath, TypeRecord
+
+if TYPE_CHECKING:
+    from pfmsoft.eve_argus.eve_sde_msgspec.models import TypesRecord
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -14,6 +20,39 @@ class DerivedMarketGroup:
     path_ids: tuple[int, ...]
     path_names: tuple[str, ...]
     type_ids: tuple[int, ...]
+
+
+def resolve_market_path(
+    *,
+    type_id: int,
+    types: Mapping[int, TypesRecord | TypeRecord],
+    market_groups: Mapping[int, DerivedMarketGroup | MarketGroupPath],
+) -> tuple[int | None, str | None, tuple[int, ...] | None, tuple[str, ...] | None]:
+    """Resolve and validate one type's derived market path."""
+    record = types.get(type_id)
+    if record is None:
+        raise ValueError(f"Missing or inconsistent static type {type_id}.")
+    actual_id = record.type_id if isinstance(record, TypeRecord) else record.typeID
+    if actual_id != type_id:
+        raise ValueError(f"Missing or inconsistent static type {type_id}.")
+    group_id = (
+        record.market_group_id
+        if isinstance(record, TypeRecord)
+        else record.marketGroupID
+    )
+    if not isinstance(group_id, int):
+        return None, None, None, None
+    group = market_groups.get(group_id)
+    if group is None:
+        raise ValueError(f"Missing or inconsistent static market group {group_id}.")
+    path_ids, path_names = (
+        (group.path_ids, group.path_names)
+        if isinstance(group, DerivedMarketGroup)
+        else group
+    )
+    if not path_ids or len(path_ids) != len(path_names) or path_ids[-1] != group_id:
+        raise ValueError(f"Invalid static market path for group {group_id}.")
+    return group_id, path_names[-1], path_ids, path_names
 
 
 def market_group_id_paths(

@@ -2,7 +2,7 @@
 
 from collections.abc import Mapping
 
-from pfmsoft.eve_argus.static.derived_market_groups import DerivedMarketGroup
+from pfmsoft.eve_argus.static.market_paths import DerivedMarketGroup
 
 
 def filter_type_ids_by_market_path(

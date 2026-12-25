@@ -23,7 +23,7 @@ from pfmsoft.eve_argus.eve_sde_msgspec.models import (
     TypesRecord,
 )
 from pfmsoft.eve_argus.models.types import Language
-from pfmsoft.eve_argus.static.derived_market_groups import (
+from pfmsoft.eve_argus.static.market_paths import (
     DerivedMarketGroup,
     resolve_market_path,
 )

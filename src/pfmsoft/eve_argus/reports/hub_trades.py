@@ -37,7 +37,7 @@ from pfmsoft.eve_argus.reports.station_trades import (
     validate_market_group_ids,
     validate_order_snapshot,
 )
-from pfmsoft.eve_argus.static.derived_market_groups import DerivedMarketGroup
+from pfmsoft.eve_argus.static.market_paths import DerivedMarketGroup
 from pfmsoft.eve_argus.static.models import MarketGroupPath, TypeRecord
 
 SCHEMA_VERSION: Literal[2] = 2

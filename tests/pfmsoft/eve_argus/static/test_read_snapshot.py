@@ -125,10 +125,15 @@ builtins.__import__ = guarded_import
 from pathlib import Path
 from pfmsoft.eve_argus.settings import get_settings
 from pfmsoft.eve_argus.static import open_static_snapshot
+from pfmsoft.eve_argus.static.market_paths import resolve_market_path
+
 with open_static_snapshot(get_settings(Path(sys.argv[1]))) as snapshot:
     assert snapshot.resolve_type_market_path(34) == ((10,), ("Root",))
     all_groups = snapshot.market_group_paths()
     selected_groups = snapshot.market_group_paths(group_ids={10})
+    assert resolve_market_path(type_id=34, types=snapshot.types(), market_groups=all_groups) == (
+        10, "Root", (10,), ("Root",)
+    )
     assert set(all_groups) == {10, 20}
     assert set(selected_groups) == {10}
     assert all_groups[10] == ((10,), ("Root",))

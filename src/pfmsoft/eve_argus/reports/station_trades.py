@@ -37,7 +37,7 @@ from pfmsoft.eve_argus.market_history.history_summary import (
 )
 from pfmsoft.eve_argus.market_history.models import MarketHistoryRecord
 from pfmsoft.eve_argus.models.market_hubs import MarketHub
-from pfmsoft.eve_argus.static.derived_market_groups import (
+from pfmsoft.eve_argus.static.market_paths import (
     DerivedMarketGroup,
     resolve_market_path,
 )
