@@ -111,6 +111,7 @@ def test_static_path_reads_do_not_import_legacy_models(
     script = """
 import builtins
 import sys
+from typing import get_type_hints
 
 original_import = builtins.__import__
 
@@ -127,6 +128,7 @@ from pfmsoft.eve_argus.settings import get_settings
 from pfmsoft.eve_argus.static import open_static_snapshot
 from pfmsoft.eve_argus.static.market_paths import resolve_market_path
 
+assert get_type_hints(resolve_market_path)["type_id"] is int
 with open_static_snapshot(get_settings(Path(sys.argv[1]))) as snapshot:
     assert snapshot.resolve_type_market_path(34) == ((10,), ("Root",))
     all_groups = snapshot.market_group_paths()

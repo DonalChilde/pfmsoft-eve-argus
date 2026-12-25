@@ -5,12 +5,17 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import Protocol
 
 from pfmsoft.eve_argus.static.models import MarketGroupPath, TypeRecord
 
-if TYPE_CHECKING:
-    from pfmsoft.eve_argus.eve_sde_msgspec.models import TypesRecord
+
+class _LegacyMarketType(Protocol):
+    @property
+    def typeID(self) -> int: ...
+
+    @property
+    def marketGroupID(self) -> object: ...
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -25,7 +30,7 @@ class DerivedMarketGroup:
 def resolve_market_path(
     *,
     type_id: int,
-    types: Mapping[int, TypesRecord | TypeRecord],
+    types: Mapping[int, _LegacyMarketType | TypeRecord],
     market_groups: Mapping[int, DerivedMarketGroup | MarketGroupPath],
 ) -> tuple[int | None, str | None, tuple[int, ...] | None, tuple[str, ...] | None]:
     """Resolve and validate one type's derived market path."""
