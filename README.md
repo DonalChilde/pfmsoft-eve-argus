@@ -84,6 +84,9 @@ uv run eve-argus static activate --generation GENERATION_ID --offline
 `--offline` confirms that all database users are stopped. Restart them after
 import or activation. These commands do not synchronize or mutate the Eve-SD
 source database. Read commands do not initialize a missing catalog.
+Imports, activation and snapshot reads require the tenant configured by the
+embedded Eve-SD `default_tenant`. Configure that tenant before importing another
+cluster's source; mismatches fail explicitly and failed imports retain reports.
 
 `static check-schema` reads only candidate metadata, the official
 `_schemaChangelog`, and required schemas from an existing Eve-SD database.

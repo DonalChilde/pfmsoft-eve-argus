@@ -10,7 +10,7 @@ from pfmsoft.eve_argus.models.types import Language
 from pfmsoft.eve_argus.settings import EveArgusSettings
 from pfmsoft.eve_argus.static.database import open_database
 from pfmsoft.eve_argus.static.models import LANGUAGES, MarketGroupRecord, TypeRecord
-from pfmsoft.eve_argus.static.settings import StaticSettings
+from pfmsoft.eve_argus.static.settings import StaticSettings, validate_tenant
 
 
 def _type_record(row: sqlite3.Row) -> TypeRecord:
@@ -219,6 +219,7 @@ def open_static_snapshot(settings: EveArgusSettings) -> Generator[ArgusSnapshot]
         ).fetchone()
         if release is None:
             raise LookupError("No active Argus static release")
+    validate_tenant(settings, tenant=release["tenant"])
     database = paths.releases / release["database_path"]
     with open_database(database) as connection:
         snapshot = ArgusSnapshot(

@@ -6,6 +6,15 @@ from pathlib import Path
 from pfmsoft.eve_argus.settings import EveArgusSettings
 
 
+def validate_tenant(settings: EveArgusSettings, *, tenant: str) -> None:
+    """Require static data to belong to the application's configured SDE tenant."""
+    expected = settings.eve_link_settings.eve_sd_settings.default_tenant
+    if tenant != expected:
+        raise ValueError(
+            f"Static tenant {tenant!r} does not match configured tenant {expected!r}."
+        )
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class StaticSettings:
     """One application-owned static database root."""

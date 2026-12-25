@@ -104,9 +104,20 @@ and the
 The source adapter owns a complete retained changelog read; truncated coverage
 before the supported build does not authorize the shortcut.
 
-Next: complete tenant mismatch guards, then continue caller migration.
-Remaining lifecycle operations, retention, recovery and removal of the old
-snapshot remain pending.
+**2026-12-25: tenant mismatch guards implemented.** Import, retained-generation
+activation and snapshot opening compare the source/catalog tenant with the
+embedded Eve-SD `default_tenant`. Wrong-tenant imports fail before staging and
+retain reports; failed activation preserves the previous active generation.
+Activation also verifies that release-file tenant metadata matches the catalog.
+Configured nondefault tenants remain supported.
+
+Validation: 159 targeted tests passed across static storage, preflight, new and
+old CLI commands, both export paths and bootstrap. Targeted lint and type checks
+passed.
+
+Next: expose the completed static capabilities through one public package
+entry surface, then continue caller migration. Remaining lifecycle operations,
+retention, recovery and removal of the old snapshot remain pending.
 
 This prompt defines the first implementation slice from the architecture work
 in

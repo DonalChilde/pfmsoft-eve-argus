@@ -14,6 +14,7 @@ from pfmsoft.eve_argus.static.catalog import (
     list_import_reports,
     maintenance,
     rollback_release,
+    select_release,
 )
 from pfmsoft.eve_argus.static.database import open_database
 from pfmsoft.eve_argus.static.importer import import_release
@@ -294,3 +295,59 @@ def test_maintenance_lock_rejects_another_attempt(tmp_path: Path) -> None:
     assert list_import_reports(settings) == ()
     result = import_release(settings, source=Source())
     assert import_report(settings, import_id=result.import_id).status == "completed"
+
+
+def test_import_rejects_a_different_tenant(tmp_path: Path) -> None:
+    """Never publish another tenant's data into the configured application."""
+    settings = get_settings(tmp_path)
+    first = import_release(settings, source=Source())
+    with pytest.raises(ValueError, match="tenant"):
+        import_release(settings, source=Source(tenant="serenity"))
+    with open_static_snapshot(settings) as snapshot:
+        assert snapshot.generation_id == first.generation_id
+    failed = next(
+        report for report in list_import_reports(settings) if report.status == "failed"
+    )
+    assert failed.error_message and "serenity" in failed.error_message
+    assert failed.dataset_counts == {"marketGroups": 0, "types": 0}
+    assert failed.fallbacks == ()
+
+
+def test_activation_and_reads_reject_mismatched_catalog_tenants(tmp_path: Path) -> None:
+    """Do not select or read a catalog entry belonging to another tenant."""
+    settings = get_settings(tmp_path)
+    first = import_release(settings, source=Source())
+    second = import_release(settings, source=Source())
+    paths = StaticSettings.from_application(settings)
+    with open_database(paths.catalog, read_only=False) as catalog:
+        catalog.execute(
+            "UPDATE releases SET tenant='serenity' WHERE generation_id=?",
+            (first.generation_id,),
+        )
+    with pytest.raises(ValueError, match="tenant"):
+        select_release(settings, generation_id=first.generation_id)
+    with open_static_snapshot(settings) as snapshot:
+        assert snapshot.generation_id == second.generation_id
+    with open_database(paths.catalog, read_only=False) as catalog:
+        catalog.execute(
+            "UPDATE releases SET tenant='serenity' WHERE generation_id=?",
+            (second.generation_id,),
+        )
+    with pytest.raises(ValueError, match="tenant"):
+        with open_static_snapshot(settings):
+            pass
+
+
+def test_configured_nondefault_tenant_can_import_and_read(tmp_path: Path) -> None:
+    """Use resolved tenant configuration rather than hardcoding Tranquility."""
+    settings = get_settings(tmp_path)
+    child = settings.eve_link_settings.eve_sd_settings.application_directory
+    child.mkdir(parents=True)
+    (child / "config.toml").write_text(
+        'default_tenant = "serenity"\n', encoding="utf-8"
+    )
+    settings = get_settings(tmp_path)
+    result = import_release(settings, source=Source(tenant="serenity"))
+    with open_static_snapshot(settings) as snapshot:
+        assert snapshot.generation_id == result.generation_id
+        assert snapshot.type(34).name == "Mineral"

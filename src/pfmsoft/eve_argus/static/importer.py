@@ -26,6 +26,7 @@ from pfmsoft.eve_argus.static.metadata import (
     check_schemas,
 )
 from pfmsoft.eve_argus.static.models import LANGUAGES, TranslationFallback
+from pfmsoft.eve_argus.static.settings import validate_tenant
 
 
 class ReleaseSource(Protocol):
@@ -255,6 +256,7 @@ def import_release(
                 ),
             )
         try:
+            validate_tenant(settings, tenant=source.tenant)
             schemas = {dataset: source.schema(dataset) for dataset in counts}
             comparison = check_schemas(schemas)
             if not comparison.compatible:
