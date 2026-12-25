@@ -133,6 +133,46 @@ def test_static_application_lifecycle(
         assert snapshot.market_group_paths() == {1: ((1,), ("New",))}
 
 
+def test_static_application_adapts_legacy_progress_events(
+    settings: EveArgusSettings, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Expose source-neutral progress while Eve-SD operations remain adapters."""
+    from pfmsoft.eve_sd.models import DownloadProgress
+
+    from pfmsoft.eve_argus.application.static import create_static
+    from pfmsoft.eve_argus.static import SourceProgress
+
+    database = Mock()
+    database.path = tmp_path / "static.sqlite"
+    database.tenant = "tranquility"
+    database.get_release.return_value.release_id = "release"
+    event = DownloadProgress(dataset="types", asset_type="schema", completed=1, total=2)
+
+    def create(*_args: object, **kwargs: object) -> nullcontext[Mock]:
+        progress = kwargs["progress"]
+        assert callable(progress)
+        progress(event)
+        return nullcontext(database)
+
+    monkeypatch.setattr(
+        "pfmsoft.eve_argus.application.static.SdeDatabase.create", create
+    )
+    monkeypatch.setattr(
+        "pfmsoft.eve_argus.application.static.rebuild_market_groups", Mock()
+    )
+    events: list[SourceProgress] = []
+    result = create_static(
+        settings,
+        tenant="tranquility",
+        source=lambda _: nullcontext(tmp_path / "source"),
+        progress=events.append,
+    )
+    assert result.release_id == "release"
+    assert events == [
+        SourceProgress(dataset="types", asset_type="schema", completed=1, total=2)
+    ]
+
+
 def test_static_application_reports_published_release_on_rebuild_failure(
     settings: EveArgusSettings, tmp_path: Path
 ) -> None:
