@@ -138,11 +138,13 @@ storage or datasets are errors, not requests to fall back to Eve-SD. Without
 `--argus-static`, exports retain their old behavior; the migration flag is
 temporary until all callers use Argus storage.
 
-Price and history summaries also offer an opt-in Argus path:
+Price summaries, history summaries and planetary operations offer an opt-in
+Argus path:
 
 ```bash
 uv run eve-argus reports price-summaries --argus-static --region-id 10000002 --to ./dev/tmp/prices
 uv run eve-argus reports history-summary --argus-static --region-id 10000002 --to ./dev/tmp/history
+uv run eve-argus reports planetary-operations --argus-static --to ./dev/tmp/operations.html
 ```
 
 These paths use the configured application language and do not fall back to

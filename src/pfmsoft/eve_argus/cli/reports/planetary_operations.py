@@ -32,6 +32,13 @@ def planetary_operations(
     quiet: Annotated[
         bool, typer.Option("--quiet", help="Suppress progress, not warnings or errors.")
     ] = False,
+    argus_static: Annotated[
+        bool,
+        typer.Option(
+            "--argus-static",
+            help="Read the active Argus-owned generation; never fall back to Eve-SD.",
+        ),
+    ] = False,
 ) -> None:
     """Generate an offline PI operations report without refreshing market data."""
     errors = Console(stderr=True)
@@ -49,7 +56,9 @@ def planetary_operations(
         messenger.print(
             "Reading stored Jita and The Forge market data...", markup=False
         )
-        report = collect_planetary_operations(get_eve_argus_settings_from_context(ctx))
+        report = collect_planetary_operations(
+            get_eve_argus_settings_from_context(ctx), argus_static=argus_static
+        )
         if report.jita.is_stale:
             errors.print(
                 f"Warning: The Forge order snapshot received {report.jita.received_at} is stale.",
@@ -70,7 +79,15 @@ def planetary_operations(
         to.parent.mkdir(parents=True, exist_ok=True)
         with to.open("w" if overwrite else "x", encoding="utf-8", newline="") as stream:
             stream.write(output)
-    except (OSError, sqlite3.Error, SdeError, ValueError, TemplateError) as error:
+    except (
+        OSError,
+        sqlite3.Error,
+        SdeError,
+        ValueError,
+        LookupError,
+        RuntimeError,
+        TemplateError,
+    ) as error:
         logger.error("PI operations generation failed: %s", error)
         errors.print(f"Error: {error}", markup=False, soft_wrap=True)
         raise typer.Exit(code=1) from error

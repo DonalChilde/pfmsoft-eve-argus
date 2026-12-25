@@ -19,19 +19,25 @@ from pfmsoft.eve_argus.reports.pi_market_inputs import resolve_jita_hub
 from pfmsoft.eve_argus.reports.pi_operations import PiOperationsReport
 from pfmsoft.eve_argus.reports.price_summaries import collect_price_summaries
 from pfmsoft.eve_argus.settings import EveArgusSettings
+from pfmsoft.eve_argus.static import open_static_snapshot
+from pfmsoft.eve_argus.static.derived_market_groups import argus_market_paths
 from pfmsoft.eve_argus.static.snapshot import open_snapshot
 
 
 def collect_planetary_operations(
-    settings: EveArgusSettings, *, generated_at: Instant | None = None
+    settings: EveArgusSettings,
+    *,
+    generated_at: Instant | None = None,
+    argus_static: bool = False,
 ) -> PiOperationsReport:
     """Collect a release-pinned PI report without refreshing or writing data.
 
     Opens and closes its own read-only order/history connections and static
-    snapshot. The snapshot holds the dynamic database's static lifecycle write
-    lock during collection. Missing history produces empty history rows;
-    missing regional orders are an error. The optional timestamp controls
-    report generation and freshness checks.
+    snapshot. The legacy snapshot holds the dynamic database's static lifecycle
+    write lock during collection. The opt-in Argus snapshot does not take that
+    lock or fall back to Eve-SD. Missing history produces empty history rows;
+    missing regional orders are an error. The optional timestamp controls report
+    generation and freshness checks.
 
     Raises:
         ValueError: If stored orders are missing or static/report data is invalid.
@@ -71,12 +77,19 @@ def collect_planetary_operations(
             region_id=response.region_id,
             records=books,
         )
-        static = stack.enter_context(open_snapshot(settings))
-        types = {
-            record.typeID: record
-            for _, record in static.records("types", converter=converters.types)
-        }
-        groups = static.market_groups()
+        if argus_static:
+            argus = stack.enter_context(open_static_snapshot(settings))
+            types = argus.types()
+            groups = argus_market_paths(argus, types=types)
+            release_id = argus.release_id
+        else:
+            legacy = stack.enter_context(open_snapshot(settings))
+            types = {
+                record.typeID: record
+                for _, record in legacy.records("types", converter=converters.types)
+            }
+            groups = legacy.market_groups()
+            release_id = legacy.release_id
         jita, forge = (
             collect_price_summaries(
                 summaries=calculate_dataset_summaries(orders, system_id=system_id),
@@ -85,7 +98,7 @@ def collect_planetary_operations(
                 system_name=system_name,
                 types=types,
                 market_groups=groups,
-                static_release_id=static.release_id,
+                static_release_id=release_id,
                 generated_at=timestamp,
             )
             for system_id, system_name in (
@@ -124,7 +137,7 @@ def collect_planetary_operations(
                 summaries=history_inputs,
                 types=types,
                 market_groups=groups,
-                static_release_id=static.release_id,
+                static_release_id=release_id,
                 generated_at=timestamp,
             ),
         )

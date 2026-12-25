@@ -26,10 +26,11 @@ Atomic publication and persistent failure reports were completed earlier in
 
 #### Next slice
 
-The types-export, map-dataset, price-summary and history-summary slices are
-complete; see the implementation progress below. Inspect the remaining callers
-and select the next bounded migration. Keep the legacy path available during
-migration. Commit verified steps and update this record.
+The types-export, map-dataset, price-summary, history-summary and planetary
+operations slices are complete; see the implementation progress below.
+Inspect the remaining callers and select the next bounded migration. Keep the
+legacy path available during migration. Commit verified steps and update this
+record.
 
 Inspect each remaining caller before choosing its dataset scope. Do not remove
 the old snapshot or its dynamic-resource coordination while callers still
@@ -122,6 +123,14 @@ This handoff requests continued development, not another investigation of that
 completion issue.
 
 ### Implementation progress
+
+**2026-12-25: planetary operations migrated behind an opt-in flag.** The CLI
+`reports planetary-operations --argus-static` and Python
+`collect_planetary_operations(..., argus_static=True)` use a single Argus
+generation for both price scopes and the history report. The legacy path
+remains the default. Missing Argus storage is an error, not a fallback.
+Validation: 39 focused tests and 1,393 maintained regression tests passed.
+Changed files passed lint, format, type and Pylance syntax checks.
 
 **2026-12-25: history summaries migrated behind an opt-in flag.** The CLI
 `reports history-summary --argus-static` and Python

@@ -685,6 +685,107 @@ def test_planetary_operations_uses_real_release_snapshot(
     assert any(row["type_id"] == 2393 for row in reports["jita"]["records"])
 
 
+def test_planetary_operations_argus_static_uses_one_generation(
+    environment: Environment, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep the PI price and history reports pinned to Argus without Eve-SD."""
+    from pfmsoft.eve_argus.static import import_release
+    from pfmsoft.eve_argus.static.metadata import supported_schemas
+    from pfmsoft.eve_argus.static.source import SdeReleaseSource
+
+    save(environment)
+    with closing(sqlite3.connect(environment.dynamic_path)) as connection, connection:
+        connection.execute("UPDATE market_orders SET type_id = 2393 WHERE type_id = 34")
+    assert isinstance(environment.settings, Mock)
+    environment.settings.configure_mock(
+        language="de", market_history_database=tmp_path / "missing-history.sqlite"
+    )
+    source = Mock(spec=SdeReleaseSource)
+    source.release_id = "argus-release"
+    source.build_number = 1
+    source.tenant = "tranquility"
+    source.schema.side_effect = supported_schemas().__getitem__
+    source.records.side_effect = {
+        "categories": [
+            {"categoryID": 1, "name": {"en": "Category"}, "published": True}
+        ],
+        "groups": [{"groupID": 1, "categoryID": 1, "name": {"en": "Group"}}],
+        "metaGroups": [],
+        "marketGroups": [],
+        "types": [
+            {
+                "typeID": type_id,
+                "groupID": 1,
+                "name": {"en": material.name, "de": f"DE {material.name}"},
+                "published": True,
+            }
+            for type_id, material in load_catalog().items()
+        ],
+        "mapRegions": [],
+        "mapSolarSystems": [],
+    }.__getitem__
+    import_release(environment.settings, source=source)
+    legacy = Mock(side_effect=AssertionError("Legacy source must not be opened"))
+    monkeypatch.setattr(
+        "pfmsoft.eve_argus.application.planetary_operations.open_snapshot", legacy
+    )
+    output = tmp_path / "argus-pi.html"
+    result = CliRunner().invoke(
+        app,
+        [
+            "reports",
+            "planetary-operations",
+            "--argus-static",
+            "--to",
+            str(output),
+            "--quiet",
+        ],
+        obj={SETTINGS_KEY: environment.settings},
+    )
+    assert result.exit_code == 0, (result.output, result.exception)
+    html = output.read_text(encoding="utf-8")
+    reports = json.loads(html.split("const marketReports = ", 1)[1].split(";\n", 1)[0])
+    assert {
+        reports[key]["static_release_id"]
+        for key in ("jita", "forge-prices", "forge-history")
+    } == {"argus-release"}
+    mineral = next(row for row in reports["jita"]["records"] if row["type_id"] == 2393)
+    assert mineral["type_name"].startswith("DE ")
+    assert all(
+        row["average_price"] is None for row in reports["forge-history"]["records"]
+    )
+    assert not environment.settings.market_history_database.exists()
+    legacy.assert_not_called()
+
+
+def test_planetary_operations_missing_argus_never_falls_back(
+    environment: Environment, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep missing Argus data explicit and leave output untouched."""
+    save(environment)
+    legacy = Mock(side_effect=AssertionError("Legacy source must not be opened"))
+    monkeypatch.setattr(
+        "pfmsoft.eve_argus.application.planetary_operations.open_snapshot", legacy
+    )
+    output = tmp_path / "missing-argus.html"
+    result = CliRunner().invoke(
+        app,
+        [
+            "reports",
+            "planetary-operations",
+            "--argus-static",
+            "--to",
+            str(output),
+            "--quiet",
+        ],
+        obj={SETTINGS_KEY: environment.settings},
+    )
+    assert result.exit_code == 1
+    assert "Static catalog" in result.output
+    assert not output.exists()
+    legacy.assert_not_called()
+
+
 def test_planetary_operations_api_collects_history_and_price_scopes(
     tmp_path: Path,
     make_report_sde: Callable[
