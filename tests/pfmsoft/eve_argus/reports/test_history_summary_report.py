@@ -32,8 +32,8 @@ RECEIVED_RECENT = "2026-10-21T12:00:00Z"
 RECEIVED_OLD = "2026-10-02T12:00:00Z"
 
 
-def test_summary_collectors_do_not_import_legacy_static_models() -> None:
-    """Native summary collectors load without the generated Eve-SD models."""
+def test_collectors_do_not_import_legacy_static_models() -> None:
+    """Native report collectors load without the generated Eve-SD models."""
     script = """
 import builtins
 import importlib
@@ -49,8 +49,10 @@ def guarded_import(name, *args, **kwargs):
 builtins.__import__ = guarded_import
 history = importlib.import_module("pfmsoft.eve_argus.reports.history_summary")
 prices = importlib.import_module("pfmsoft.eve_argus.reports.price_summaries")
+station = importlib.import_module("pfmsoft.eve_argus.reports.station_trades")
 get_type_hints(history.collect_history_summary_report)
 get_type_hints(prices.collect_price_summaries)
+get_type_hints(station.collect_station_trades)
 """
     result = subprocess.run(
         [sys.executable, "-c", script], capture_output=True, text=True, check=False

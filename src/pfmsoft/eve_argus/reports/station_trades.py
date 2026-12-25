@@ -30,7 +30,6 @@ from pfmsoft.eve_argus.dynamic.models import (
     OrderSummaryRecord,
 )
 from pfmsoft.eve_argus.dynamic.order_summary import calculate_dataset_summaries
-from pfmsoft.eve_argus.eve_sde_msgspec.models import TypesRecord
 from pfmsoft.eve_argus.market_history.history_summary import (
     calculate_history_summary,
     date_range_days,
@@ -39,6 +38,7 @@ from pfmsoft.eve_argus.market_history.models import MarketHistoryRecord
 from pfmsoft.eve_argus.models.market_hubs import MarketHub
 from pfmsoft.eve_argus.static.market_paths import (
     DerivedMarketGroup,
+    LegacyPublishedMarketType,
     resolve_market_path,
 )
 from pfmsoft.eve_argus.static.models import MarketGroupPath, TypeRecord
@@ -623,7 +623,7 @@ def _deviation(price: Decimal | None, average: Decimal | None) -> Decimal | None
 def station_market_path(
     *,
     type_id: int,
-    types: Mapping[int, TypesRecord | TypeRecord],
+    types: Mapping[int, LegacyPublishedMarketType | TypeRecord],
     market_groups: Mapping[int, DerivedMarketGroup | MarketGroupPath],
 ) -> tuple[int, tuple[int, ...], tuple[str, ...]] | None:
     """Validate static identity and return the type's market-group path.
@@ -761,7 +761,7 @@ def collect_station_trades(
     hub: MarketHub,
     response: MarketOrdersResponse,
     orders: MarketOrdersDataset,
-    types: Mapping[int, TypesRecord | TypeRecord],
+    types: Mapping[int, LegacyPublishedMarketType | TypeRecord],
     market_groups: Mapping[int, DerivedMarketGroup | MarketGroupPath],
     history: RegionalHistory | None,
     options: StationTradesOptions,

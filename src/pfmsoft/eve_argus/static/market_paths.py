@@ -32,6 +32,15 @@ class LegacyNamedMarketType(_LegacyMarketType, Protocol):
         ...
 
 
+class LegacyPublishedMarketType(LegacyNamedMarketType, Protocol):
+    """Legacy market type with an optional publication flag."""
+
+    @property
+    def published(self) -> object:
+        """Publication flag, or an unset value."""
+        ...
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class DerivedMarketGroup:
     """Market-group relationships derived from one SDE release."""
