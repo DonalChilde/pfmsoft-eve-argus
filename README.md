@@ -68,7 +68,8 @@ for every market group. Groups without published types have empty tuples. Pass
 `open_release_source(database, release=None)` in
 `pfmsoft.eve_argus.static.source` reads raw records from an existing Eve-SD
 database in bounded pages. It pins every schema and record read to one release
-and owns the source connection. It performs no download or release switch.
+and owns the source connection. Its release ID, build number and tenant cannot
+be changed. It performs no download or release switch.
 `download_release_source(tenant=...)` reads one official manifest and downloads
 only the requested supported schemas and datasets into temporary files. It
 streams JSONL records without creating an Eve-SD database. Use it with

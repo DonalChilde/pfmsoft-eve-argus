@@ -52,6 +52,42 @@ def test_source_pins_identity_and_pages_raw_records(tmp_path: Path) -> None:
         list(source.records("types"))
 
 
+@pytest.mark.parametrize(
+    ("attribute", "replacement"),
+    [
+        ("release_id", "another-release"),
+        ("build_number", 999),
+        ("tenant", "another-tenant"),
+    ],
+)
+def test_source_identity_cannot_change_during_reads(
+    tmp_path: Path, attribute: str, replacement: str | int
+) -> None:
+    """Keep release reads and their reported identity pinned to one manifest."""
+    database = MagicMock(spec=SdeDatabase)
+    database.__enter__.return_value = database
+    database.tenant = "tranquility"
+    database.get_release.return_value = SimpleNamespace(
+        release_id="release", build_number=123
+    )
+    database.get_paged_records.return_value = [(34, {"typeID": 34})]
+    with patch(
+        "pfmsoft.eve_argus.static.source.SdeDatabase.open", return_value=database
+    ):
+        with open_release_source(tmp_path / "source.sqlite") as source:
+            with pytest.raises(AttributeError):
+                setattr(source, attribute, replacement)
+            assert list(source.records("types")) == [{"typeID": 34}]
+            assert (source.release_id, source.build_number, source.tenant) == (
+                "release",
+                123,
+                "tranquility",
+            )
+    database.get_paged_records.assert_called_once_with(
+        "types", release="release", limit=500, offset=0
+    )
+
+
 def test_selected_release_and_source_failure(tmp_path: Path) -> None:
     """Select a retained manifest explicitly and propagate source read failures."""
     database = MagicMock(spec=SdeDatabase)

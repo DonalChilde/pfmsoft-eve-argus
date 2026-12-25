@@ -2,7 +2,7 @@
 
 from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -12,7 +12,12 @@ from pfmsoft.eve_sd.models import DownloadProgress
 _PAGE_SIZE = 500
 
 
-@dataclass(slots=True, kw_only=True)
+@dataclass(slots=True)
+class _SourceState:
+    closed: bool = False
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class SdeReleaseSource:
     """One official release, without generated Eve-SD record models."""
 
@@ -20,10 +25,12 @@ class SdeReleaseSource:
     build_number: int
     tenant: str
     _database: SdeDatabase
-    _closed: bool = False
+    _state: _SourceState = field(
+        default_factory=_SourceState, repr=False, compare=False
+    )
 
     def _check(self) -> None:
-        if self._closed:
+        if self._state.closed:
             raise RuntimeError("Static source is closed")
 
     def schema(self, dataset: str) -> dict[str, object]:
@@ -68,7 +75,7 @@ def open_release_source(
         try:
             yield source
         finally:
-            source._closed = True
+            source._state.closed = True
 
 
 @contextmanager
