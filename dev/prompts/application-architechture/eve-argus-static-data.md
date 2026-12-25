@@ -26,10 +26,10 @@ Atomic publication and persistent failure reports were completed earlier in
 
 #### Next slice
 
-The types-export, map-dataset and price-summary slices are complete; see the
-implementation progress below. Inspect the remaining callers and select the
-next bounded migration. Keep the legacy path available during migration. Commit
-verified steps and update this record.
+The types-export, map-dataset, price-summary and history-summary slices are
+complete; see the implementation progress below. Inspect the remaining callers
+and select the next bounded migration. Keep the legacy path available during
+migration. Commit verified steps and update this record.
 
 Inspect each remaining caller before choosing its dataset scope. Do not remove
 the old snapshot or its dynamic-resource coordination while callers still
@@ -122,6 +122,15 @@ This handoff requests continued development, not another investigation of that
 completion issue.
 
 ### Implementation progress
+
+**2026-12-25: history summaries migrated behind an opt-in flag.** The CLI
+`reports history-summary --argus-static` and Python
+`collect_history_summaries(..., argus_static=True)` use localized Argus records
+and stored market paths. They do not open the legacy static snapshot or take
+its dynamic lifecycle lock. Legacy behavior remains the default. The price and
+history paths share their Argus market-path adapter.
+Validation: 54 focused tests and 1,391 maintained regression tests passed.
+Changed files passed lint, format, type and Pylance syntax checks.
 
 **2026-12-25: price summaries migrated behind an opt-in flag.** The CLI
 `reports price-summaries --argus-static` and Python

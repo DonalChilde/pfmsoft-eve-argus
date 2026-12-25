@@ -2,6 +2,7 @@
 
 import sqlite3
 from collections.abc import Callable, Sequence
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import date
 from typing import Literal
@@ -19,6 +20,8 @@ from pfmsoft.eve_argus.reports.history_summary import (
     collect_history_summary_report,
 )
 from pfmsoft.eve_argus.settings import EveArgusSettings
+from pfmsoft.eve_argus.static import open_static_snapshot
+from pfmsoft.eve_argus.static.derived_market_groups import argus_market_paths
 from pfmsoft.eve_argus.static.snapshot import open_snapshot
 
 
@@ -88,12 +91,15 @@ def collect_history_summaries(
     start_date: str | None = None,
     generated_at: Instant | None = None,
     on_event: Callable[[HistorySummaryEvent], None] | None = None,
+    argus_static: bool = False,
 ) -> tuple[HistorySummaryReport, ...]:
     """Collect ordered regional reports without writing files or producing output.
 
     Opens and closes its own read-only history connection and a release-pinned
     static snapshot. Duplicate regions are processed once in input order.
     Events are delivered synchronously during collection, if requested.
+    The opt-in Argus snapshot never falls back to Eve-SD and does not take
+    the legacy dynamic-database lifecycle lock.
 
     Raises:
         ValueError: If report options or static records are invalid.
@@ -117,32 +123,44 @@ def collect_history_summaries(
             f"Market history database not found at {settings.market_history_database}. "
             "Fetch source data with 'eve-argus fetch market-history'."
         )
-    with (
-        db_connection_manager(
-            settings.market_history_database, read_only=True
-        ) as history,
-        open_snapshot(settings) as static,
-    ):
-        regions = {
-            record.regionID: record
-            for _, record in static.records(
-                "mapRegions", converter=converters.mapRegions
-            )
-        }
+    with ExitStack() as stack:
+        history = stack.enter_context(
+            db_connection_manager(settings.market_history_database, read_only=True)
+        )
+        if argus_static:
+            argus = stack.enter_context(open_static_snapshot(settings))
+            legacy = None
+            regions = {key: record.name for key, record in argus.regions().items()}
+            release_id = argus.release_id
+        else:
+            legacy = stack.enter_context(open_snapshot(settings))
+            argus = None
+            regions = {
+                record.regionID: record.name.en
+                for _, record in legacy.records(
+                    "mapRegions", converter=converters.mapRegions
+                )
+            }
+            release_id = legacy.release_id
         selected = tuple(dict.fromkeys(region_ids))
         for region_id in selected:
             if region_id <= 0 or region_id not in regions:
                 raise InvalidHistoryRegionError(
                     f"Unknown or invalid region ID {region_id}."
                 )
-        types = {
-            record.typeID: record
-            for _, record in static.records("types", converter=converters.types)
-        }
-        market_groups = static.market_groups()
+        if argus is not None:
+            types = argus.types()
+            market_groups = argus_market_paths(argus, types=types)
+        else:
+            assert legacy is not None
+            types = {
+                record.typeID: record
+                for _, record in legacy.records("types", converter=converters.types)
+            }
+            market_groups = legacy.market_groups()
         reports: list[HistorySummaryReport] = []
         for region_id in selected:
-            region_name = regions[region_id].name.en
+            region_name = regions[region_id]
             if on_event is not None:
                 on_event(
                     HistorySummaryEvent(
@@ -171,7 +189,7 @@ def collect_history_summaries(
                     ),
                     types=types,
                     market_groups=market_groups,
-                    static_release_id=static.release_id,
+                    static_release_id=release_id,
                     generated_at=timestamp,
                 )
             )

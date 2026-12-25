@@ -1,5 +1,6 @@
 """Collect per-type summaries from stored regional market history."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
@@ -15,6 +16,7 @@ from pfmsoft.eve_argus.market_history.models import (
     HistorySummaryRecord,
     MarketHistoryRecord,
 )
+from pfmsoft.eve_argus.static import TypeRecord
 from pfmsoft.eve_argus.static.derived_market_groups import (
     DerivedMarketGroup,
     resolve_market_path,
@@ -88,7 +90,7 @@ def _collect_row(
     *,
     source: HistorySummaryInput,
     region_id: int,
-    types: dict[int, TypesRecord],
+    types: Mapping[int, TypesRecord | TypeRecord],
     market_groups: dict[int, DerivedMarketGroup],
     generated_at: Instant,
 ) -> HistorySummaryRow:
@@ -139,7 +141,11 @@ def _collect_row(
     type_record = types[source.type_id]
     return HistorySummaryRow(
         type_id=source.type_id,
-        type_name=type_record.name.en,
+        type_name=(
+            type_record.name
+            if isinstance(type_record, TypeRecord)
+            else type_record.name.en
+        ),
         market_group_id=group_id,
         market_group_name=group_name,
         market_path_ids=path_ids,
@@ -166,7 +172,7 @@ def collect_history_summary_report(
     period_days: int,
     start_date: str | None,
     summaries: tuple[HistorySummaryInput, ...],
-    types: dict[int, TypesRecord],
+    types: Mapping[int, TypesRecord | TypeRecord],
     market_groups: dict[int, DerivedMarketGroup],
     static_release_id: str,
     generated_at: Instant,

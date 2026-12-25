@@ -66,6 +66,13 @@ def history_summary(
         bool,
         typer.Option("--quiet", help="Suppress progress, not warnings or errors."),
     ] = False,
+    argus_static: Annotated[
+        bool,
+        typer.Option(
+            "--argus-static",
+            help="Read the active Argus-owned generation; never fall back to Eve-SD.",
+        ),
+    ] = False,
 ) -> None:
     """Summarize stored regional market history over a date window."""
     if not region_id and not hubs:
@@ -98,10 +105,18 @@ def history_summary(
             overwrite=overwrite,
             messenger=Console(stderr=True, quiet=quiet),
             errors=errors,
+            argus_static=argus_static,
         )
     except InvalidHistoryRegionError as error:
         raise typer.BadParameter(str(error), param_hint="--region-id") from error
-    except (OSError, sqlite3.Error, SdeError, ValueError) as error:
+    except (
+        OSError,
+        sqlite3.Error,
+        SdeError,
+        ValueError,
+        LookupError,
+        RuntimeError,
+    ) as error:
         logger.error("History summary export failed: %s", error)
         errors.print(f"Error: {error}", markup=False, soft_wrap=True)
         raise typer.Exit(code=1) from error
@@ -173,6 +188,7 @@ def _generate_reports(
     overwrite: bool,
     messenger: Console,
     errors: Console,
+    argus_static: bool = False,
 ) -> None:
     """Collect and render every selected region before writing any report files."""
     if destination.exists() and not destination.is_dir():
@@ -206,6 +222,7 @@ def _generate_reports(
         start_date=start_date,
         generated_at=generated_at,
         on_event=report_progress,
+        argus_static=argus_static,
     )
     _warn_stale_rows(reports, errors)
     stems = _output_stems(

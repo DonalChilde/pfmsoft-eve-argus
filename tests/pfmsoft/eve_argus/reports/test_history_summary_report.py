@@ -187,6 +187,165 @@ def invoke(environment: ReportEnvironment, destination: Path, *args: str) -> Res
     )
 
 
+@pytest.fixture
+def argus_environment(environment: ReportEnvironment) -> ReportEnvironment:
+    """Prepare an Argus generation equivalent to the legacy report fixture."""
+    from pfmsoft.eve_argus.static import import_release
+    from pfmsoft.eve_argus.static.metadata import supported_schemas
+    from pfmsoft.eve_argus.static.source import SdeReleaseSource
+
+    source = Mock(spec=SdeReleaseSource)
+    source.release_id = "argus-release"
+    source.build_number = 1
+    source.tenant = "tranquility"
+    source.schema.side_effect = supported_schemas().__getitem__
+    source.records.side_effect = {
+        "categories": [
+            {"categoryID": 1, "name": {"en": "Category"}, "published": True}
+        ],
+        "groups": [{"groupID": 1, "categoryID": 1, "name": {"en": "Group"}}],
+        "metaGroups": [],
+        "marketGroups": [
+            {
+                "marketGroupID": 10,
+                "name": {"en": "Minerals", "de": "Mineralien"},
+                "hasTypes": True,
+            }
+        ],
+        "types": [
+            {
+                "typeID": 34,
+                "groupID": 1,
+                "marketGroupID": 10,
+                "name": {"en": "Tritanium", "de": "Tritanium DE"},
+                "published": True,
+            },
+            {"typeID": 35, "groupID": 1, "name": {"en": "Pyerite"}, "published": True},
+        ],
+        "mapRegions": [
+            {
+                "regionID": REGION_ID,
+                "name": {"en": REGION_NAME, "de": "Region DE"},
+                "constellationIDs": [],
+                "nebulaID": 1,
+                "position": {"x": 0, "y": 0, "z": 0},
+            }
+        ],
+        "mapSolarSystems": [],
+    }.__getitem__
+    assert isinstance(environment.settings, Mock)
+    environment.settings.configure_mock(language="de")
+    import_release(environment.settings, source=source)
+    return environment
+
+
+def test_argus_history_summary_localizes_without_legacy_snapshot(
+    argus_environment: ReportEnvironment,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep report fields and localized paths without falling back to Eve-SD."""
+    legacy = Mock(side_effect=AssertionError("Legacy source must not be opened"))
+    monkeypatch.setattr(
+        "pfmsoft.eve_argus.application.history_summary.open_snapshot", legacy
+    )
+    destination = tmp_path / "argus-history"
+    result = invoke(
+        argus_environment,
+        destination,
+        "--argus-static",
+        "--region-id",
+        str(REGION_ID),
+        "--period",
+        "3",
+        "--start-date",
+        "2026-10-20",
+        "--quiet",
+    )
+    assert result.exit_code == 0, result.output
+    (path,) = destination.glob("*.json")
+    report = json.loads(path.read_text())
+    assert report["region_name"] == "Region DE"
+    assert report["static_release_id"] == "argus-release"
+    mineral = next(row for row in report["records"] if row["type_id"] == 34)
+    assert mineral["type_name"] == "Tritanium DE"
+    assert mineral["market_group_name"] == "Mineralien"
+    assert mineral["market_path_names"] == ["Mineralien"]
+    legacy.assert_not_called()
+
+
+def test_argus_history_missing_catalog_never_falls_back(
+    environment: ReportEnvironment, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A missing Argus catalog cannot trigger a legacy read or output."""
+    legacy = Mock(side_effect=AssertionError("Legacy source must not be opened"))
+    monkeypatch.setattr(
+        "pfmsoft.eve_argus.application.history_summary.open_snapshot", legacy
+    )
+    destination = tmp_path / "missing-argus"
+    result = invoke(
+        environment,
+        destination,
+        "--argus-static",
+        "--region-id",
+        str(REGION_ID),
+        "--quiet",
+    )
+    assert result.exit_code == 1
+    assert "Static catalog" in result.output
+    assert not destination.exists()
+    legacy.assert_not_called()
+
+
+def test_argus_history_matches_legacy_and_does_not_hold_dynamic_lock(
+    argus_environment: ReportEnvironment,
+) -> None:
+    """Keep summary metrics while avoiding the legacy lifecycle write lock."""
+    from dataclasses import replace
+
+    from pfmsoft.eve_argus.application.history_summary import (
+        HistorySummaryEvent,
+        collect_history_summaries,
+    )
+
+    assert isinstance(argus_environment.settings, Mock)
+    argus_environment.settings.configure_mock(language="en")
+    generated_at = Instant.parse_iso("2026-11-02T18:00:00Z")
+    legacy = collect_history_summaries(
+        argus_environment.settings,
+        region_ids=(REGION_ID,),
+        period_days=3,
+        start_date="2026-10-20",
+        generated_at=generated_at,
+    )
+    events: list[HistorySummaryEvent] = []
+
+    def observe(event: HistorySummaryEvent) -> None:
+        with closing(
+            sqlite3.connect(
+                argus_environment.settings.argus_dynamic_database, timeout=0
+            )
+        ) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.rollback()
+        events.append(event)
+
+    argus = collect_history_summaries(
+        argus_environment.settings,
+        region_ids=(REGION_ID,),
+        period_days=3,
+        start_date="2026-10-20",
+        generated_at=generated_at,
+        argus_static=True,
+        on_event=observe,
+    )
+    assert (
+        tuple(replace(report, static_release_id="argus-release") for report in legacy)
+        == argus
+    )
+    assert [event.kind for event in events] == ["starting"]
+
+
 def test_history_summary_api_returns_reports_without_writing_files(
     environment: ReportEnvironment, tmp_path: Path
 ) -> None:

@@ -22,6 +22,7 @@ from pfmsoft.eve_argus.static.models import TypeRecord
 
 if TYPE_CHECKING:
     from pfmsoft.eve_argus.static.market_group_cache import MarketGroupCache
+    from pfmsoft.eve_argus.static.read_snapshot import ArgusSnapshot
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +34,24 @@ class DerivedMarketGroup:
     path_ids: tuple[int, ...]
     path_names: tuple[str, ...]
     type_ids: tuple[int, ...]
+
+
+def argus_market_paths(
+    snapshot: ArgusSnapshot, *, types: Mapping[int, TypeRecord]
+) -> dict[int, DerivedMarketGroup]:
+    """Adapt stored Argus paths for report collectors without source access."""
+    group_ids = {
+        record.market_group_id
+        for record in types.values()
+        if record.market_group_id is not None
+    }
+    result: dict[int, DerivedMarketGroup] = {}
+    for group_id in group_ids:
+        path_ids, path_names = snapshot.market_group_path(group_id)
+        result[group_id] = DerivedMarketGroup(
+            path_ids=path_ids, path_names=path_names, type_ids=()
+        )
+    return result
 
 
 def resolve_market_path(
