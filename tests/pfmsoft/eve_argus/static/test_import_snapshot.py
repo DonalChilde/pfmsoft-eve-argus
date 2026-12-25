@@ -85,6 +85,7 @@ class Source:
             "mapRegions": [],
             "mapSolarSystems": [],
             "industryActivities": [],
+            "typeMaterials": [],
         }
     )
 
@@ -170,6 +171,7 @@ def test_imports_linked_type_datasets_and_localized_fields(tmp_path: Path) -> No
         "mapRegions": 0,
         "mapSolarSystems": 0,
         "industryActivities": 0,
+        "typeMaterials": 0,
     }
 
 
@@ -328,6 +330,74 @@ def test_invalid_industry_activity_fails_import(
     assert list_import_reports(settings)[0].status == "failed"
 
 
+def test_imports_fixed_and_randomized_type_materials(tmp_path: Path) -> None:
+    """Preserve ordered materials, quantities and absent versus empty random lists."""
+    settings = get_settings(tmp_path)
+    source = Source()
+    source.data["typeMaterials"] = [
+        {
+            "typeID": 34,
+            "materials": [
+                {"materialTypeID": 35, "quantity": 3},
+                {"materialTypeID": 35, "quantity": 4},
+            ],
+            "randomizedMaterials": [
+                {"materialTypeID": 36, "quantityMin": 1, "quantityMax": 7}
+            ],
+        },
+        {"typeID": 35, "materials": [], "randomizedMaterials": []},
+        {"typeID": 36, "materials": []},
+    ]
+    result = import_release(settings, source=source)
+    with open_static_snapshot(settings) as snapshot:
+        records = snapshot.type_materials()
+        assert tuple(records) == (34, 35, 36)
+        assert records[34].type_id == 34
+        assert [(m.material_type_id, m.quantity) for m in records[34].materials] == [
+            (35, 3),
+            (35, 4),
+        ]
+        assert records[34].randomized_materials is not None
+        assert [
+            (m.material_type_id, m.quantity_min, m.quantity_max)
+            for m in records[34].randomized_materials
+        ] == [(36, 1, 7)]
+        assert records[35].randomized_materials == ()
+        assert records[36].randomized_materials is None
+    assert (
+        import_report(settings, import_id=result.import_id).dataset_counts[
+            "typeMaterials"
+        ]
+        == 3
+    )
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        {"typeID": True, "materials": []},
+        {"typeID": 34, "materials": [{"materialTypeID": 35, "quantity": True}]},
+        {
+            "typeID": 34,
+            "materials": [],
+            "randomizedMaterials": [{"materialTypeID": 35, "quantityMin": 1}],
+        },
+        {"typeID": 34, "materials": [{"materialTypeID": 999, "quantity": 1}]},
+        {"typeID": 999, "materials": []},
+    ],
+)
+def test_invalid_type_materials_fail_import(
+    tmp_path: Path, record: dict[str, object]
+) -> None:
+    """Reject malformed components and references to unknown types."""
+    settings = get_settings(tmp_path)
+    source = Source()
+    source.data["typeMaterials"] = [record]
+    with pytest.raises(ValueError):
+        import_release(settings, source=source)
+    assert list_import_reports(settings)[0].status == "failed"
+
+
 @pytest.mark.parametrize("broken", ["region", "position", "identifiers"])
 def test_map_import_rejects_invalid_relationships_and_values(
     tmp_path: Path, broken: str
@@ -387,6 +457,7 @@ def test_import_localization_publication_and_report(tmp_path: Path) -> None:
         "mapRegions": 0,
         "mapSolarSystems": 0,
         "industryActivities": 0,
+        "typeMaterials": 0,
     }
     assert len(report.fallbacks) == 48
     paths = StaticSettings.from_application(settings)
@@ -550,6 +621,7 @@ def test_publication_failure_is_atomic(tmp_path: Path, stage: str) -> None:
         "mapRegions": 0,
         "mapSolarSystems": 0,
         "industryActivities": 0,
+        "typeMaterials": 0,
     }
     assert len(failed.fallbacks) == 48
     assert failed.error_message == "injected publication failure"
@@ -608,6 +680,7 @@ def test_source_read_failure_retains_partial_diagnostics(
         "mapRegions": 0,
         "mapSolarSystems": 0,
         "industryActivities": 0,
+        "typeMaterials": 0,
     }
     assert len(failed.fallbacks) == 20
     with open_static_snapshot(settings) as snapshot:
@@ -660,6 +733,7 @@ def test_import_rejects_a_different_tenant(tmp_path: Path) -> None:
         "mapRegions": 0,
         "mapSolarSystems": 0,
         "industryActivities": 0,
+        "typeMaterials": 0,
     }
     assert failed.fallbacks == ()
 

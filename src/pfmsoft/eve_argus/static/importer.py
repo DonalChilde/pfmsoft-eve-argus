@@ -198,6 +198,14 @@ _DATASETS = {
         {"activity_id"},
         False,
     ),
+    "typeMaterials": (
+        "type_materials",
+        "",
+        {"type_id": "typeID"},
+        "type_id",
+        {"type_id"},
+        False,
+    ),
 }
 _BOOLEANS = {
     "has_types",
@@ -319,6 +327,35 @@ def _map_values(
     return result
 
 
+def _insert_type_materials(
+    connection: sqlite3.Connection, *, record: Mapping[str, object], type_id: int
+) -> None:
+    for field, table, keys in (
+        ("materials", "type_material_fixed", ("materialTypeID", "quantity")),
+        (
+            "randomizedMaterials",
+            "type_material_randomized",
+            ("materialTypeID", "quantityMin", "quantityMax"),
+        ),
+    ):
+        if field == "randomizedMaterials" and field not in record:
+            continue
+        items = record.get(field)
+        if not isinstance(items, list):
+            raise ValueError(f"Invalid typeMaterials.{field}: {items!r}")
+        for position, item in enumerate(items):
+            if (
+                not isinstance(item, dict)
+                or set(item) != set(keys)
+                or any(type(item[key]) is not int for key in keys)
+            ):
+                raise ValueError(f"Invalid typeMaterials.{field} item: {item!r}")
+            connection.execute(
+                f"INSERT INTO {table} VALUES ({', '.join('?' for _ in range(2 + len(keys)))})",
+                (type_id, position, *(item[key] for key in keys)),
+            )
+
+
 def _insert_dataset(
     connection: sqlite3.Connection,
     *,
@@ -364,6 +401,8 @@ def _insert_dataset(
                 if not isinstance(value, str):
                     raise ValueError(f"Invalid industryActivities.{field}: {value!r}")
                 insert_values[field] = value
+        if dataset == "typeMaterials":
+            insert_values["randomized_present"] = "randomizedMaterials" in record
         if dataset == "metaGroups":
             insert_values["icon_suffix"] = suffix
         if dataset in {"mapRegions", "mapSolarSystems"}:
@@ -373,7 +412,11 @@ def _insert_dataset(
             f"VALUES ({', '.join('?' for _ in insert_values)})",
             tuple(insert_values.values()),
         )
-        if dataset != "industryActivities":
+        if dataset == "typeMaterials":
+            if not isinstance(record_id, int):
+                raise ValueError(f"Invalid typeMaterials.typeID: {record_id!r}")
+            _insert_type_materials(connection, record=record, type_id=record_id)
+        if dataset not in {"industryActivities", "typeMaterials"}:
             names = _translations(
                 record,
                 dataset=dataset,
@@ -515,7 +558,7 @@ def import_release(
                 ).hexdigest()
                 imported_at = timestamp()
                 connection.execute(
-                    "INSERT INTO release_metadata VALUES (1, ?, ?, ?, ?, ?, ?, 4, 1, ?)",
+                    "INSERT INTO release_metadata VALUES (1, ?, ?, ?, ?, ?, ?, 5, 1, ?)",
                     (
                         source.release_id,
                         source.build_number,

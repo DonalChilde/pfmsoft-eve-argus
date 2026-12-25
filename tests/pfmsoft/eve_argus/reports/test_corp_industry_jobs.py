@@ -742,6 +742,7 @@ def test_argus_corporation_jobs_match_legacy_without_write_lock(
         "mapRegions": [],
         "mapSolarSystems": [],
         "industryActivities": activities,
+        "typeMaterials": [],
     }.__getitem__
     import_release(settings, source=source)
     legacy_open = Mock(side_effect=AssertionError("Legacy source must not be opened"))

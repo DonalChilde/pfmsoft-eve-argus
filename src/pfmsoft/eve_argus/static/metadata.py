@@ -17,6 +17,7 @@ SUPPORTED_DATASETS = (
     "mapRegions",
     "mapSolarSystems",
     "industryActivities",
+    "typeMaterials",
 )
 
 

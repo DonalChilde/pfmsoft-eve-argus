@@ -205,3 +205,23 @@ def test_version_three_generation_keeps_maps_without_industry_activities(
         with pytest.raises(LookupError, match="industryActivities.*unavailable"):
             snapshot.industry_activities()
     assert hashlib.sha256(database.read_bytes()).digest() == before
+
+
+def test_version_four_generation_keeps_activities_without_type_materials(
+    settings: EveArgusSettings,
+) -> None:
+    """Keep retained format-4 generations immutable and report missing materials."""
+    database = StaticSettings.from_application(settings).releases / "fixture.sqlite"
+    with sqlite3.connect(database) as connection:
+        connection.executescript(
+            "DROP TABLE type_material_fixed; DROP TABLE type_material_randomized;"
+            "DROP TABLE type_materials; PRAGMA user_version=4;"
+        )
+    before = hashlib.sha256(database.read_bytes()).digest()
+    select_release(settings, generation_id="fixture")
+    with open_static_snapshot(settings) as snapshot:
+        assert snapshot.industry_activities() == {}
+        assert snapshot.type(34).name == "34 en"
+        with pytest.raises(LookupError, match="typeMaterials.*unavailable"):
+            snapshot.type_materials()
+    assert hashlib.sha256(database.read_bytes()).digest() == before

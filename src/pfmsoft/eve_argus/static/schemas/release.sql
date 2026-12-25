@@ -1,5 +1,5 @@
 PRAGMA foreign_keys = ON;
-PRAGMA user_version = 4;
+PRAGMA user_version = 5;
 
 CREATE TABLE release_metadata (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -192,6 +192,28 @@ CREATE TABLE types (
     variation_parent_type_id INTEGER,
     volume REAL,
     description_present INTEGER NOT NULL CHECK (description_present IN (0, 1))
+) STRICT;
+
+CREATE TABLE type_materials (
+    type_id INTEGER PRIMARY KEY REFERENCES types(type_id) DEFERRABLE INITIALLY DEFERRED,
+    randomized_present INTEGER NOT NULL CHECK (randomized_present IN (0, 1))
+) STRICT;
+
+CREATE TABLE type_material_fixed (
+    type_id INTEGER NOT NULL REFERENCES type_materials(type_id),
+    position INTEGER NOT NULL CHECK (position >= 0),
+    material_type_id INTEGER NOT NULL REFERENCES types(type_id) DEFERRABLE INITIALLY DEFERRED,
+    quantity INTEGER NOT NULL,
+    PRIMARY KEY (type_id, position)
+) STRICT;
+
+CREATE TABLE type_material_randomized (
+    type_id INTEGER NOT NULL REFERENCES type_materials(type_id),
+    position INTEGER NOT NULL CHECK (position >= 0),
+    material_type_id INTEGER NOT NULL REFERENCES types(type_id) DEFERRABLE INITIALLY DEFERRED,
+    quantity_min INTEGER NOT NULL,
+    quantity_max INTEGER NOT NULL,
+    PRIMARY KEY (type_id, position)
 ) STRICT;
 
 CREATE TABLE type_translations (

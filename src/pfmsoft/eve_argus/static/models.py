@@ -18,6 +18,32 @@ class IndustryActivityRecord:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class MaterialRecord:
+    """One fixed reprocessing material."""
+
+    material_type_id: int
+    quantity: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RandomizedMaterialRecord:
+    """One randomized reprocessing material and its quantity bounds."""
+
+    material_type_id: int
+    quantity_min: int
+    quantity_max: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TypeMaterialsRecord:
+    """Ordered fixed and optional randomized materials for a source type."""
+
+    type_id: int
+    materials: tuple[MaterialRecord, ...]
+    randomized_materials: tuple[RandomizedMaterialRecord, ...] | None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class CategoryRecord:
     """One localized source category."""
 

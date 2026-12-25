@@ -99,6 +99,7 @@ def argus_settings(tmp_path: Path) -> EveArgusSettings:
         "mapRegions": [],
         "mapSolarSystems": [],
         "industryActivities": [],
+        "typeMaterials": [],
     }.__getitem__
     import_release(settings, source=source)
     return settings

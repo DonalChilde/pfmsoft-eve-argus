@@ -320,6 +320,7 @@ def argus_environment(environment: Environment) -> Environment:
             }
         ],
         "industryActivities": [],
+        "typeMaterials": [],
     }.__getitem__
     assert isinstance(environment.settings, Mock)
     environment.settings.configure_mock(language="de")
@@ -725,6 +726,7 @@ def test_planetary_operations_argus_static_uses_one_generation(
         "mapRegions": [],
         "mapSolarSystems": [],
         "industryActivities": [],
+        "typeMaterials": [],
     }.__getitem__
     import_release(environment.settings, source=source)
     legacy = Mock(side_effect=AssertionError("Legacy source must not be opened"))

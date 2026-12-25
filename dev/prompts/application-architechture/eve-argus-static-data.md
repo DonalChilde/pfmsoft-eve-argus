@@ -28,10 +28,10 @@ Atomic publication and persistent failure reports were completed earlier in
 
 The types-export, map-dataset, price-summary, history-summary, planetary
 operations, market-order file-selection, hub-trades, station-trades,
-corporation-blueprint and corporation-jobs slices are complete. Format-4
-imports also include industry activities. Inspect the remaining callers and
-select the next bounded migration. Keep the legacy path available during
-migration. Commit verified steps and update this record.
+corporation-blueprint and corporation-jobs slices are complete. Format-5
+imports also include industry activities and type materials. Next migrate the
+scrapmetal reports. Keep the legacy path available during migration. Commit
+verified steps and update this record.
 
 Inspect each remaining caller before choosing its dataset scope. Do not remove
 the old snapshot or its dynamic-resource coordination while callers still
@@ -124,6 +124,17 @@ This handoff requests continued development, not another investigation of that
 completion issue.
 
 ### Implementation progress
+
+**2026-12-25: type materials dataset implemented.** Format-5 generations store
+ordered fixed and randomized materials, including the distinction between an
+absent and an empty randomized list. Parent and material IDs reference stored
+types. Formats 1 through 4 remain readable and unchanged; material queries on
+those generations require a new import.
+The packaged schema matches the official baseline. All 9,669 official records
+round-tripped in memory with valid type references. Validation: 417 focused
+tests and 1,418 maintained regression tests passed. Changed Python files passed
+lint and format checks; the static package and changed static tests passed `ty`
+and Pylance syntax checks.
 
 **2026-12-25: corporation jobs migrated behind an opt-in flag.** The CLI
 `reports corporation-jobs --argus-static` and Python

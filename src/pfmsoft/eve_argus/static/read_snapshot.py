@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from collections import defaultdict
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -16,12 +17,15 @@ from pfmsoft.eve_argus.static.models import (
     GroupRecord,
     IndustryActivityRecord,
     MarketGroupRecord,
+    MaterialRecord,
     MetaGroupColor,
     MetaGroupRecord,
     Position2D,
     Position3D,
+    RandomizedMaterialRecord,
     RegionRecord,
     SolarSystemRecord,
+    TypeMaterialsRecord,
     TypeRecord,
 )
 from pfmsoft.eve_argus.static.settings import StaticSettings, validate_tenant
@@ -150,6 +154,46 @@ class ArgusSnapshot:
             for row in self._connection.execute(
                 "SELECT activity_id, name, description FROM industry_activities "
                 "ORDER BY activity_id"
+            )
+        }
+
+    def type_materials(self) -> dict[int, TypeMaterialsRecord]:
+        """Read ordered fixed and randomized materials keyed by source type ID."""
+        self._require_dataset("typeMaterials", version=5)
+        fixed: dict[int, list[MaterialRecord]] = defaultdict(list)
+        randomized: dict[int, list[RandomizedMaterialRecord]] = defaultdict(list)
+        for row in self._connection.execute(
+            "SELECT type_id, material_type_id, quantity FROM type_material_fixed "
+            "ORDER BY type_id, position"
+        ):
+            fixed[row["type_id"]].append(
+                MaterialRecord(
+                    material_type_id=row["material_type_id"], quantity=row["quantity"]
+                )
+            )
+        for row in self._connection.execute(
+            "SELECT type_id, material_type_id, quantity_min, quantity_max "
+            "FROM type_material_randomized ORDER BY type_id, position"
+        ):
+            randomized[row["type_id"]].append(
+                RandomizedMaterialRecord(
+                    material_type_id=row["material_type_id"],
+                    quantity_min=row["quantity_min"],
+                    quantity_max=row["quantity_max"],
+                )
+            )
+        return {
+            row["type_id"]: TypeMaterialsRecord(
+                type_id=row["type_id"],
+                materials=tuple(fixed.get(row["type_id"], ())),
+                randomized_materials=(
+                    tuple(randomized.get(row["type_id"], ()))
+                    if row["randomized_present"]
+                    else None
+                ),
+            )
+            for row in self._connection.execute(
+                "SELECT type_id, randomized_present FROM type_materials ORDER BY type_id"
             )
         }
 
