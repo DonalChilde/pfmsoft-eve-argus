@@ -1067,6 +1067,7 @@ def test_initialize_help_describes_argus_offline_option(tmp_path: Path) -> None:
     assert result.exit_code == 0
     assert "--argus-static" in result.stdout
     assert "--offline" in result.stdout
+    assert "Legacy init tenant" in result.stdout
     assert not StaticSettings.from_application(settings).root.exists()
 
 

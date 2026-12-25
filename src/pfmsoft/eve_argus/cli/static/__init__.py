@@ -149,7 +149,9 @@ def init(
     ctx: typer.Context,
     tenant: Annotated[
         str | None,
-        typer.Option("--tenant", help="Tenant; defaults to eve-sd settings."),
+        typer.Option(
+            "--tenant", help="Legacy init tenant; defaults to eve-sd settings."
+        ),
     ] = None,
     argus_static: Annotated[
         bool,

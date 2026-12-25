@@ -540,12 +540,28 @@ def test_native_selection_rejects_invalid_paths(
 def test_argus_history_missing_catalog_never_falls_back(
     environment: Environment, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Missing Argus data fails before accessing the legacy source or network."""
+    """Default CLI and Python selection never fall back to a legacy database."""
     legacy = Mock(side_effect=AssertionError("legacy used"))
     monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", legacy)
-    result = invoke(environment, "--industry-types", "--argus-static", "--quiet")
+    request = selection.HistorySelectionRequest(
+        region_ids=(100,), mode=selection.SelectionMode.INDUSTRY
+    )
+    with pytest.raises(FileNotFoundError, match="Static catalog does not exist"):
+        selection.prepare_history_selection(environment.settings, request=request)
+    result = CliRunner().invoke(
+        app,
+        [
+            "fetch",
+            "market-history",
+            "--region-id",
+            "100",
+            "--industry-types",
+            "--quiet",
+        ],
+        obj={SETTINGS_KEY: environment.settings},
+    )
     assert result.exit_code == 1
-    assert result.stderr
+    assert "Static catalog does not exist" in result.stderr
     legacy.assert_not_called()
     environment.manager.__aenter__.assert_not_awaited()
     environment.fetch.assert_not_awaited()
