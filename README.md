@@ -135,9 +135,9 @@ do not synchronize or mutate an existing Eve-SD source database. `--download`
 fetches one manifest
 for the configured tenant and checks all required schemas before downloading
 the required JSONL datasets. It removes temporary files after success or a
-handled failure. Downloads shorter than the declared HTTP content length and
-truncated gzip streams are retried; if they still fail, the active generation
-is preserved. An interrupted process may leave files in the system temporary
+handled failure. Downloads shorter than the declared HTTP content length,
+truncated gzip streams and HTTP protocol failures are retried; if they still
+fail, the active generation is preserved. An interrupted process may leave files in the system temporary
 directory.
 Manifest acquisition failures occur before an Argus import report is created;
 later failures are recorded in an import report.

@@ -84,12 +84,14 @@ def _download(url: str, destination: Path) -> None:
             sleep(0.25 * 2**attempt)
         except (gzip.BadGzipFile, zlib.error) as error:
             raise ValueError(f"Invalid compressed SDE asset {url}: {error}") from error
+        except http.client.InvalidURL as error:
+            raise ValueError(f"Invalid HTTPS SDE URL: {url!r}") from error
         except (
             HTTPError,
             URLError,
             TimeoutError,
             ConnectionError,
-            http.client.IncompleteRead,
+            http.client.HTTPException,
         ) as error:
             retryable = (
                 not isinstance(error, HTTPError)

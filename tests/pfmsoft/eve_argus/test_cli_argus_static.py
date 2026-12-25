@@ -460,10 +460,12 @@ def test_direct_download_invalid_record_keeps_active_generation(
     assert any(report.status == "failed" for report in list_import_reports(settings))
 
 
+@pytest.mark.parametrize("failure", ["url", "http-protocol"])
 def test_direct_download_retries_failed_dataset_and_preserves_generation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
     """A failed data transfer leaves a failed report and no partial generation."""
+    from http.client import BadStatusLine
     from urllib.error import URLError
     from urllib.request import Request
 
@@ -486,6 +488,8 @@ def test_direct_download_retries_failed_dataset_and_preserves_generation(
     def interrupted(request: Request, *, timeout: float) -> object:
         if request.full_url.endswith("/types.jsonl"):
             attempts.append(request.full_url)
+            if failure == "http-protocol":
+                raise BadStatusLine("network interrupted")
             raise URLError("network interrupted")
         return original(request, timeout=timeout)
 
@@ -499,6 +503,87 @@ def test_direct_download_retries_failed_dataset_and_preserves_generation(
     assert result.exit_code == 1
     assert "network interrupted" in result.stderr
     assert len(attempts) == 3
+    assert active_generation(settings).generation_id == previous.generation_id
+    assert any(report.status == "failed" for report in list_import_reports(settings))
+
+
+def test_direct_download_recovers_from_http_protocol_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Retry a transient invalid HTTP response and publish a complete generation."""
+    from http.client import BadStatusLine
+    from urllib.request import Request
+
+    from pfmsoft.eve_argus.static import download, open_static_snapshot
+
+    settings = get_settings(tmp_path / "application")
+    release = _local_release(
+        tmp_path, release="20261217T111834Z", build=3857798, name="Downloaded"
+    )
+    _mock_downloads(monkeypatch, (release,))
+    original = download.urlopen
+    attempts = 0
+
+    def interrupted(request: Request, *, timeout: float) -> object:
+        nonlocal attempts
+        if request.full_url.endswith("/types.jsonl"):
+            attempts += 1
+            if attempts == 1:
+                raise BadStatusLine("network interrupted")
+        return original(request, timeout=timeout)
+
+    monkeypatch.setattr(download, "urlopen", interrupted)
+    monkeypatch.setattr(download, "sleep", Mock())
+    result = CliRunner().invoke(
+        app,
+        ["static", "import", "--download", "--offline"],
+        obj={SETTINGS_KEY: settings},
+    )
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert attempts == 2
+    with open_static_snapshot(settings) as snapshot:
+        assert snapshot.type(34).name == "Downloaded"
+
+
+def test_direct_download_does_not_retry_invalid_http_url(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Report an invalid URL once and retain the prior generation."""
+    from http.client import InvalidURL
+    from urllib.request import Request
+
+    from pfmsoft.eve_argus.static import (
+        active_generation,
+        download,
+        import_release,
+        list_import_reports,
+    )
+
+    settings = get_settings(tmp_path / "application")
+    previous = import_release(settings, source=_source())
+    release = _local_release(
+        tmp_path, release="20261217T111834Z", build=3857798, name="Original"
+    )
+    _mock_downloads(monkeypatch, (release,))
+    original = download.urlopen
+    attempts = 0
+
+    def invalid_url(request: Request, *, timeout: float) -> object:
+        nonlocal attempts
+        if request.full_url.endswith("/types.jsonl"):
+            attempts += 1
+            raise InvalidURL("invalid host")
+        return original(request, timeout=timeout)
+
+    monkeypatch.setattr(download, "urlopen", invalid_url)
+    result = CliRunner().invoke(
+        app,
+        ["static", "import", "--download", "--offline"],
+        obj={SETTINGS_KEY: settings},
+    )
+    assert result.exit_code == 1
+    assert "Invalid HTTPS SDE URL" in result.stderr
+    assert attempts == 1
     assert active_generation(settings).generation_id == previous.generation_id
     assert any(report.status == "failed" for report in list_import_reports(settings))
 
