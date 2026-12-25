@@ -72,6 +72,9 @@ def _download(url: str, destination: Path) -> None:
                         raise ValueError(
                             f"Unsupported SDE content encoding: {encoding}"
                         )
+                # HTTPResponse.read(size) can silently stop before Content-Length.
+                if response.length:
+                    raise http.client.IncompleteRead(b"", response.length)
             return
         except (gzip.BadGzipFile, EOFError, zlib.error) as error:
             raise ValueError(f"Invalid compressed SDE asset {url}: {error}") from error

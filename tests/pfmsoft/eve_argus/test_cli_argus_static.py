@@ -125,6 +125,7 @@ def _mock_downloads(
     releases: tuple[Path, ...],
     *,
     compressed: bool = True,
+    short_dataset: str | None = None,
 ) -> list[str]:
     from urllib.request import Request
 
@@ -137,6 +138,14 @@ def _mock_downloads(
             super().__init__(gzip.compress(content) if compressed else content)
             self.url = url
             self.headers = {"Content-Encoding": "gzip"} if compressed else {}
+            self.length = len(self.getvalue()) + (
+                100 if url.endswith(f"/{short_dataset}.jsonl") else 0
+            )
+
+        def read(self, size: int | None = -1, /) -> bytes:
+            data = super().read(size)
+            self.length -= len(data)
+            return data
 
         def geturl(self) -> str:
             return self.url
@@ -351,6 +360,34 @@ def test_direct_download_retries_failed_dataset_and_preserves_generation(
     assert len(attempts) == 3
     assert active_generation(settings).generation_id == previous.generation_id
     assert any(report.status == "failed" for report in list_import_reports(settings))
+
+
+@pytest.mark.parametrize("compressed", [False, True])
+def test_direct_download_rejects_short_http_response(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, compressed: bool
+) -> None:
+    """A valid JSONL prefix must not publish when HTTP reports a longer body."""
+    from pfmsoft.eve_argus.static import active_generation, download, import_release
+
+    settings = get_settings(tmp_path / "application")
+    previous = import_release(settings, source=_source())
+    release = _local_release(
+        tmp_path, release="20261217T111834Z", build=3857798, name="Original"
+    )
+    requests = _mock_downloads(
+        monkeypatch, (release,), compressed=compressed, short_dataset="types"
+    )
+    monkeypatch.setattr(download, "sleep", Mock())
+    result = CliRunner().invoke(
+        app,
+        ["static", "import", "--download", "--offline"],
+        obj={SETTINGS_KEY: settings},
+    )
+    assert result.exit_code == 1
+    assert "types.jsonl" in result.stderr
+    assert "100 more expected" in result.stderr
+    assert sum(url.endswith("/types.jsonl") for url in requests) == 3
+    assert active_generation(settings).generation_id == previous.generation_id
 
 
 def test_direct_download_rejects_missing_manifest_dataset(
