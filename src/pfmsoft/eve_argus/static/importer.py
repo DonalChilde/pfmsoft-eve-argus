@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import logging
 import math
 import sqlite3
 from collections.abc import Iterable, Mapping
@@ -29,6 +30,24 @@ from pfmsoft.eve_argus.static.metadata import (
 )
 from pfmsoft.eve_argus.static.models import LANGUAGES, TranslationFallback
 from pfmsoft.eve_argus.static.settings import validate_tenant
+
+logger = logging.getLogger(__name__)
+
+
+def _log_fallback_summary(
+    *, import_id: str, status: str, fallbacks: list[TranslationFallback]
+) -> None:
+    english = sum(item.outcome == "english" for item in fallbacks)
+    undefined = sum(item.outcome == "undefined" for item in fallbacks)
+    logger.info(
+        "Static import %s %s: %d translation fallbacks (%d English, %d Undefined); "
+        "details are in the import report.",
+        import_id,
+        status,
+        len(fallbacks),
+        english,
+        undefined,
+    )
 
 
 class ReleaseSource(Protocol):
@@ -702,7 +721,13 @@ def import_release(
                 fallbacks=fallbacks,
                 error=str(error),
             )
+            _log_fallback_summary(
+                import_id=import_id, status="failed", fallbacks=fallbacks
+            )
             raise
+        _log_fallback_summary(
+            import_id=import_id, status="completed", fallbacks=fallbacks
+        )
         return ImportedRelease(
             generation_id=generation_id,
             import_id=import_id,

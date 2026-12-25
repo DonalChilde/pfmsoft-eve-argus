@@ -249,6 +249,16 @@ class TranslationFallback:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class TranslationFallbackCount:
+    """Fallback total for one dataset, requested language and outcome."""
+
+    dataset: str
+    requested_language: Language
+    outcome: Literal["english", "undefined"]
+    count: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class SchemaComparison:
     """Structural schema comparison against the packaged application baseline."""
 

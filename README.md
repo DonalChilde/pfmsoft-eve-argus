@@ -68,10 +68,11 @@ it, completing its report and selecting it in one catalog transaction.
 Publication requires the staging and release directories to be on the same
 filesystem and support hard links. It never replaces an existing release file.
 
-Catalog reports retain dataset counts, fallback summary counts and every
-translation fallback. Failed publication preserves the previous active
-generation. Staging files or unregistered release files may remain after
-failure.
+Catalog reports retain dataset counts, fallback counts grouped by dataset,
+requested language and outcome, and every translation fallback. Imports log
+one fallback summary; individual diagnostics remain in the report. Failed
+publication preserves the previous active generation. Staging files or
+unregistered release files may remain after failure.
 
 Use the explicit Argus-owned commands during offline maintenance:
 

@@ -4,6 +4,7 @@ import fcntl
 import os
 import sqlite3
 import stat
+from collections import Counter
 from collections.abc import Generator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
@@ -12,7 +13,10 @@ from typing import Literal
 
 from pfmsoft.eve_argus.settings import EveArgusSettings
 from pfmsoft.eve_argus.static.database import create_database, open_database
-from pfmsoft.eve_argus.static.models import TranslationFallback
+from pfmsoft.eve_argus.static.models import (
+    TranslationFallback,
+    TranslationFallbackCount,
+)
 from pfmsoft.eve_argus.static.settings import StaticSettings, validate_tenant
 from pfmsoft.eve_argus.static.validation import validate_generation
 
@@ -29,6 +33,7 @@ class ImportReport:
     fallbacks: tuple[TranslationFallback, ...]
     error_message: str | None
     retired_generation_id: str | None = None
+    fallback_counts: tuple[TranslationFallbackCount, ...] = ()
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -157,6 +162,9 @@ def import_report(settings: EveArgusSettings, *, import_id: str) -> ImportReport
                 (import_id,),
             )
         )
+        totals = Counter(
+            (item.dataset, item.requested_language, item.outcome) for item in fallbacks
+        )
         return ImportReport(
             import_id=import_id,
             status=row["status"],
@@ -164,6 +172,15 @@ def import_report(settings: EveArgusSettings, *, import_id: str) -> ImportReport
             source_release_id=row["source_release_id"],
             dataset_counts=counts,
             fallbacks=fallbacks,
+            fallback_counts=tuple(
+                TranslationFallbackCount(
+                    dataset=dataset,
+                    requested_language=language,
+                    outcome=outcome,
+                    count=count,
+                )
+                for (dataset, language, outcome), count in sorted(totals.items())
+            ),
             error_message=row["error_message"],
             retired_generation_id=(
                 row["retired_generation_id"]

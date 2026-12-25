@@ -40,6 +40,7 @@ from pfmsoft.eve_argus.static.models import (
     SchemaComparison,
     SolarSystemRecord,
     TranslationFallback,
+    TranslationFallbackCount,
     TypeMaterialsRecord,
     TypeRecord,
 )
@@ -94,6 +95,7 @@ __all__ = [
     "SchemaTableChange",
     "StaticSettings",
     "TranslationFallback",
+    "TranslationFallbackCount",
     "TypeMaterialsRecord",
     "TypeRecord",
     "active_generation",

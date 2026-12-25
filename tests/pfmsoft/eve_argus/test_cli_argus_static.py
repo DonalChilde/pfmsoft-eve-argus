@@ -116,6 +116,9 @@ def test_import_inspect_and_activate_argus_generations(tmp_path: Path) -> None:
         "blueprints": 0,
     }
     assert len(json.loads(report.stdout)["fallbacks"]) == 14
+    assert (
+        sum(row["count"] for row in json.loads(report.stdout)["fallback_counts"]) == 14
+    )
 
     activated = runner.invoke(
         app,

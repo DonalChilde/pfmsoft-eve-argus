@@ -1,5 +1,6 @@
 """End-to-end tests for offline Argus static imports and pinned reads."""
 
+import logging
 import sqlite3
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
@@ -562,10 +563,13 @@ def test_map_import_rejects_invalid_relationships_and_values(
             pass
 
 
-def test_import_localization_publication_and_report(tmp_path: Path) -> None:
+def test_import_localization_publication_and_report(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
     """Persist complete records, fallback diagnostics and release-pinned reads."""
     settings = get_settings(tmp_path)
-    result = import_release(settings, source=Source())
+    with caplog.at_level(logging.INFO, logger="pfmsoft.eve_argus.static.importer"):
+        result = import_release(settings, source=Source())
     report = import_report(settings, import_id=result.import_id)
     assert report.status == "completed"
     assert report.dataset_counts == {
@@ -581,6 +585,16 @@ def test_import_localization_publication_and_report(tmp_path: Path) -> None:
         "blueprints": 0,
     }
     assert len(report.fallbacks) == 48
+    counts = {
+        (item.dataset, item.requested_language, item.outcome): item.count
+        for item in report.fallback_counts
+    }
+    assert counts["types", "de", "english"] == 2
+    assert counts["types", "fr", "english"] == 3
+    assert counts["types", "en", "undefined"] == 1
+    assert counts["marketGroups", "de", "english"] == 2
+    assert sum(counts.values()) == len(report.fallbacks)
+    assert "48 translation fallbacks (40 English, 8 Undefined)" in caplog.text
     paths = StaticSettings.from_application(settings)
     with open_database(paths.catalog) as catalog:
         summary = catalog.execute(
@@ -884,7 +898,7 @@ def test_staging_unlink_failure_preserves_both_entries(
 
 
 def test_source_read_failure_retains_partial_diagnostics(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Record official source failures instead of leaving attempts in progress."""
     settings = get_settings(tmp_path)
@@ -897,7 +911,10 @@ def test_source_read_failure_retains_partial_diagnostics(
         return source.data[dataset]
 
     monkeypatch.setattr(source, "records", records)
-    with pytest.raises(SdeError, match="injected source failure"):
+    with (
+        caplog.at_level(logging.INFO, logger="pfmsoft.eve_argus.static.importer"),
+        pytest.raises(SdeError, match="injected source failure"),
+    ):
         import_release(settings, source=source)
     failed = next(
         report for report in list_import_reports(settings) if report.status == "failed"
@@ -916,6 +933,8 @@ def test_source_read_failure_retains_partial_diagnostics(
         "blueprints": 0,
     }
     assert len(failed.fallbacks) == 20
+    assert sum(item.count for item in failed.fallback_counts) == 20
+    assert "failed: 20 translation fallbacks (20 English, 0 Undefined)" in caplog.text
     with open_static_snapshot(settings) as snapshot:
         assert snapshot.generation_id == first.generation_id
 
@@ -1189,6 +1208,7 @@ def test_prune_retained_generation_preserves_import_report(tmp_path: Path) -> No
     assert after.retired_generation_id == first.generation_id
     assert after.dataset_counts == before.dataset_counts
     assert after.fallbacks == before.fallbacks
+    assert after.fallback_counts == before.fallback_counts
     with open_static_snapshot(settings) as snapshot:
         assert snapshot.generation_id == second.generation_id
     with pytest.raises(LookupError, match=first.generation_id):

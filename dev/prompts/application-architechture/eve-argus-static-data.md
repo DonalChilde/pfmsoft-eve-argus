@@ -87,7 +87,8 @@ depend on it.
 - The embedded Eve-SD `default_tenant` controls import, activation and read
   tenant checks. Another tenant requires matching configuration.
 - All eight supported languages are prepared during import. Query methods
-  return localized strings without doing fallback work.
+  return localized strings without doing fallback work. Reports group fallback
+  counts by dataset, language and outcome; import logs one concise summary.
 - Collection methods return dictionaries keyed by record ID. Publication
   filtering runs in SQL and preserves missing flags as `None`.
 - Preflight is advisory. It checks official `afterBuildNumber` thresholds and
@@ -103,7 +104,7 @@ installing or synchronizing dependencies. `PROJECT-OVERVIEW.md` was absent in
 this session; use the repository instructions, manifest and maintained source.
 Keep temporary files in `dev/tmp`. Do not push.
 
-The last maintained regression run passed **1,481 tests**:
+The last maintained regression run passed **1,482 tests**:
 
 ```bash
 uv run --no-sync pytest -q \
