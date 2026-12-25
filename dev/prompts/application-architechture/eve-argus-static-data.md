@@ -14,6 +14,13 @@ Recent completed steps include:
 
 | Commit | Completed step |
 | --- | --- |
+| `5b83061` | Isolate legacy industry planner snapshot reads |
+| `751e7ca` | Isolate deferred legacy blueprint decoding |
+| `3330f19` | Isolate legacy scrapmetal material reads |
+| `675e8e5` | Isolate legacy price-summary system reads |
+| `0d0e24d` | Share legacy corporation report conversions |
+| `03c6657` | Isolate legacy market-group export conversion |
+| `f0ea9bd` | Isolate legacy market-order region reads |
 | `812e48c` | Report unavailable downloaded datasets through the source contract |
 | `8bcc72d` | Isolate legacy Eve-SD source error compatibility |
 | `ee8b6cf` | Add a source-neutral missing-dataset contract |
@@ -109,10 +116,16 @@ unavailable through the neutral contract. Default Python schema preflight can
 therefore compare all supported schemas without downloading changelog records.
 The CLI's remote preflight still explicitly skips changelog checks.
 
-Next, review the remaining legacy-only generated-model and private static
-module dependencies in application and CLI adapters. Isolate them in small
-verified steps without changing the explicit legacy behavior or removing its
-lifecycle lock and derived cache. Keep both direct-download and existing-source
+Legacy region selection, market-group export, corporation reports, price
+summaries, scrapmetal and industry planning now isolate their generated-model
+reads and conversions in legacy adapters. They retain the existing snapshot
+lock, dataset-key checks, diagnostics and output formats. Industry planning
+still validates blueprints only after excluding unpublished types.
+
+Next, review legacy lifecycle command consolidation and the remaining direct
+legacy snapshot dependencies in application adapters. Preserve explicit
+legacy behavior, history selection's cached-membership checks, the lifecycle
+lock and the derived cache. Keep both direct-download and existing-source
 imports working.
 
 Static import, validation and snapshot path reads now share market-path logic
@@ -143,8 +156,8 @@ legacy snapshot loading is isolated in `_legacy_history_selection.py`.
 Reports share legacy type and region-name readers instead of duplicating
 generated-model conversion.
 
-The maintained suite passed 1,689 tests after the downloaded-source preflight
-correction. It excludes
+The maintained suite passed 1,701 tests after the legacy adapter isolation.
+It excludes
 `tests/test_market_order_summary_performance_proof.py`, whose historical proof
 module is absent. Project-wide Ruff reports 28 existing issues in unrelated
 files; project-wide format check reports an existing Python example in this
