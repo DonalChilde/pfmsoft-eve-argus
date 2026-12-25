@@ -3,7 +3,7 @@
 import json
 import sqlite3
 from collections import defaultdict
-from collections.abc import Generator
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,6 +28,7 @@ from pfmsoft.eve_argus.static.models import (
     Position2D,
     Position3D,
     RegionRecord,
+    SchemaComparison,
     SolarSystemRecord,
     TypeMaterials_Material,
     TypeMaterials_RandomizedMaterial,
@@ -35,6 +36,7 @@ from pfmsoft.eve_argus.static.models import (
     TypeRecord,
 )
 from pfmsoft.eve_argus.static.settings import StaticSettings, validate_tenant
+from pfmsoft.eve_argus.static.validation import _validate_schemas
 
 
 def _optional_bool(value: int | None) -> bool | None:
@@ -149,6 +151,35 @@ class ArgusSnapshot:
                 f"Static dataset {dataset} is unavailable in generation "
                 f"{self.generation_id}; import a newer generation."
             )
+
+    def schema_compatibility(self, candidate: Mapping[str, object]) -> SchemaComparison:
+        """Compare candidate schemas with datasets retained by this generation.
+
+        Older generations can contain fewer datasets. This method compares only
+        their retained datasets; it does not check the application baseline.
+        """
+        self._check()
+        version = self._connection.execute("PRAGMA user_version").fetchone()[0]
+        datasets = _validate_schemas(self._connection, version=version)
+        retained = {
+            row["dataset"]: json.loads(row["schema_json"])
+            for row in self._connection.execute(
+                "SELECT dataset, schema_json FROM dataset_schemas"
+            )
+        }
+        return SchemaComparison(
+            matched=tuple(
+                dataset
+                for dataset in datasets
+                if dataset in candidate and candidate[dataset] == retained[dataset]
+            ),
+            changed=tuple(
+                dataset
+                for dataset in datasets
+                if dataset in candidate and candidate[dataset] != retained[dataset]
+            ),
+            missing=tuple(dataset for dataset in datasets if dataset not in candidate),
+        )
 
     def categories(
         self, *, language: Language | None = None

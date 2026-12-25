@@ -29,6 +29,7 @@ from pfmsoft.eve_argus.static.metadata import (
     check_schemas,
 )
 from pfmsoft.eve_argus.static.models import LANGUAGES, TranslationFallback
+from pfmsoft.eve_argus.static.read_snapshot import open_static_snapshot
 from pfmsoft.eve_argus.static.settings import validate_tenant
 
 logger = logging.getLogger(__name__)
@@ -644,6 +645,24 @@ def import_release(
                     f"(build {SUPPORTED_SDE_BUILD_NUMBER}); update Eve Argus and Eve-SD "
                     "to compatible releases."
                 )
+            with open_database(paths.catalog) as catalog:
+                active = catalog.execute(
+                    "SELECT generation_id FROM active_release"
+                ).fetchone()
+            if active is not None:
+                with open_static_snapshot(settings) as snapshot:
+                    retained = snapshot.schema_compatibility(schemas)
+                    if not retained.compatible:
+                        raise ValueError(
+                            f"Active static generation {snapshot.generation_id} "
+                            f"(release {snapshot.release_id}) has different schemas "
+                            f"from candidate release {source.release_id} "
+                            f"(build {source.build_number}): "
+                            f"changed={retained.changed}, missing={retained.missing}. "
+                            f"Eve Argus supports release {SUPPORTED_SDE_RELEASE_ID} "
+                            f"(build {SUPPORTED_SDE_BUILD_NUMBER}); review the schema "
+                            "differences and update Eve Argus if required."
+                        )
             create_database(staging, kind="release")
             with open_database(staging, read_only=False) as connection:
                 dataset_hashes = {}

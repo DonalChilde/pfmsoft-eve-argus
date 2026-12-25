@@ -139,6 +139,12 @@ Missing, incomplete or out-of-range history causes a full supported-schema
 comparison. No relevant entries means "no schema changes recorded", not that
 all schemas were compared. Confirmed incompatibility returns a nonzero exit.
 Import always checks its actual source again.
+It also compares the candidate with the active generation's retained schemas.
+Differences from the active generation stop the import, even if the candidate
+matches the current packaged baseline. Older generations are compared only for
+datasets they contain. Invalid retained schemas also stop the import.
+Python callers can use `snapshot.schema_compatibility(candidate_schemas)` to
+compare schemas without changing the generation.
 
 Python callers can import records, reports and operations from
 `pfmsoft.eve_argus.static`. Snapshots pin one generation and capture the

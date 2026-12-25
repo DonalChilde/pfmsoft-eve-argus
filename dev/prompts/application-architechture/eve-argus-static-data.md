@@ -116,6 +116,9 @@ depend on it.
 - Preflight is advisory. It checks official `afterBuildNumber` thresholds and
   falls back explicitly when history is insufficient. Import always checks its
   actual schemas again.
+- Import also compares candidate schemas with the active generation. Retained
+  differences or invalid retained schemas stop the import. Older formats are
+  compared only for datasets they contain.
 - `export market-groups --argus-static` is temporary. Legacy export remains the
   default until migration is complete.
 

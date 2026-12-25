@@ -668,6 +668,84 @@ def test_failed_import_preserves_active_and_retains_report(tmp_path: Path) -> No
     )
 
 
+def test_snapshot_compares_retained_and_candidate_schemas(tmp_path: Path) -> None:
+    """Compare parsed schemas without treating absent older datasets as mismatches."""
+    settings = get_settings(tmp_path)
+    imported = import_release(settings, source=Source())
+    candidate = supported_schemas()
+    candidate["types"] = {"type": "object"}
+    del candidate["groups"]
+    with open_static_snapshot(settings) as snapshot:
+        comparison = snapshot.schema_compatibility(candidate)
+        assert comparison.changed == ("types",)
+        assert comparison.missing == ("groups",)
+        assert "marketGroups" in comparison.matched
+    with pytest.raises(RuntimeError, match="closed"):
+        snapshot.schema_compatibility(candidate)
+
+    imported.database.chmod(0o644)
+    with sqlite3.connect(imported.database) as connection:
+        connection.execute(
+            "DELETE FROM dataset_schemas WHERE dataset NOT IN ('types', 'marketGroups')"
+        )
+        connection.execute("UPDATE release_metadata SET model_version=1")
+        connection.execute("PRAGMA user_version=1")
+    with open_static_snapshot(settings) as snapshot:
+        comparison = snapshot.schema_compatibility(candidate)
+        assert comparison.changed == ("types",)
+        assert comparison.missing == ()
+        assert comparison.matched == ("marketGroups",)
+    newer = import_release(settings, source=Source(release_id="newer"))
+    with open_static_snapshot(settings) as snapshot:
+        assert snapshot.generation_id == newer.generation_id
+
+
+def test_import_rejects_active_schema_difference(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep the active generation when its schema differs from the candidate."""
+    from pfmsoft.eve_argus.static import metadata
+
+    settings = get_settings(tmp_path)
+    first = import_release(settings, source=Source())
+    newer = Source(release_id="newer", build_number=3857799)
+    newer.schemas["types"]["$comment"] = "Updated supported schema"
+    monkeypatch.setattr(metadata, "supported_schemas", lambda: newer.schemas)
+    with pytest.raises(ValueError) as error:
+        import_release(settings, source=newer)
+    message = str(error.value)
+    assert "types" in message
+    assert first.generation_id in message
+    assert newer.release_id in message
+    assert str(newer.build_number) in message
+    assert str(metadata.SUPPORTED_SDE_BUILD_NUMBER) in message
+    with open_static_snapshot(settings) as snapshot:
+        assert snapshot.generation_id == first.generation_id
+    failed = next(
+        report for report in list_import_reports(settings) if report.status == "failed"
+    )
+    assert failed.error_message and "types" in failed.error_message
+
+
+def test_import_rejects_corrupt_retained_schemas(tmp_path: Path) -> None:
+    """Do not compare against an invalid active schema or change activation."""
+    settings = get_settings(tmp_path)
+    first = import_release(settings, source=Source())
+    first.database.chmod(0o644)
+    with sqlite3.connect(first.database) as connection:
+        connection.execute(
+            "UPDATE dataset_schemas SET schema_hash='invalid' WHERE dataset='types'"
+        )
+    with pytest.raises(ValueError, match="schema hash mismatch.*types"):
+        import_release(settings, source=Source(release_id="newer"))
+    with open_static_snapshot(settings) as snapshot:
+        assert snapshot.generation_id == first.generation_id
+    failed = next(
+        report for report in list_import_reports(settings) if report.status == "failed"
+    )
+    assert failed.error_message and "types" in failed.error_message
+
+
 def test_missing_source_schema_reports_release_and_preserves_active(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
