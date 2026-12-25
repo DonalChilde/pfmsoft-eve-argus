@@ -27,6 +27,71 @@ NOW = datetime(2026, 1, 12, tzinfo=UTC)
 Dataset = tuple[str, list[dict[str, object]]]
 
 
+def test_legacy_type_conversion_preserves_optional_fields() -> None:
+    """Keep the full source record, including false and zero values."""
+    from pfmsoft.eve_argus.application._legacy_types import legacy_type
+    from pfmsoft.eve_argus.eve_sde_msgspec.models import Localized, TypesRecord
+    from pfmsoft.eve_argus.static import TypeRecord
+
+    source = TypesRecord(
+        typeID=34,
+        groupID=1,
+        name=Localized(en="Mineral"),
+        description=Localized(en="Description"),
+        basePrice=0,
+        capacity=2.5,
+        factionID=3,
+        graphicID=4,
+        iconID=5,
+        isDynamicType=False,
+        isRepackable=True,
+        marketGroupID=6,
+        mass=7.5,
+        metaGroupID=8,
+        metaLevel=0,
+        packagedVolume=9.5,
+        portionSize=10,
+        published=False,
+        raceID=11,
+        radius=12.5,
+        shipTreeGroupID=13,
+        soundID=14,
+        techLevel=15,
+        variationParentTypeID=16,
+        volume=17.5,
+    )
+    assert legacy_type(source) == TypeRecord(
+        type_id=34,
+        group_id=1,
+        name="Mineral",
+        description="Description",
+        base_price=0,
+        capacity=2.5,
+        faction_id=3,
+        graphic_id=4,
+        icon_id=5,
+        is_dynamic_type=False,
+        is_repackable=True,
+        market_group_id=6,
+        mass=7.5,
+        meta_group_id=8,
+        meta_level=0,
+        packaged_volume=9.5,
+        portion_size=10,
+        published=False,
+        race_id=11,
+        radius=12.5,
+        ship_tree_group_id=13,
+        sound_id=14,
+        tech_level=15,
+        variation_parent_type_id=16,
+        volume=17.5,
+    )
+    assert legacy_type(
+        TypesRecord(typeID=34, groupID=1, name=Localized(en="Mineral"))
+    ) == (TypeRecord(type_id=34, group_id=1, name="Mineral"))
+
+
 @dataclass
 class DatabasePaths:
     """Mutable synthetic datasets and paths for a single SDE release."""

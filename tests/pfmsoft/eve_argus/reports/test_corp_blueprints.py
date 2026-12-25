@@ -673,6 +673,7 @@ def test_blueprint_application_prepares_and_collects(
     from pfmsoft.eve_argus.application import corporation_blueprints as operation
     from pfmsoft.eve_argus.dynamic.models import CorporationBlueprintsResponse
     from pfmsoft.eve_argus.settings import EveArgusSettings
+    from pfmsoft.eve_argus.static import TypeRecord
 
     response = CorporationBlueprintsResponse(
         corporation_id=inputs.blueprints.corporation_id,
@@ -712,6 +713,8 @@ def test_blueprint_application_prepares_and_collects(
         group_id: (group.path_ids, group.path_names)
         for group_id, group in inputs.groups.items()
     }
+    assert all(isinstance(record, TypeRecord) for record in prepared.types.values())
+    assert prepared.types[100].base_price == 123.45
     assert seen == [response]
     assert (
         reader.call_args.kwargs["response_metadata_id"] == response.response_metadata_id

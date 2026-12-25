@@ -16,7 +16,6 @@ from pfmsoft.eve_argus.helpers.connection_helpers import db_connection_manager
 from pfmsoft.eve_argus.models.types import Language
 from pfmsoft.eve_argus.reports.corp_industry_jobs import (
     CorporationJobsReport,
-    LegacyIndustryActivity,
     collect_corporation_jobs_report,
 )
 from pfmsoft.eve_argus.settings import EveArgusSettings
@@ -26,7 +25,6 @@ from pfmsoft.eve_argus.static import (
     TypeRecord,
     open_static_snapshot,
 )
-from pfmsoft.eve_argus.static.market_paths import LegacyNamedMarketType
 
 
 @dataclass(slots=True, kw_only=True, frozen=True)
@@ -37,9 +35,9 @@ class PreparedCorporationJobs:
     """
 
     jobs: CorporationIndustryJobsDataset
-    types: Mapping[int, LegacyNamedMarketType | TypeRecord]
+    types: Mapping[int, TypeRecord]
     market_groups: Mapping[int, MarketGroupPath]
-    industry_activities: Mapping[int, LegacyIndustryActivity | IndustryActivityRecord]
+    industry_activities: Mapping[int, IndustryActivityRecord]
     static_release_id: str
     language: Language | None = None
 
@@ -97,6 +95,7 @@ def prepare_corporation_jobs(
             types = argus.types()
             activities = argus.industry_activities()
         else:
+            from pfmsoft.eve_argus.application._legacy_types import legacy_type
             from pfmsoft.eve_argus.eve_sde_msgspec import converters
 
             assert legacy is not None
@@ -105,14 +104,18 @@ def prepare_corporation_jobs(
             for key, record in legacy.records("types", converter=converters.types):
                 if not isinstance(key, int):
                     raise ValueError(f"Invalid static type key {key!r}.")
-                types[key] = record
+                types[key] = legacy_type(record)
             activities = {}
             for key, record in legacy.records(
                 "industryActivities", converter=converters.industryActivities
             ):
                 if not isinstance(key, int):
                     raise ValueError(f"Invalid static industry activity key {key!r}.")
-                activities[key] = record
+                activities[key] = IndustryActivityRecord(
+                    activity_id=record.activityID,
+                    name=record.name,
+                    description=record.description,
+                )
         return PreparedCorporationJobs(
             jobs=jobs,
             types=types,

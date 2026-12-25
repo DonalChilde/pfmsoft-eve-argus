@@ -16,7 +16,6 @@ from pfmsoft.eve_argus.helpers.connection_helpers import db_connection_manager
 from pfmsoft.eve_argus.models.types import Language
 from pfmsoft.eve_argus.reports.corp_blueprints import (
     CorporationBlueprintsReport,
-    LegacyBlueprintMarketType,
     collect_corporation_blueprints_report,
 )
 from pfmsoft.eve_argus.settings import EveArgusSettings
@@ -31,7 +30,7 @@ class PreparedCorporationBlueprints:
     """
 
     blueprints: CorporationBlueprintsDataset
-    types: Mapping[int, LegacyBlueprintMarketType | TypeRecord]
+    types: Mapping[int, TypeRecord]
     market_groups: Mapping[int, MarketGroupPath]
     static_release_id: str
     language: Language | None = None
@@ -90,6 +89,7 @@ def prepare_corporation_blueprints(
             types = argus.types()
             market_groups = argus.market_group_paths()
         else:
+            from pfmsoft.eve_argus.application._legacy_types import legacy_type
             from pfmsoft.eve_argus.eve_sde_msgspec import converters
 
             assert legacy is not None
@@ -98,7 +98,7 @@ def prepare_corporation_blueprints(
             for key, record in legacy.records("types", converter=converters.types):
                 if not isinstance(key, int):
                     raise ValueError(f"Invalid static type key {key!r}.")
-                types[key] = record
+                types[key] = legacy_type(record)
         return PreparedCorporationBlueprints(
             blueprints=blueprints,
             types=types,

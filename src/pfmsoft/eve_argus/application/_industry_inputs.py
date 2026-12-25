@@ -297,9 +297,7 @@ def read_inputs(
                 key: record.name for key, record in argus.solar_systems().items()
             }
         else:
-            from pfmsoft.eve_argus.application._legacy_industry_inputs import (
-                legacy_type,
-            )
+            from pfmsoft.eve_argus.application._legacy_types import legacy_type
             from pfmsoft.eve_argus.eve_sde_msgspec import converters
 
             assert legacy is not None

@@ -2,9 +2,9 @@
 
 import msgspec
 
+from pfmsoft.eve_argus.application._legacy_types import _optional
 from pfmsoft.eve_argus.eve_sde_msgspec.models import (
     BlueprintsRecord,
-    TypesRecord,
     blueprints_InventionActivity,
     blueprints_ProductionActivity,
 )
@@ -14,29 +14,7 @@ from pfmsoft.eve_argus.static import (
     Blueprint_Product,
     Blueprint_Skill,
     BlueprintRecord,
-    TypeRecord,
 )
-
-
-def _optional[T](value: T | msgspec.UnsetType) -> T | None:
-    return None if value is msgspec.UNSET else value
-
-
-def legacy_type(record: TypesRecord) -> TypeRecord:
-    """Convert a legacy type into the planner's static type."""
-    return TypeRecord(
-        type_id=record.typeID,
-        group_id=record.groupID,
-        name=record.name.en,
-        market_group_id=_optional(record.marketGroupID),
-        meta_group_id=_optional(record.metaGroupID),
-        meta_level=_optional(record.metaLevel),
-        packaged_volume=_optional(record.packagedVolume),
-        portion_size=_optional(record.portionSize),
-        published=_optional(record.published),
-        tech_level=_optional(record.techLevel),
-        volume=_optional(record.volume),
-    )
 
 
 def legacy_blueprint(record: BlueprintsRecord) -> BlueprintRecord:

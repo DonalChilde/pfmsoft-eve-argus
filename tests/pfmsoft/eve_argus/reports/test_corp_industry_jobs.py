@@ -667,7 +667,11 @@ def test_argus_corporation_jobs_match_legacy_without_write_lock(
     from pfmsoft.eve_argus.cli import app
     from pfmsoft.eve_argus.cli.reports import corporation_jobs as command
     from pfmsoft.eve_argus.dynamic import util, write
-    from pfmsoft.eve_argus.static import import_release
+    from pfmsoft.eve_argus.static import (
+        IndustryActivityRecord,
+        TypeRecord,
+        import_release,
+    )
     from pfmsoft.eve_argus.static.metadata import supported_schemas
     from pfmsoft.eve_argus.static.source import SdeReleaseSource
 
@@ -730,6 +734,10 @@ def test_argus_corporation_jobs_match_legacy_without_write_lock(
         1: ((1,), ("Blueprints",)),
         10: ((1, 10), ("Blueprints", "Components")),
     }
+    assert all(isinstance(record, TypeRecord) for record in prepared.types.values())
+    assert prepared.industry_activities[4] == IndustryActivityRecord(
+        activity_id=4, name="ME research", description=""
+    )
     legacy_report = asyncio.run(
         operation.collect_prepared_corporation_jobs(
             prepared, esi_link=Mock(spec=EveLink), generated_at=clock
