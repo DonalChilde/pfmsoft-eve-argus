@@ -174,7 +174,7 @@ def test_static_cli_source_and_progress(
 
     with (
         patch("pfmsoft.eve_argus.cli.static.SdeClient", return_value=client),
-        patch("pfmsoft.eve_argus.cli.static.create_static", side_effect=create),
+        patch("pfmsoft.eve_argus.application.static.create_static", side_effect=create),
     ):
         args = ("--download",) if download else ("--from", str(source))
         result = _invoke(settings, "create", *args, "--indent", "-1")

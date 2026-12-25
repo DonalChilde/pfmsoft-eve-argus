@@ -1,6 +1,7 @@
 """Tests for explicit offline commands over Argus-owned static databases."""
 
 import json
+from collections.abc import Callable
 from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -54,6 +55,37 @@ def _source(*, name: str = "Mineral") -> Mock:
         "blueprints": [],
     }.__getitem__
     return source
+
+
+def test_argus_static_commands_load_without_legacy_adapters(
+    tmp_path: Path, run_without_legacy_static: Callable[..., None]
+) -> None:
+    """Run native static commands without importing legacy lifecycle modules."""
+    run_without_legacy_static(
+        """
+import json
+import sys
+from pathlib import Path
+
+from typer.testing import CliRunner
+
+from pfmsoft.eve_argus.cli import app
+from pfmsoft.eve_argus.settings import SETTINGS_KEY, get_settings
+
+settings = get_settings(Path(sys.argv[1]))
+runner = CliRunner()
+supported = runner.invoke(app, ["static", "supported"], obj={SETTINGS_KEY: settings})
+assert supported.exit_code == 0, (supported.output, supported.exception)
+assert "types" in json.loads(supported.stdout)["datasets"]
+initialized = runner.invoke(
+    app, ["static", "init", "--argus-static", "--offline"],
+    obj={SETTINGS_KEY: settings},
+)
+assert initialized.exit_code == 0, (initialized.output, initialized.exception)
+assert Path(json.loads(initialized.stdout)["catalog"]).exists()
+""",
+        str(tmp_path),
+    )
 
 
 def test_initialize_argus_storage_offline_without_replacing_catalog(

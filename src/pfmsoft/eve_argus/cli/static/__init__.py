@@ -12,14 +12,6 @@ from pfmsoft.eve_sd import SdeClient
 from pfmsoft.eve_sd.errors import SdeError
 from pfmsoft.eve_sd.models import DownloadProgress
 
-from pfmsoft.eve_argus.application.static import (
-    create_static,
-    initialize_static,
-    list_static_releases,
-    reset_static,
-    rollback_static,
-    sync_static,
-)
 from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
 from pfmsoft.eve_argus.static import (
     SUPPORTED_DATASETS,
@@ -175,6 +167,8 @@ def init(
         else:
             if offline:
                 raise ValueError("--offline requires --argus-static for init.")
+            from pfmsoft.eve_argus.application.static import initialize_static
+
             settings = get_eve_argus_settings_from_context(ctx)
             if tenant is None:
                 tenant = settings.eve_link_settings.eve_sd_settings.default_tenant
@@ -186,6 +180,8 @@ def init(
 def releases(ctx: typer.Context, indent: IndentOption = DEFAULT_INDENT) -> None:
     """List retained local releases, newest first."""
     with report_errors():
+        from pfmsoft.eve_argus.application.static import list_static_releases
+
         result = list_static_releases(get_eve_argus_settings_from_context(ctx))
         write_json(result, indent=indent)
 
@@ -210,6 +206,8 @@ def create(
         ).eve_link_settings.eve_sd_settings.default_tenant
     with report_errors():
         _require_source(download=download, source=source)
+        from pfmsoft.eve_argus.application.static import create_static
+
         result = create_static(
             get_eve_argus_settings_from_context(ctx),
             tenant=tenant,
@@ -229,6 +227,8 @@ def sync(
 ) -> None:
     """Synchronize remote latest or a complete local release."""
     with report_errors():
+        from pfmsoft.eve_argus.application.static import sync_static
+
         result = sync_static(
             get_eve_argus_settings_from_context(ctx),
             source=lambda tenant: release_source(tenant, directory=source),
@@ -247,6 +247,8 @@ def rollback(
 ) -> None:
     """Activate an earlier retained release without deleting history."""
     with report_errors():
+        from pfmsoft.eve_argus.application.static import rollback_static
+
         result = rollback_static(
             get_eve_argus_settings_from_context(ctx), release=release
         )
@@ -265,6 +267,8 @@ def reset(
     """Replace the Argus static database from a complete release."""
     with report_errors():
         _require_source(download=download, source=source)
+        from pfmsoft.eve_argus.application.static import reset_static
+
         result = reset_static(
             get_eve_argus_settings_from_context(ctx),
             source=lambda tenant: release_source(tenant, directory=source),
