@@ -190,31 +190,105 @@ One model style is not required for every dataset.
 Generated Eve-SD models may remain the source conversion format.
 Eve-Argus static models remain the public query contract.
 
+### Proposed model names
+
+These names are a proposal for review, not a settled implementation.
+
+- Use singular PascalCase names ending in `Record` for dataset records.
+  Examples: `MarketGroupRecord`, `TypeRecord` and `BlueprintRecord`.
+- Use domain names for nested values, such as `BlueprintActivity`.
+- Use `str` for a selected localized string in query models.
+- Name derived values for what they represent, such as
+  `MarketGroupRelationships`. Keep them distinct from source records.
+- Use snake_case for fields, including `_id` and `_ids` suffixes. For example,
+  convert `marketGroupID` to `market_group_id`.
+- Keep models under the static package and expose supported types through its
+  public boundary. Do not require consumers to import generated Eve-SD types.
+
+### Example: market-group record
+
+The following proposed model represents the complete `marketGroups` record in
+the current generated
+[Eve-SD model](../../../src/pfmsoft/eve_argus/eve_sde_msgspec/models.py).
+It is a localized query result, not the database storage format.
+
+```python
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class MarketGroupRecord:
+    """A market-group record from one static release."""
+
+    market_group_id: int
+    name: str
+    has_types: bool
+    description: str | None = None
+    icon_id: int | None = None
+    parent_group_id: int | None = None
+```
+
+For example, a query requesting German could return:
+
+```python
+MarketGroupRecord(
+    market_group_id=10,
+    name="Schiffe",
+    has_types=True,
+    description="Ships",
+    icon_id=None,
+    parent_group_id=None,
+)
+```
+
+Here, the name is available in German and the description uses an English
+fallback. Both strings were resolved during import. Store all source
+translations, including those not selected for this result. Document how
+optional source fields and any distinction between absent and null values are
+preserved.
+
+Market paths and published type IDs are derived relationships, not fields in
+the source `marketGroups` record. Expose them separately through the static
+snapshot API.
+
 ## Localization
 
-Static queries must accept a requested language.
+Define an application-wide language in Argus `config.toml` and include it in
+the resolved settings snapshot. The packaged default is English (`"en"`).
+Reuse the existing `Language` literal where appropriate. Validate configured
+and requested values; reject unknown codes explicitly.
 
-Store every available localized value in the Eve-Argus static database.
+Static query operations accept `language: Language | None = None`.
+An explicit language overrides the application setting for that query;
+`None` uses the setting captured when the snapshot opens. Querying in a
+different supported language must not require another import.
 
-For a requested record:
+During import, preserve all available source translations and prepare a
+resolved value for each supported language, using this order:
 
-1. Return the requested language when it exists.
-2. Otherwise use a documented fallback language.
-3. Return a typed result that identifies the language actually used.
-4. Do not silently replace a missing value with an empty string.
+1. The requested translation.
+2. The English translation.
+3. The literal string `"Undefined"`.
 
-Use the fallback order consistently.
-The first implementation should document:
+Log fallback use and missing translations during import and validation, with
+enough dataset, release and language context for diagnosis. Avoid excessive
+per-record logging; summaries can include counts and representative examples.
+Queries return the prepared database value as `str`; they do not choose a
+fallback or log missing translations. Return optional source fields according
+to their documented absence semantics rather than treating an absent field as
+an empty string.
 
-- supported language identifiers;
-- default language;
-- fallback order;
-- behavior for missing all localized values;
-- behavior for partial localized records;
-- behavior for a requested unknown language.
+This fallback does not authorize accepting malformed records or incompatible
+schemas. Report source validation failures explicitly, including when a
+generated source converter requires a field that is missing.
 
-Do not localize at report or calculation call sites.
-Consumers should request localized Eve-Argus records from the static package.
+Resolve localized market-path names with the same import-time policy. Store
+the results for all supported languages, not only the language configured
+during import. Do not localize at report or calculation call sites.
+
+Pass the application language to Eve-Link requests where the endpoint and
+installed API support it. Verify the endpoint contract and language-aware cache
+identity; do not assume every endpoint accepts a language parameter.
 
 ## Schema compatibility
 
@@ -295,15 +369,16 @@ The snapshot must:
 - prevent mixing source releases;
 - provide Eve-Argus models;
 - provide typed static-derived reads;
-- accept a language for localized reads;
+- accept a language override for localized reads, defaulting to the captured
+  application setting;
 - release database resources on context exit;
 - report mismatched or missing active-release state explicitly.
 
 Define a narrow API, for example:
 
-- `open_static_snapshot(settings, language=...)`;
-- `record(dataset, record_id)`;
-- `records(dataset)`;
+- `open_static_snapshot(settings)`;
+- `record(dataset, record_id, language=None)`;
+- `records(dataset, language=None)`;
 - `market_group(group_id)`;
 - `market_groups()`;
 - `published_type_ids()`;
@@ -417,7 +492,7 @@ Represent or report:
 - source database mismatch;
 - schema incompatibility;
 - record validation failure;
-- missing localization;
+- import-time translation fallbacks and missing translations;
 - unknown language;
 - corrupt database;
 - missing derived data;
@@ -460,9 +535,11 @@ Required test coverage:
 - unknown Eve-SD fields;
 - missing source fields;
 - requested language found;
-- requested language missing;
-- fallback language found;
-- all languages missing;
+- requested translation missing with English available;
+- requested and English translations missing, yielding `"Undefined"`;
+- fallback logging during import and no fallback work during queries;
+- English as the default when no application language is configured;
+- application default and per-query override, including a change after import;
 - unknown language;
 - complete market-group path;
 - published type membership;
@@ -506,7 +583,7 @@ Do not assume earlier test results still apply.
 - Define source metadata models.
 - Define active-release metadata.
 - Define database schema and migrations.
-- Define localization models and fallback behavior.
+- Define the application language setting and import-time fallback behavior.
 - Add the static database setting.
 
 **Exit criterion:** the package can create a typed Eve-Argus static database
@@ -527,9 +604,10 @@ exposing Eve-SD database classes.
 ### Phase 3: localization
 
 - Store all supported localized values.
-- Implement requested-language lookup.
-- Implement deterministic fallback.
-- Return language and fallback metadata in typed results.
+- Prepare requested-language, English and `"Undefined"` fallbacks at import.
+- Log fallbacks and missing translations during import.
+- Implement requested-language lookup and per-query overrides.
+- Return resolved strings without performing fallback during queries.
 
 **Exit criterion:** snapshots can query localized Eve-Argus records under
 multiple language options.

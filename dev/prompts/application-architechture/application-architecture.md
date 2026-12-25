@@ -540,10 +540,11 @@ The static database must contain:
 Database queries must return Eve-Argus models.
 Consumers must not need Eve-SD record classes or Eve-SD database internals.
 
-Static queries must support a requested language.
-They should select the requested localized value when it is available.
-They must use a documented deterministic fallback when the requested language
-is missing.
+The application language defaults to English (`"en"`). Static queries use the
+configured language unless the caller overrides it. During import, prepare
+values for each supported language using the requested translation, then
+English, then `"Undefined"`. Log fallbacks during import and return the
+prepared strings at query time.
 
 The Eve-Argus static database is authoritative for ordinary Eve Argus reads.
 Eve-SD remains the upstream source for download, rollback and re-import.
@@ -582,8 +583,8 @@ Define a separate, narrow access surface for each owned data family.
 - source API: remain available only to the static-data package for Eve-SD
   download, rollback and re-import operations;
 - snapshot API: pin one Eve-Argus static release and return Eve-Argus models;
-- localization API: accept a requested language and apply the documented
-  deterministic fallback;
+- localization API: accept an optional language override and return values
+  prepared during import;
 - derived lookup API: release-consistent derived relationships;
 - schema compatibility API: compare Argus-supported expectations with a
   candidate release before import/publication;
