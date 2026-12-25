@@ -32,6 +32,7 @@ from pfmsoft.eve_argus.static import (
     list_generations,
     list_import_reports,
     open_release_source,
+    prune_generation,
     recover_imports,
     select_release,
     validate_generation,
@@ -359,6 +360,26 @@ def recover(
         _require_offline(offline)
         write_json(
             recover_imports(get_eve_argus_settings_from_context(ctx)), indent=indent
+        )
+
+
+@app.command()
+def prune(
+    ctx: typer.Context,
+    generation: Annotated[
+        str, typer.Option("--generation", help="Inactive generation to remove.")
+    ],
+    offline: OfflineOption = False,
+    indent: IndentOption = DEFAULT_INDENT,
+) -> None:
+    """Remove one inactive Argus generation offline; preserve import reports."""
+    with report_errors():
+        _require_offline(offline)
+        write_json(
+            prune_generation(
+                get_eve_argus_settings_from_context(ctx), generation_id=generation
+            ),
+            indent=indent,
         )
 
 

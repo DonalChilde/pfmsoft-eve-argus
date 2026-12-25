@@ -7,7 +7,7 @@ from importlib.resources import files
 from pathlib import Path
 from typing import Literal
 
-SCHEMA_VERSION = 1
+CATALOG_SCHEMA_VERSIONS = (1, 2)
 RELEASE_SCHEMA_VERSIONS = (1, 2, 3, 4, 5, 6)
 
 
@@ -40,7 +40,7 @@ def open_database(
         is_release = connection.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='release_metadata'"
         ).fetchone()
-        supported = RELEASE_SCHEMA_VERSIONS if is_release else (SCHEMA_VERSION,)
+        supported = RELEASE_SCHEMA_VERSIONS if is_release else CATALOG_SCHEMA_VERSIONS
         if version not in supported:
             raise ValueError(
                 f"Unsupported static database schema {version} at {path}; "

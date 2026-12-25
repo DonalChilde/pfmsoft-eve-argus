@@ -4,6 +4,7 @@ import sqlite3
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from pfmsoft.eve_sd.errors import SdeError
@@ -996,6 +997,151 @@ def test_validate_retained_format_five(tmp_path: Path) -> None:
     assert report.model_version == 5
     assert "typeMaterials" in report.datasets
     assert "blueprints" not in report.datasets
+
+
+def test_prune_retained_generation_preserves_import_report(tmp_path: Path) -> None:
+    """Remove only a selected inactive generation and retain its provenance."""
+    from pfmsoft.eve_argus.static import prune_generation
+
+    settings = get_settings(tmp_path)
+    first = import_release(settings, source=Source())
+    second = import_release(settings, source=Source())
+    before = import_report(settings, import_id=first.import_id)
+    result = prune_generation(settings, generation_id=first.generation_id)
+    assert result.generation_id == first.generation_id
+    assert not first.database.exists()
+    assert second.database.is_file()
+    after = import_report(settings, import_id=first.import_id)
+    assert after.status == "completed"
+    assert after.generation_id is None
+    assert after.retired_generation_id == first.generation_id
+    assert after.dataset_counts == before.dataset_counts
+    assert after.fallbacks == before.fallbacks
+    with open_static_snapshot(settings) as snapshot:
+        assert snapshot.generation_id == second.generation_id
+    with pytest.raises(LookupError, match=first.generation_id):
+        select_release(settings, generation_id=first.generation_id)
+
+
+def test_prune_refuses_active_missing_and_unsafe_paths(tmp_path: Path) -> None:
+    """Never remove an active generation or an unsafe catalog path."""
+    from pfmsoft.eve_argus.static import prune_generation
+
+    settings = get_settings(tmp_path)
+    first = import_release(settings, source=Source())
+    second = import_release(settings, source=Source())
+    with pytest.raises(ValueError, match="active"):
+        prune_generation(settings, generation_id=second.generation_id)
+    with pytest.raises(LookupError, match="missing"):
+        prune_generation(settings, generation_id="missing")
+    paths = StaticSettings.from_application(settings)
+    with open_database(paths.catalog, read_only=False) as catalog:
+        catalog.execute(
+            "UPDATE releases SET database_path='../outside.sqlite' WHERE generation_id=?",
+            (first.generation_id,),
+        )
+    with pytest.raises(ValueError, match="path"):
+        prune_generation(settings, generation_id=first.generation_id)
+    assert first.database.exists()
+    assert second.database.exists()
+
+
+def test_prune_failed_unlink_is_reported_as_recoverable_orphan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unlink failure surfaces and leaves a visible unregistered file."""
+    from pfmsoft.eve_argus.static import catalog, prune_generation, recover_imports
+
+    settings = get_settings(tmp_path)
+    first = import_release(settings, source=Source())
+    second = import_release(settings, source=Source())
+
+    def fail(_path: str, *, dir_fd: int) -> None:
+        raise OSError("unlink failed")
+
+    monkeypatch.setattr(catalog.os, "unlink", fail)
+    with pytest.raises(OSError, match="unlink failed"):
+        prune_generation(settings, generation_id=first.generation_id)
+    assert first.database.exists()
+    assert first.database in recover_imports(settings).unregistered_entries
+    report = import_report(settings, import_id=first.import_id)
+    assert report.retired_generation_id == first.generation_id
+    with open_static_snapshot(settings) as snapshot:
+        assert snapshot.generation_id == second.generation_id
+
+
+def test_prune_refuses_symlinked_release_file(tmp_path: Path) -> None:
+    """Do not follow or unlink a symlink posing as a retained generation."""
+    from pfmsoft.eve_argus.static import prune_generation
+
+    settings = get_settings(tmp_path)
+    active = import_release(settings, source=Source())
+    paths = StaticSettings.from_application(settings)
+    link = paths.releases / "linked.sqlite"
+    link.symlink_to(active.database)
+    with open_database(paths.catalog, read_only=False) as catalog:
+        catalog.execute(
+            "INSERT INTO releases VALUES ('linked', 'source', 1, 'tranquility', "
+            "'linked.sqlite', 'hash', 'today')"
+        )
+    with pytest.raises(ValueError, match="path"):
+        prune_generation(settings, generation_id="linked")
+    assert link.is_symlink()
+    assert active.database.is_file()
+
+
+def test_prune_upgrades_catalog_one_without_losing_reports(tmp_path: Path) -> None:
+    """Upgrade an older catalog only during explicit offline pruning."""
+    from pfmsoft.eve_argus.static import prune_generation
+
+    settings = get_settings(tmp_path)
+    first = import_release(settings, source=Source())
+    import_release(settings, source=Source())
+    paths = StaticSettings.from_application(settings)
+    with sqlite3.connect(paths.catalog) as catalog:
+        catalog.execute("ALTER TABLE import_reports DROP COLUMN retired_generation_id")
+        catalog.execute("PRAGMA user_version=1")
+    assert (
+        import_report(settings, import_id=first.import_id).retired_generation_id is None
+    )
+    prune_generation(settings, generation_id=first.generation_id)
+    assert (
+        import_report(settings, import_id=first.import_id).retired_generation_id
+        == first.generation_id
+    )
+    with open_database(paths.catalog) as catalog:
+        assert catalog.execute("PRAGMA user_version").fetchone()[0] == 2
+
+
+def test_prune_catalog_failure_does_not_remove_file_or_upgrade(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Roll back provenance and schema updates before attempting file removal."""
+    from pfmsoft.eve_argus.static import catalog, prune_generation
+
+    settings = get_settings(tmp_path)
+    first = import_release(settings, source=Source())
+    import_release(settings, source=Source())
+    paths = StaticSettings.from_application(settings)
+    with sqlite3.connect(paths.catalog) as connection:
+        connection.execute(
+            "ALTER TABLE import_reports DROP COLUMN retired_generation_id"
+        )
+        connection.execute("PRAGMA user_version=1")
+        connection.execute(
+            "CREATE TRIGGER reject_prune BEFORE DELETE ON releases "
+            "BEGIN SELECT RAISE(ABORT, 'prune denied'); END"
+        )
+    unlink = Mock()
+    monkeypatch.setattr(catalog.os, "unlink", unlink)
+    with pytest.raises(sqlite3.IntegrityError, match="prune denied"):
+        prune_generation(settings, generation_id=first.generation_id)
+    unlink.assert_not_called()
+    assert first.database.is_file()
+    report = import_report(settings, import_id=first.import_id)
+    assert report.generation_id == first.generation_id
+    with open_database(paths.catalog) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 1
 
 
 def test_import_rejects_a_different_tenant(tmp_path: Path) -> None:

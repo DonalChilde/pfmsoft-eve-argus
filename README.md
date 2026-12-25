@@ -69,7 +69,7 @@ it, completing its report and selecting it in one catalog transaction.
 Catalog reports retain dataset counts, fallback summary counts and every
 translation fallback. Failed publication preserves the previous active
 generation. Staging files or unregistered release files may remain after
-failure; retention is not yet implemented.
+failure.
 
 Use the explicit Argus-owned commands during offline maintenance:
 
@@ -86,16 +86,22 @@ uv run eve-argus static import-reports --import-id IMPORT_ID
 uv run eve-argus static validate --generation GENERATION_ID
 uv run eve-argus static activate --generation GENERATION_ID --offline
 uv run eve-argus static recover --offline
+uv run eve-argus static prune --generation GENERATION_ID --offline
 ```
 
 `--offline` confirms that all database users are stopped. Restart them after
-import, activation or recovery. These commands do not synchronize or mutate
-the Eve-SD source database. Read commands do not initialize a missing catalog.
+import, activation, recovery or pruning. These commands do not synchronize or
+mutate the Eve-SD source database. Read commands do not initialize a missing
+catalog.
 Recovery marks interrupted imports as failed and lists staged and unregistered
 entries for inspection. It does not remove, register or activate files.
 Validation checks a retained generation's identity, SQLite integrity and
 relationships, schema hashes, translations and derived market paths. It does
 not authenticate the source data or switch generations.
+Pruning removes exactly one inactive generation. It preserves import diagnostics
+and records the removed ID as `retired_generation_id`. It never removes the
+active generation. If file removal fails after catalog update, recovery lists
+the unregistered file for inspection.
 
 Imports, activation and snapshot reads require the tenant configured by the
 embedded Eve-SD `default_tenant`. Configure that tenant before importing another

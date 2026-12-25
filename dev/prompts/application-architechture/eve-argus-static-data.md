@@ -74,7 +74,8 @@ depend on it.
   completion share one catalog transaction; started reports commit separately.
 - Failed attempts retain diagnostics. Explicit offline recovery marks
   interrupted reports as failed and lists staged and unregistered entries.
-  Recovery preserves those files. Pruning is not yet implemented.
+  Recovery preserves those files. Offline pruning removes one explicitly named
+  inactive generation and retains its import diagnostics and retired ID.
 - The embedded Eve-SD `default_tenant` controls import, activation and read
   tenant checks. Another tenant requires matching configuration.
 - All eight supported languages are prepared during import. Query methods
@@ -126,6 +127,14 @@ This handoff requests continued development, not another investigation of that
 completion issue.
 
 ### Implementation progress
+
+**2026-12-25: explicit generation pruning implemented.** The offline
+`static prune --generation GENERATION_ID --offline` command and Python
+`prune_generation()` remove exactly one inactive retained file. They reject
+active generations, unsafe paths and symlinks. Import reports and their removed
+generation IDs remain available. Existing format-1 catalogs upgrade to format 2
+within the pruning transaction. If file removal fails after catalog update,
+recovery lists the unregistered file; errors remain visible.
 
 **2026-12-25: retained-generation validation implemented.** The CLI
 `static validate --generation GENERATION_ID` and Python `validate_generation()`

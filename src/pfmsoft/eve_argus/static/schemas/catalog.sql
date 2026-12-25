@@ -1,5 +1,5 @@
 PRAGMA foreign_keys = ON;
-PRAGMA user_version = 1;
+PRAGMA user_version = 2;
 
 CREATE TABLE releases (
     generation_id TEXT PRIMARY KEY,
@@ -25,7 +25,8 @@ CREATE TABLE import_reports (
     started_at TEXT NOT NULL,
     finished_at TEXT,
     status TEXT NOT NULL CHECK (status IN ('in_progress', 'completed', 'failed')),
-    error_message TEXT
+    error_message TEXT,
+    retired_generation_id TEXT
 ) STRICT;
 
 CREATE TABLE import_dataset_reports (

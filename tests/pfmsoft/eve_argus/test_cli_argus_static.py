@@ -140,14 +140,14 @@ def test_import_inspect_and_activate_argus_generations(tmp_path: Path) -> None:
     )
 
 
-@pytest.mark.parametrize("command", ["import", "activate", "recover"])
+@pytest.mark.parametrize("command", ["import", "activate", "recover", "prune"])
 def test_mutation_requires_explicit_offline_confirmation(
     tmp_path: Path, command: str
 ) -> None:
     """Do not open sources or initialize storage without downtime confirmation."""
     settings = get_settings(tmp_path)
     args = ["static", command]
-    if command == "activate":
+    if command in ("activate", "prune"):
         args.extend(["--generation", "unknown"])
     with patch("pfmsoft.eve_argus.cli.static.open_release_source") as source:
         result = CliRunner().invoke(app, args, obj={SETTINGS_KEY: settings})
@@ -207,6 +207,25 @@ def test_validate_reports_generation_without_activation(tmp_path: Path) -> None:
     assert first.database.read_bytes() == before
     state = runner.invoke(app, ["static", "state"], obj={SETTINGS_KEY: settings})
     assert json.loads(state.stdout)["generation_id"] == second.generation_id
+
+
+def test_prune_removes_only_selected_inactive_generation(tmp_path: Path) -> None:
+    """Require downtime and expose the pruned generation and retained report."""
+    from pfmsoft.eve_argus.static import import_release
+
+    settings = get_settings(tmp_path)
+    first = import_release(settings, source=_source())
+    second = import_release(settings, source=_source())
+    result = CliRunner().invoke(
+        app,
+        ["static", "prune", "--generation", first.generation_id, "--offline"],
+        obj={SETTINGS_KEY: settings},
+    )
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["generation_id"] == first.generation_id
+    assert not first.database.exists()
+    assert second.database.is_file()
+    assert "restart" in result.stderr.lower()
 
 
 @pytest.mark.parametrize("command", ["generations", "state", "import-reports"])

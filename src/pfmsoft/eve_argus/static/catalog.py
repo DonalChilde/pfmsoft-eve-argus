@@ -1,9 +1,11 @@
 """Persistent import reports and explicitly requested offline release switches."""
 
 import fcntl
+import os
 import sqlite3
+import stat
 from collections.abc import Generator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -25,6 +27,7 @@ class ImportReport:
     dataset_counts: dict[str, int]
     fallbacks: tuple[TranslationFallback, ...]
     error_message: str | None
+    retired_generation_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -59,6 +62,14 @@ class RecoveryReport:
     interrupted_import_ids: tuple[str, ...]
     staging_entries: tuple[Path, ...]
     unregistered_entries: tuple[Path, ...]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PrunedGeneration:
+    """The identity of a removed inactive release file."""
+
+    generation_id: str
+    release_id: str
 
 
 def list_generations(settings: EveArgusSettings) -> tuple[RetainedGeneration, ...]:
@@ -151,6 +162,11 @@ def import_report(settings: EveArgusSettings, *, import_id: str) -> ImportReport
             dataset_counts=counts,
             fallbacks=fallbacks,
             error_message=row["error_message"],
+            retired_generation_id=(
+                row["retired_generation_id"]
+                if "retired_generation_id" in row.keys()
+                else None
+            ),
         )
 
 
@@ -255,6 +271,70 @@ def recover_imports(settings: EveArgusSettings) -> RecoveryReport:
             staging_entries=staging,
             unregistered_entries=unregistered,
         )
+
+
+def prune_generation(
+    settings: EveArgusSettings, *, generation_id: str
+) -> PrunedGeneration:
+    """Remove one inactive generation offline while retaining its import reports.
+
+    The catalog is updated before the file is removed. If removal fails, the
+    unregistered file remains visible to ``recover_imports`` and an error is
+    raised. Stop database users first and restart them afterwards.
+    """
+    paths = StaticSettings.from_application(settings)
+    if not paths.catalog.is_file():
+        raise LookupError(f"Static catalog does not exist: {paths.catalog}")
+    with maintenance(settings, initialize_catalog=False) as paths, ExitStack() as stack:
+        with open_database(paths.catalog, read_only=False) as catalog:
+            catalog.execute("BEGIN IMMEDIATE")
+            row = catalog.execute(
+                "SELECT r.*, a.generation_id IS NOT NULL AS is_active "
+                "FROM releases r LEFT JOIN active_release a USING (generation_id) "
+                "WHERE r.generation_id=?",
+                (generation_id,),
+            ).fetchone()
+            if row is None:
+                raise LookupError(f"Unknown static generation: {generation_id}")
+            if row["is_active"]:
+                raise ValueError(
+                    f"Cannot prune active static generation: {generation_id}"
+                )
+            validate_tenant(settings, tenant=row["tenant"])
+            name = row["database_path"]
+            if name != f"{generation_id}.sqlite" or Path(name).name != name:
+                raise ValueError(f"Unsafe static generation path: {name!r}")
+            directory = os.open(
+                paths.releases, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+            )
+            stack.callback(os.close, directory)
+            if not stat.S_ISREG(
+                os.stat(name, dir_fd=directory, follow_symlinks=False).st_mode
+            ):
+                raise ValueError(f"Unsafe static generation path: {name!r}")
+            version = catalog.execute("PRAGMA user_version").fetchone()[0]
+            if version == 1:
+                catalog.execute(
+                    "ALTER TABLE import_reports ADD COLUMN retired_generation_id TEXT"
+                )
+                catalog.execute("PRAGMA user_version=2")
+            catalog.execute(
+                "UPDATE import_reports SET retired_generation_id=generation_id, generation_id=NULL "
+                "WHERE generation_id=?",
+                (generation_id,),
+            )
+            catalog.execute(
+                "DELETE FROM releases WHERE generation_id=?", (generation_id,)
+            )
+            release_id = row["release_id"]
+        try:
+            os.unlink(name, dir_fd=directory)
+        except OSError as error:
+            raise OSError(
+                f"Generation {generation_id} was unregistered but its file could not "
+                f"be removed; run static recover. {error}"
+            ) from error
+        return PrunedGeneration(generation_id=generation_id, release_id=release_id)
 
 
 def timestamp() -> str:

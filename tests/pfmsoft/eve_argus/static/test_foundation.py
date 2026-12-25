@@ -106,7 +106,7 @@ def test_release_versions_are_independent_of_catalog_version(tmp_path: Path) -> 
     with open_database(release) as connection:
         assert connection.execute("PRAGMA user_version").fetchone()[0] == 2
     with sqlite3.connect(catalog) as connection:
-        connection.execute("PRAGMA user_version = 2")
+        connection.execute("PRAGMA user_version = 3")
     with pytest.raises(ValueError, match="Unsupported static database schema"):
         with open_database(catalog):
             pass
