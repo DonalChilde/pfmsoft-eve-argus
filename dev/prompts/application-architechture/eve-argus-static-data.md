@@ -90,25 +90,19 @@ Atomic publication and persistent failure reports were completed earlier in
 Historical progress entries below describe behavior at the time of each step;
 the current decisions in this handoff supersede them.
 
-#### Next slice
+#### Completed migration
 
 The types-export, map-dataset, price-summary, history-summary, planetary
 operations, market-order file-selection, hub-trades, station-trades,
 corporation-blueprint, corporation-jobs and scrapmetal slices are complete.
-Format-6 imports also include industry activities, type materials and blueprints.
-Market-history selection and industry reports also use Argus by default. Report,
-export and fetch commands and their Python application functions now use the
-active Argus generation by default. `static init --offline` initializes the
-Argus catalog. `--argus-static` explicitly selects the same source, while
-`--legacy-static` selects the old source; the options cannot be combined.
-Python callers may select the old source with `argus_static=False`. Missing
-Argus storage never triggers a fallback.
-
-The remaining work includes removing generated-model and private static-module
-dependencies and consolidating legacy lifecycle commands. Keep the explicit
-legacy path, its derived cache and dynamic-database lock while any callers or
-lifecycle commands still use them. Preserve history selection's legacy
-membership validation until then. Commit verified steps and update this record.
+Format-6 imports include industry activities, type materials and blueprints.
+Market-history selection and industry reports use Argus by default. Report,
+export and fetch commands and their Python application functions use the active
+Argus generation by default. `static init --offline` initializes the Argus
+catalog. `--argus-static` explicitly selects Argus; `--legacy-static` selects
+the old source. The options cannot be combined. Python callers may select the
+legacy source with `argus_static=False`. Missing Argus storage never triggers a
+fallback.
 
 The source protocol and `SourceDatasetNotFoundError` now live in
 `static.release_source`. Existing imports of `ReleaseSource` from the importer
@@ -140,11 +134,54 @@ Missing schema and record datasets from Eve-SD adapters are translated to
 `SourceDatasetNotFoundError`; direct Eve-SD errors from external/custom sources
 remain supported for compatibility.
 
-Next, review legacy lifecycle command consolidation and the remaining direct
-legacy snapshot dependencies in application adapters. Preserve explicit
-legacy behavior, history selection's cached-membership checks, the lifecycle
-lock and the derived cache. Keep both direct-download and existing-source
-imports working.
+#### Remaining work
+
+Complete these items in order. Keep each change narrow, tested and committed.
+
+1. **Set the legacy lifecycle CLI boundary.** `static init --legacy-static`,
+   `create`, `sync`, `releases`, `rollback` and `reset` still manage the Eve-SD
+   database and derived market-group cache. (`static init` without the legacy
+   option initializes the Argus catalog.) Choose and document whether the
+   legacy commands remain compatibility commands or move under a legacy
+   command group. Until that decision is implemented and tested, preserve every
+   current command and option. Do not silently route a legacy command to Argus
+   storage.
+2. **Remove direct legacy snapshot access from application workflows.** The
+   legacy branches in corporation jobs, corporation blueprints, industry
+   planning, scrapmetal, station trades, hub trades, price summaries,
+   planetary operations and history summaries still open
+   `static.snapshot` directly. Move their source reads behind focused legacy
+   adapters and return Eve-Argus records. Keep the snapshot and its lifecycle
+   lock open for the full operation when callbacks or report collection depend
+   on that guarantee. Retain existing output, validation and failure behavior.
+3. **Audit remaining generated-model helpers and export adapters.**
+   `static.helpers`, `helpers.type_materials`, `cli.export._legacy_types` and
+   `cli.export._market_group_data` still use generated Eve-SD models or private
+   legacy static modules. Confirm whether each helper is a supported public
+   API; the two helper functions currently have only test references inside
+   this repository. Migrate supported helpers to Eve-Argus record models; keep
+   genuinely legacy conversion in explicit compatibility adapters.
+4. **Finish the CLI error boundary.** Several report, export and fetch commands
+   still catch Eve-SD `SdeError` directly for their legacy paths. Keep expected
+   failures visible and nonzero. Consolidate handling only where it preserves
+   error specificity and does not hide unexpected exceptions.
+5. **Remove legacy derived-data authority only after its last use.** Keep
+   `static.snapshot`, `derived_market_groups`, `market_group_cache`, the
+   explicit legacy source adapter and the dynamic-database lock while a legacy
+   lifecycle command or caller uses them. Remove the separate derived cache
+   and its coordination only after confirming no supported path needs them.
+   Preserve history selection's legacy membership validation until legacy
+   selection is retired.
+6. **Run final migration validation.** Verify native defaults and no-fallback
+   behavior for each maintained caller; verify explicit legacy behavior and
+   lock lifetime; exercise direct manifest imports and existing-source imports;
+   verify offline restart, rollback, reports, recovery and pruning. Run focused
+   caller tests, the maintained test suite, Ruff, formatting, `ty` and
+   `git diff --check`.
+
+**Open compatibility decision:** do not remove or rename the current legacy
+lifecycle command paths without explicit approval. The safe default is to keep
+them working while documenting them as legacy.
 
 Static import, validation and snapshot path reads now share market-path logic
 without loading the legacy generated-model adapter. The temporary Argus
