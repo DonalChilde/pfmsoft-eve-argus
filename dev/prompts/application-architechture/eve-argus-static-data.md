@@ -90,6 +90,17 @@ Atomic publication and persistent failure reports were completed earlier in
 Historical progress entries below describe behavior at the time of each step;
 the current decisions in this handoff supersede them.
 
+#### Breaking-refactor decision
+
+Complete this migration as a breaking change. Eve-Argus callers must use the
+native static package and its Eve-Argus models; preserving old Eve-SD APIs,
+commands, options or behavior is not a goal. Do not add shims, wrappers,
+compatibility branches or adapters to keep legacy code working. Remove the
+transitional legacy paths and update or delete their callers directly. Keep
+source abstractions only when they serve the native static package contract,
+not to bridge Eve-SD code. Update tests and user-facing documentation to the
+new contract, and call out the breaking change.
+
 #### Completed migration
 
 The types-export, map-dataset, price-summary, history-summary, planetary
@@ -99,117 +110,102 @@ Format-6 imports include industry activities, type materials and blueprints.
 Market-history selection and industry reports use Argus by default. Report,
 export and fetch commands and their Python application functions use the active
 Argus generation by default. `static init --offline` initializes the Argus
-catalog. `--argus-static` explicitly selects Argus; `--legacy-static` selects
-the old source. The options cannot be combined. Python callers may select the
-legacy source with `argus_static=False`. Missing Argus storage never triggers a
-fallback.
+catalog. The `--argus-static` and `--legacy-static` switches and Python
+`argus_static=False` selection are transitional migration interfaces, not
+supported compatibility contracts; remove them during the breaking cutover.
+Missing Argus storage never triggers a fallback.
 
 The source protocol and `SourceDatasetNotFoundError` now live in
 `static.release_source`. Existing imports of `ReleaseSource` from the importer
-remain compatible. Import and preflight accept both the neutral error and the
-legacy Eve-SD missing-dataset error. Legacy exception compatibility is isolated
-in `static._legacy_source_errors`; it remains necessary while existing adapters
-and custom sources can raise Eve-SD errors. Import failures and cleanup failures
-remain visible together.
+are transitional and may break. Import and preflight currently accept both the
+neutral error and the legacy Eve-SD missing-dataset error. Remove the legacy
+exception compatibility module and Eve-SD-specific error handling as part of
+the cutover. Import failures and cleanup failures must remain visible together.
 
 The downloaded source reports datasets outside its supported subset as
 unavailable through the neutral contract. Default Python schema preflight can
 therefore compare all supported schemas without downloading changelog records.
 The CLI's remote preflight still explicitly skips changelog checks.
 
-Legacy region selection, market-group export, corporation reports, price
-summaries, scrapmetal and industry planning now isolate their generated-model
-reads and conversions in legacy adapters. They retain the existing snapshot
-lock, dataset-key checks, diagnostics and output formats. Industry planning
-still validates blueprints only after excluding unpublished types.
+Region selection, market-group export, corporation reports, price summaries,
+scrapmetal and industry planning currently isolate generated-model reads and
+conversions in legacy adapters. These are transitional code and must be removed
+with their legacy paths, not expanded or treated as a supported extension
+point. Preserve required report behavior using native Eve-Argus records.
 
-Static source APIs now report progress using the public `SourceProgress` event,
+Static source APIs report progress using the public `SourceProgress` event,
 with the same dataset, asset type and completed/total fields for manifest
-downloads and Eve-SD-backed sources. The legacy SDK event is translated only
-inside the compatibility adapter. The CLI renders both source kinds through
-one progress handler, and `SourceProgressCallback` is defined once in the source
-contract, with asset types restricted to `schema` and `jsonl`. Source context
-managers are annotated with `ReleaseSource`, not their legacy implementation.
-Missing schema and record datasets from Eve-SD adapters are translated to
-`SourceDatasetNotFoundError`; direct Eve-SD errors from external/custom sources
-remain supported for compatibility.
+downloads and supported release sources. `SourceProgressCallback` is defined
+once in the source contract, with asset types restricted to `schema` and
+`jsonl`. Remove progress translation for the legacy SDK along with its source
+adapter. Keep native source errors explicit; do not accept Eve-SD exceptions
+for compatibility.
 
 #### Remaining work
 
 Complete these items in order. Keep each change narrow, tested and committed.
+Treat the cutover as breaking: update maintained callers to native APIs and
+delete legacy code instead of preserving it through adapters.
 
-1. **Set the legacy lifecycle CLI boundary.** `static init --legacy-static`,
-   `create`, `sync`, `releases`, `rollback` and `reset` still manage the Eve-SD
-   database and derived market-group cache. (`static init` without the legacy
-   option initializes the Argus catalog.) Choose and document whether the
-   legacy commands remain compatibility commands or move under a legacy
-   command group. Until that decision is implemented and tested, preserve every
-   current command and option. Do not silently route a legacy command to Argus
-   storage.
-2. **Remove direct legacy snapshot access from application workflows.** The
-   legacy branches in corporation jobs, corporation blueprints, industry
-   planning, scrapmetal, station trades, hub trades, price summaries,
-   planetary operations and history summaries still open
-   `static.snapshot` directly. Move their source reads behind focused legacy
-   adapters and return Eve-Argus records. Keep the snapshot and its lifecycle
-   lock open for the full operation when callbacks or report collection depend
-   on that guarantee. Retain existing output, validation and failure behavior.
-3. **Audit remaining generated-model helpers and export adapters.**
+1. **Remove obsolete legacy lifecycle CLI code.**
+   `static init --legacy-static`, `create`, `sync`, `releases`, `rollback` and
+   `reset` can still manage the Eve-SD database and derived market-group cache
+   through transitional code. Remove these command paths and their options.
+   Keep `static init` for the Argus catalog; do not move old commands into a
+   compatibility group or redirect them to Argus storage.
+2. **Move remaining workflows to native snapshot reads.** Corporation jobs,
+   corporation blueprints, industry planning, scrapmetal, station trades, hub
+   trades, price summaries, planetary operations and history summaries still
+   have direct legacy snapshot branches. Replace those branches with native
+   Eve-Argus snapshot operations and records, then remove the legacy branches.
+   Preserve required report behavior, validation and error details. Keep native
+   snapshot resources open for the full operation when callbacks or report
+   collection depend on that lifetime.
+3. **Remove generated-model helpers and legacy export adapters.**
    `static.helpers`, `helpers.type_materials`, `cli.export._legacy_types` and
    `cli.export._market_group_data` still use generated Eve-SD models or private
-   legacy static modules. Confirm whether each helper is a supported public
-   API; the two helper functions currently have only test references inside
-   this repository. Migrate supported helpers to Eve-Argus record models; keep
-   genuinely legacy conversion in explicit compatibility adapters.
-4. **Finish the CLI error boundary.** Several report, export and fetch commands
-   still catch Eve-SD `SdeError` directly for their legacy paths. Keep expected
-   failures visible and nonzero. Consolidate handling only where it preserves
-   error specificity and does not hide unexpected exceptions.
-5. **Remove legacy derived-data authority only after its last use.** Keep
-   `static.snapshot`, `derived_market_groups`, `market_group_cache`, the
-   explicit legacy source adapter and the dynamic-database lock while a legacy
-   lifecycle command or caller uses them. Remove the separate derived cache
-   and its coordination only after confirming no supported path needs them.
-   Preserve history selection's legacy membership validation until legacy
-   selection is retired.
-6. **Run final migration validation.** Verify native defaults and no-fallback
-   behavior for each maintained caller; verify explicit legacy behavior and
-   lock lifetime; exercise direct manifest imports and existing-source imports;
-   verify offline restart, rollback, reports, recovery and pruning. Run focused
-   caller tests, the maintained test suite, Ruff, formatting, `ty` and
-   `git diff --check`.
-
-**Open compatibility decision:** do not remove or rename the current legacy
-lifecycle command paths without explicit approval. The safe default is to keep
-them working while documenting them as legacy.
+   legacy static modules. Replace maintained functionality with direct
+   Eve-Argus record use; delete obsolete helpers and adapters, including their
+   tests, rather than retaining bridges for old callers.
+4. **Remove Eve-SD error compatibility.** Several report, export and fetch
+   commands still catch Eve-SD `SdeError` for legacy paths. Replace these with
+   native expected-error handling, preserving useful specificity and nonzero
+   failure status. Delete legacy exception translators and compatibility
+   branches; do not catch unexpected exceptions as success.
+5. **Delete superseded legacy ownership.** Once callers are native, remove the
+   old `static.snapshot` path, `derived_market_groups`, `market_group_cache`,
+   Eve-SD source adapter, legacy history membership checks and dynamic-database
+   lock coordination used only by static data. Retain only resources required
+   by the Argus static database lifecycle.
+6. **Validate the breaking cutover.** Verify native behavior and no-fallback
+   behavior for every maintained caller; exercise direct manifest imports and
+   supported native `ReleaseSource` implementations; verify offline restart,
+   rollback, reports, recovery and pruning. Confirm removed legacy commands,
+   options, imports and source paths are absent. Run focused caller tests, the
+   maintained test suite, Ruff, formatting, `ty` and `git diff --check`.
 
 Static import, validation and snapshot path reads now share market-path logic
 without loading the legacy generated-model adapter. The temporary Argus
-report-path adapter has been removed. Report applications use the same path
-shape for native and legacy data, and the legacy snapshot retains its locking.
+report-path adapter has been removed. The legacy snapshot and its shared-path
+re-export remain transitional code to remove, not compatibility contracts.
 Snapshots provide a batch `market_group_paths()` query for all or selected
 groups.
-Shared path resolution no longer imports the legacy generated-model adapter;
-the legacy module re-exports it for compatibility.
 History and price summary, station and hub trade, corporation blueprint and
 jobs, and scrapmetal collectors no longer import generated Eve-SD models.
 Their applications convert legacy types and scrapmetal materials to Argus
-records. The collectors still accept legacy records through structural
-protocols until the cutover.
+records, but legacy-record acceptance through structural protocols is
+transitional and must be removed.
 The history-summary, price-summary, planetary-operations, station-trades,
 hub-trades, scrapmetal, corporation-blueprints, corporation-jobs,
-market-history-selection and industry applications load their legacy adapters
-only when the legacy path is selected.
+market-history-selection and industry applications still load legacy adapters
+when obsolete legacy paths are selected. Remove those paths and adapters.
 History summaries, price summaries, planetary operations, corporation jobs,
 corporation blueprints, station trades, hub trades, scrapmetal, industry inputs
 and market-history selection pass native market paths directly on the Argus
-path. Their legacy inputs remain supported. History selection normalizes
-types, regions, blueprints and materials, and shares candidate extraction
-between sources. It still validates legacy cached group memberships and uses
-them for selection; preserve that behavior while legacy selection remains. Its
-legacy snapshot loading is isolated in `_legacy_history_selection.py`.
-Reports share legacy type and region-name readers instead of duplicating
-generated-model conversion.
+path. These native workflows are the target contract. Remove legacy input
+normalization, cached group-membership validation and
+`_legacy_history_selection.py`; retain only validation required for native
+records. Remove the shared legacy type and region-name readers.
 
 The maintained suite passed 1,705 tests after the source-boundary changes.
 It excludes
@@ -223,16 +219,17 @@ test files have unrelated `ty` diagnostics: a context-manager return in
 reports existing diagnostics in the hub-trades, station-trades and corporation
 jobs test modules. Native type and market-group exports
 and market-order selection run through the full CLI without loading legacy
-adapters. Legacy lifecycle operations are loaded only for legacy commands.
-Legacy operations still coordinate derived data and the dynamic database lock.
+adapters. The remaining legacy lifecycle operations and their derived-data and
+dynamic-database coordination are obsolete and scheduled for deletion.
 
 Maintained callers import native record models from the public static package.
-The temporary market-path compatibility helpers and legacy branches still use
-private modules. Native exports resolve localized market paths and direct
-published-type memberships in batches; their output formats are unchanged.
-An integration test imports three local Eve-SD releases through a separate
-source database: an incompatible schema leaves the active generation usable,
-and a later compatible release imports without altering the retained generation.
+Temporary market-path compatibility helpers and legacy branches still use
+private modules; remove them rather than maintaining compatibility. Native
+exports resolve localized market paths and direct published-type memberships
+in batches; preserve the required output formats. The existing integration
+test imports three local Eve-SD releases through a separate source database;
+replace or remove this obsolete Eve-SD database test in favor of direct
+manifest-linked SDE file coverage.
 `static import --download --offline` fetches one manifest for the configured
 tenant, then checks the ten supported schemas before downloading any JSONL
 datasets. It downloads only those datasets and streams their records into
@@ -246,36 +243,38 @@ the official release: 54,147 types and 2,127 market groups imported.
 `static check-schema --download` checks the latest manifest and ten schemas
 without downloading records or reading the schema changelog. It supports
 `--against-active`; `--from` and `--release` cannot be combined with it.
-Existing-source preflight and imports still use Eve-SD databases. HTTP
-responses shorter than their declared content length are retried and cannot
-publish a partial generation. Truncated gzip streams are also retried, with
-the current generation retained after repeated failures. Malformed HTTP
+The current legacy existing-source preflight and import paths still use Eve-SD
+databases; remove them during the breaking cutover. Eve-Argus actively obtains
+SDE content through direct manifest-linked downloads, not through Eve-SD.
+HTTP responses shorter than their declared content length are retried and
+cannot publish a partial generation. Truncated gzip streams are also retried,
+with the current generation retained after repeated failures. Malformed HTTP
 responses are retried and recorded as failed imports if they persist; invalid
-URLs fail without retry. Existing and downloaded sources expose immutable
-release identities, and downloaded schema reads return independent copies.
-Opened Argus snapshots also expose immutable generation provenance. An integration test
-imports a mocked direct download and uses it for both exports and history
-selection without creating legacy or dynamic databases. The README documents
-the source workflows. Keep legacy coordination until its callers and lifecycle
-commands are retired.
+URLs fail without retry. Native sources expose immutable release identities,
+and downloaded schema reads return independent copies. Opened Argus snapshots
+also expose immutable generation provenance. An integration test imports a
+mocked direct download and uses it for both exports and history selection
+without creating legacy or dynamic databases. The README documents the direct
+download workflow.
 
 Market-group paths belong in the Argus static release: derive them during
 import and query the stored data. Published memberships come from the types
 table. Do not introduce a separate derived-data cache for the Argus path.
-The existing cache serves only the legacy workflow; remove it and its
-dynamic-database coordination after that workflow has been cut over. Native
-imports and reads are tested with the legacy cache module unavailable.
+The existing cache serves only the obsolete legacy workflow; remove it and its
+dynamic-database coordination as part of the breaking cutover. Native imports
+and reads are tested with the legacy cache module unavailable.
 
 When an app update changes a supported schema, download and import a compatible
-Eve-SD release. The packaged baseline determines import compatibility; an older
-active schema does not block the new import. Keep prior generations. Automatic
-downgrade, versioned directories and cross-version data migration are deferred.
-If a new Eve-SD source has an unsupported schema, reject its import and keep
-the current supported generation usable until Eve Argus supports that source.
+SDE release through its manifest. The packaged baseline determines import
+compatibility; an older active schema does not block the new import. Keep prior
+generations. Automatic downgrade, versioned directories and cross-version data
+migration are deferred. If an SDE release has an unsupported schema, reject
+its import and keep the current supported generation usable until Eve Argus
+supports that schema.
 
-Inspect each remaining caller before choosing its dataset scope. Do not remove
-the old snapshot or its dynamic-resource coordination while callers still
-depend on it.
+Inspect each remaining caller before choosing its dataset scope. Remove the old
+snapshot and its dynamic-resource coordination as callers move to the native
+static package; do not preserve them as a compatibility path.
 
 #### Read these implementation boundaries
 
@@ -320,8 +319,8 @@ depend on it.
   An invalid generation leaves the current selection unchanged.
 - Snapshot opening checks release identity and model version against the
   selected catalog entry before exposing any records.
-- The embedded Eve-SD `default_tenant` controls import, activation and read
-  tenant checks. Another tenant requires matching configuration.
+- The configured SDE tenant controls import, activation and read tenant checks.
+  Another tenant requires matching configuration.
 - All eight supported languages are prepared during import. Query methods
   return localized strings without doing fallback work. Reports group fallback
   counts by dataset, language and outcome; import logs one concise summary.
@@ -773,32 +772,24 @@ returns Eve-Argus models to every consumer.
 
 The package must:
 
-- import supported data from Eve-SD releases;
+- import supported SDE datasets and schemas from manifest-linked files;
 - validate and convert source records;
 - store one Eve-Argus database for each imported release;
 - retain verified older release databases;
 - publish one active release;
 - derive known static relationships during import;
 - expose localized values through Eve-Argus models;
-- prevent consumers from depending on Eve-SD database internals.
+- prevent consumers from depending on Eve-SD SDK, models or database internals.
 
 ## Decision
 
-Eve-SD remains the source and release provider.
+Eve Argus downloads supported SDE schemas and dataset files directly from the
+release manifest. Eve-SD is not actively used by Eve-Argus: do not use or
+restore its SDK, database, generated models or lifecycle operations.
 
-Eve Argus owns the static database and the consumer contract.
-
-Normal Eve-Argus reads must use the Eve-Argus static database.
-They must not open or query the Eve-SD database directly.
-
-Eve-SD may remain available to the static lifecycle implementation for:
-
-- download;
-- local release discovery;
-- sync;
-- rollback;
-- re-import;
-- source verification.
+Eve Argus owns the static database and the consumer contract. Normal
+Eve-Argus reads use the Eve-Argus static database. No package may open or query
+an Eve-SD database.
 
 The static package must not expose Eve-SD objects to other packages.
 
@@ -810,7 +801,7 @@ boundary.
 Keep the package responsible for:
 
 - static lifecycle operations;
-- Eve-SD import;
+- direct SDE manifest, schema and dataset downloads;
 - Eve-Argus database schema;
 - record conversion;
 - Eve-Argus static models;
@@ -872,7 +863,7 @@ Add an Eve-Argus static database location to
 
 A static database layout should support:
 
-- one database per imported Eve-SD release;
+- one database per imported SDE release;
 - an active-release identity;
 - retained verified releases;
 - staged import;
@@ -1199,11 +1190,12 @@ active generation.
 
 The static import lifecycle must be:
 
-1. Argus downloads a manifest or identifies an existing Eve-SD source release.
+1. Argus downloads the SDE manifest and resolves supported schema and dataset
+   file URLs.
 2. Argus selects its supported datasets.
 3. Argus reads source release metadata.
 4. Argus compares supported dataset schemas before creating a staged database.
-5. Argus converts supported Eve-SD records to Eve-Argus models.
+5. Argus converts supported SDE JSONL records to Eve-Argus models.
 6. Argus checks required relationships and database constraints.
 7. Argus derives known static relationships in the staged database.
 8. Argus verifies release identity and derivation identity.
@@ -1225,7 +1217,7 @@ If import or derivation fails:
 When a source release is incompatible:
 
 - fail the import;
-- do not fall back to Eve-SD typed reads;
+- do not fall back to Eve-SD or another legacy data path;
 - do not publish old Eve-Argus models as a silent compatibility shim;
 - tell the user to update Eve Argus for the new schemas or choose a compatible
   source release.
@@ -1252,7 +1244,8 @@ reports and selection code:
 The implementation may expand this inventory as code evidence identifies
 additional requirements.
 
-Do not import the full Eve-SD database as an undifferentiated copy.
+Do not build or query an Eve-SD database. Import only the supported SDE files
+resolved from the release manifest.
 
 ## Eve-Argus record models
 
@@ -1706,8 +1699,9 @@ Define explicit operations for:
 
 Keep CLI progress, terminal output and exit status in the CLI.
 
-Keep Eve-SD source selection in a caller-supplied source factory or adapter.
-The static package should accept that source without importing CLI internals.
+Keep native source selection in a caller-supplied factory that implements the
+static package's release-source contract. Do not provide an Eve-SD source
+adapter or import Eve-SD internals.
 
 ## Resource ownership
 
@@ -1715,7 +1709,7 @@ Define who opens and closes each resource.
 
 The implementation must explicitly cover:
 
-- Eve-SD source database or source release;
+- manifest download and staged SDE files;
 - staged Eve-Argus static database;
 - active Eve-Argus static database;
 - snapshot connection;
@@ -1732,8 +1726,9 @@ Do not assume one long-lived connection across CLI processes.
 
 ## Migration from current code
 
-The current static implementation reads generated Eve-SD records directly.
-It also stores derived market-group identity in the Argus dynamic database.
+The remaining transitional legacy implementation reads generated Eve-SD
+records directly. It also stores derived market-group identity in the Argus
+dynamic database. The active static-data path downloads SDE files directly.
 
 The implementation must replace these relationships in bounded phases:
 
@@ -1747,7 +1742,8 @@ The implementation must replace these relationships in bounded phases:
 8. remove direct Eve-SD reads from Eve-Argus capabilities;
 9. remove superseded dynamic-state ownership.
 
-Do not retain Eve-SD compatibility shims as permanent behavior.
+Remove Eve-SD compatibility shims and adapters as part of the breaking
+refactor. Do not retain them as temporary bridges or permanent behavior.
 
 ## Caller migration
 
@@ -1810,7 +1806,7 @@ Represent or report:
 - release missing;
 - tenant mismatch;
 - release mismatch;
-- source database mismatch;
+- source release or manifest mismatch;
 - schema incompatibility;
 - record decoding, conversion or storage failure;
 - import-time translation fallbacks and missing translations;
@@ -1836,7 +1832,8 @@ Write tests for all new public functions.
 
 Use Red/Green methodology.
 
-Mock Eve-SD download and source dependencies.
+Mock manifest and SDE file HTTP downloads. Use native release-source fakes
+where a test needs to provide already-resolved source files.
 Use controlled SQLite databases for lifecycle tests.
 
 Required test coverage:
@@ -1895,8 +1892,8 @@ Required test coverage:
 - offline maintenance and snapshot opening after restart;
 - snapshot lifetime and cleanup.
 
-Compare Eve-Argus static database records against the corresponding Eve-SD
-source records and the Eve-Argus model contract.
+Compare Eve-Argus static database records against the corresponding official
+SDE JSONL records and the Eve-Argus model contract.
 
 ## Validation
 
@@ -2014,7 +2011,8 @@ boundary.
 
 The static-data package is complete when:
 
-- Eve-SD data imports into Eve-Argus static databases.
+- Supported SDE manifest-linked files import into Eve-Argus static databases
+  without Eve-SD SDK or database dependencies.
 - Each imported release has a retained, typed database.
 - One release is active and release-pinned snapshots cannot mix releases.
 - Database queries return Eve-Argus models.
