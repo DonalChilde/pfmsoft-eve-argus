@@ -82,12 +82,14 @@ package phase. Record consumer migration needs for the later integration plan.
 
 Expose three explicit layers under `pfmsoft.eve_argus.esi_source`:
 
-1. `requests.py` provides typed request builders. Each builder returns an
-   `eve-link` `EsiRequest`, or a request batch for operations that require one.
+1. `requests.py` provides typed request builders. Each public builder returns
+   an `eve-link` `EsiRequest`. Keep request chunking for size-limited operations
+   private to their one-stop methods.
 2. `source.py` provides `EsiSource`, which receives an injected `EveLink` and
    executes requests. `fetch_raw(request)` returns the corresponding
    `EsiResult`. `fetch_many(requests)` provides a context-managed asynchronous
-   stream of correlated `EsiResult` values, including individual failures.
+   stream of `EsiResult` values with the correlation EveLink provides,
+   including individual failures.
 3. `responses.py` provides converters that validate successful `EsiResult`
    values and convert them into endpoint-specific Argus response models.
    `models.py` and `errors.py` hold the package's public models and errors.
@@ -157,20 +159,43 @@ async with source.market_histories(
 `MarketHistoryResponse` is the proposed top-level response model for one
 region/type request, including its history data and relevant metadata; it is
 not one market-history day. Model and method names remain subject to API
-verification. Other endpoints should use single-request methods unless
-operation-specific batching is useful or required; do not manufacture a batch
-API for every endpoint.
+verification.
+
+Universe-name lookup is a one-stop aggregate operation:
+
+```python
+names = await source.universe_names(ids=type_ids)
+```
+
+`universe_names` internally splits the IDs to fit ESI request limits, validates
+each response and returns one `UniverseNamesResponse` containing all requested
+IDs and all returned names. Callers do not construct, consume or see the
+individual requests or their chunk boundaries. Reject an empty ID set with a
+typed input error before making any ESI request. If any internal request or
+conversion fails, raise a typed aggregate source error and do not return a
+partial `UniverseNamesResponse`.
+
+For a successful aggregate, `metadata.received_at` is the latest receipt time
+among its internal responses. `metadata.expires_at` is the earliest expiry
+when every response has an expiry; if any expiry is missing, the aggregate
+expiry is `None`.
+
+Other endpoints should use single-request methods unless operation-specific
+batching is useful or required; do not manufacture a batch API for every
+endpoint.
 
 The proposed batch outcome is a typed success-or-failure union:
 
 - `FetchSuccess[T]` contains the validated model and its correlated raw
   `EsiResult`.
-- `FetchFailure` contains the correlated raw `EsiResult` and a typed error
+- `FetchFailure` contains the original raw `EsiResult` and a typed error
   describing an individual request failure or response-conversion failure.
-- Both variants retain the available request identity and metadata through the
-  raw result. If correlation is missing or malformed, the failure must report
-  it explicitly without inventing an identity. The success model also retains
-  the dataset identity and metadata needed by consumers.
+  Preserve the result even when request correlation is missing or malformed.
+  Expose request identity only when it validates, and report invalid
+  correlation explicitly without inventing an identity.
+- Both variants retain available request identity and metadata through the raw
+  result. `FetchSuccess` requires valid correlation; `FetchFailure` may contain
+  an uncorrelated result.
 - An individual failure is yielded as an outcome and does not stop other
   results from being processed. A job-level failure or cancellation propagates
   instead of being reported as an individual request outcome. Previously
@@ -179,14 +204,16 @@ The proposed batch outcome is a typed success-or-failure union:
   conversion failure. They do not return empty success-shaped data.
 - Convenience methods compose the existing builders, raw execution, and
   converters. They inherit the same cleanup, correlation, streaming,
-  backpressure, and no-persistence rules. Empty batch input yields no outcomes.
+  backpressure, and no-persistence rules. An empty `fetch_many` input yields
+  no outcomes; `universe_names` rejects an empty ID set.
 
 The public surface should include:
 
 - `EsiSource`, without creating or configuring its `EveLink` dependency;
-- one-stop endpoint methods, including a streaming market-history batch method;
-- request builders for each supported operation, including the batched
-  universe-name operation;
+- one-stop endpoint methods, including the streaming market-history method and
+  the aggregate `universe_names` method;
+- request builders for individual ESI requests; universe-name chunking remains
+  private to `EsiSource.universe_names`;
 - converters for successful responses and the endpoint-specific response
   models they produce;
 - typed batch success and failure outcomes;
@@ -196,22 +223,26 @@ The public surface should include:
 
 Use `eve-link`'s `EsiRequest` and `EsiResult` as the canonical request and raw
 result types; do not duplicate their transport or outcome models. Raw results
-must retain the request correlation, success or failure outcome, and available
-receipt and expiry metadata. Conversion must not turn a failed result into
-empty successful data. For batches, deliver every published result with its
-correlation when the caller consumes the entire stream. Verify the remaining
-schema-reporting details below; do not invent schema metadata.
+must preserve the success or failure outcome, available request correlation,
+and receipt and expiry metadata exactly as EveLink provides them. Validate
+correlation before conversion. Missing or malformed correlation remains an
+explicit failure and must not be replaced with an invented identity.
+Conversion must not turn a failed result into empty successful data. For
+batches, deliver every published result with its available correlation when the
+caller consumes the entire stream. Verify the remaining schema-reporting
+details below; do not invent schema metadata.
 
 ### Batch streaming contract
 
-- Accept synchronous and asynchronous iterables of `EsiRequest` values without
-  requiring callers to build a complete request list. Support an empty input
-  with an empty stream.
-- Yield each result as it becomes available; do not promise input order. Preserve
-  `input_index`, the sanitized correlated request, and the original outcome.
-  Do not collect, sort, or combine the complete result set inside the source
-  package. Individual request failures remain results; callers choose how to
-  handle them.
+- Accept synchronous iterables of `EsiRequest` values without requiring callers
+  to build a complete request list. Support an empty input with an empty stream.
+- Yield each result as it becomes available; do not promise input order.
+  Preserve `input_index`, the sanitized request when correlation is valid, and
+  the original outcome. If correlation is absent or malformed, preserve the
+  raw result and report the problem without inventing an identity. Do not
+  collect, sort, or combine the complete result set inside the source package.
+  Individual request failures remain results; callers choose how to handle
+  them.
 - Process and validate streamed inputs incrementally. An input or job error can
   occur after earlier results have been handled; propagate it rather than
   presenting the batch as complete. Do not promise rollback of caller work.
@@ -232,13 +263,19 @@ results. Recheck that contract in the verification step before implementation.
 For example, one region's market-history update may submit about 14,000
 requests; callers must be able to handle results throughout that run.
 
+The no-collection rule above applies to `fetch_many`. The one-stop
+`universe_names` method is an explicit exception: it materializes the complete
+typed aggregate response, as required by its public contract.
+
 ## Proposed models
 
 These are proposed source-response models, not storage or business models.
-Each top-level response model represents one logical ESI request and its
-complete response, including a paginated response assembled by `eve-link`. It
-does not represent one row in that response. Use the `Response` suffix for
-these top-level models; use dataset-qualified names for nested models.
+Each top-level response model represents one logical source operation and its
+complete response, including a paginated response assembled by `eve-link`.
+`UniverseNamesResponse` is an aggregate exception: it represents one caller
+lookup across multiple internal ESI requests. A response model does not
+represent one row in its response data. Use the `Response` suffix for top-level
+models; use dataset-qualified names for nested models.
 
 The field inventory below uses the existing ESI models as a starting point.
 Verify field names, types, optionality and enum values against the selected ESI
@@ -255,13 +292,19 @@ compatibility.
   timestamps cause a typed conversion error; an absent expiry is not an error.
 - Each successful response model contains `metadata: ResponseMetadata`, its
   request-specific dataset identifiers, and its validated response data.
-  Preserve other source metadata through the correlated raw result rather than
-  inventing values.
+  Preserve source metadata through correlated raw results rather than
+  inventing values. For the aggregate `UniverseNamesResponse`, keep per-request
+  metadata internal and use the documented aggregate metadata rule.
 - `FetchSuccess[T]`: `value: T` and the correlated raw `EsiResult`.
-- `FetchFailure`: the correlated raw `EsiResult` and a typed request or
-  conversion error. Missing or malformed correlation remains explicit.
+- `FetchFailure`: the original raw `EsiResult` and a typed request or
+  conversion error. Preserve it if correlation is missing or malformed; expose
+  request identity only when it validates and report invalid correlation
+  explicitly without inventing an identity.
 - `FetchOutcome[T]`: the union `FetchSuccess[T] | FetchFailure` for streaming
   convenience operations. Job errors and cancellation are not outcomes.
+- The one-stop `universe_names` aggregate returns `UniverseNamesResponse`
+  directly on complete success. It raises a typed aggregate source error with
+  request or conversion failures if any internal request fails.
 
 ### Endpoint response models
 
@@ -281,11 +324,12 @@ responses.
 | `GetUniverseTypes`                         | `UniverseTypeIdsResponse`         | `type_ids: list[int]`                                                      |
 | `GetMarketsRegionIdTypes`                  | `RegionMarketTypeIdsResponse`     | `region_id: int`, `type_ids: list[int]`                                    |
 
-`UniverseNamesResponse` represents one request body, not the combined result of
-all name batches. Preserve the requested IDs from valid correlation data, even
-when the response omits an ID. If the required IDs cannot be recovered, report
-a correlation error. Each name batch retains its own receipt and expiry
-metadata, and batch failures remain separate outcomes.
+`UniverseNamesResponse` represents one complete logical name lookup across all
+internal request chunks. Preserve all requested IDs from valid correlation
+data, even when a response omits an ID. If required IDs cannot be recovered,
+report a correlation error. Merge names from every successful chunk. Do not
+expose per-chunk metadata or outcomes; summarize metadata as specified above
+and report any failed chunk through the typed aggregate source error.
 
 ### Nested response models
 
@@ -357,6 +401,8 @@ tested without running consumer workflows.
   submitting each request.
 - Keep operation-specific batching in this package. Preserve the correlation
   and outcome of each result in a batch; do not discard partial failures.
+- Keep universe-name request chunking private. Its one-stop method returns one
+  complete `UniverseNamesResponse`, not one response or outcome per chunk.
 - Define the selected schema's compatibility date once as
   `ESI_COMPATIBILITY_DATE` and apply it to every request. Do not expose a
   per-request or user-configurable compatibility-date override.
@@ -366,9 +412,10 @@ tested without running consumer workflows.
 - Use explicit, typed errors for invalid or incomplete response data. Keep
   transport/job failures distinct from response-validation failures.
 - Inspect the actual `eve-link` contract before implementing schema-change
-  reporting. Use response/schema metadata when `eve-link` exposes it. Otherwise
-  report typed model-validation failures as incompatibility diagnostics; do
-  not invent a parallel schema registry or duplicate `eve-link` machinery.
+  reporting. Use response/schema metadata when `eve-link` exposes it to
+  identify schema incompatibility. Otherwise report typed response-validation
+  errors without classifying them as schema incompatibility. Do not invent a
+  parallel schema registry or duplicate `eve-link` machinery.
 - Build the new `esi_source` package without compatibility exports, shims, or
   adapters for the old `esi` package. Do not edit that package,
   `fetch_esi`, application workflows, report code, CLI code, or their
@@ -381,6 +428,8 @@ Complete these steps in order. Keep each change focused, tested, and committed.
 
 ### 1. Verify the source contract
 
+- Before implementation, capture results from the full maintained test suite.
+  Record existing failures as the regression baseline.
 - Read the installed `pfmsoft-eve-link` request, job, result, error, and
   cancellation APIs.
 - Confirm which endpoint operations are required by the current source layer.
@@ -442,7 +491,7 @@ can process results incrementally without accumulating the complete result set.
   explicitly.
 - Validate the result type before reading response data.
 - Give model-validation failures enough endpoint and field context to diagnose
-  an ESI schema or payload change.
+  invalid payloads and investigate potential schema changes.
 - Define and test how multi-request operations combine or expose individual
   validated responses without losing failures.
 - Implement the one-stop operations using the request builders, raw execution,
@@ -463,8 +512,9 @@ Add focused tests in `tests/pfmsoft/eve_argus/esi_source/` for:
 - one-stop market-history streaming with successful records and individual
   request or conversion failures interleaved, preserving correlation and
   continuing after each individual failure;
-- a result handled before the batch completes, out-of-order results, lazy input,
-  empty input, and no source-level accumulation of the complete result set;
+- a result handled before the batch completes, out-of-order results, lazy
+  synchronous-generator input, empty input, and no source-level accumulation
+  of the complete result set;
 - a large simulated batch, including a slow consumer and backpressure, without
   live requests;
 - job cleanup on normal completion, early exit, consumer exception, and
@@ -472,8 +522,11 @@ Add focused tests in `tests/pfmsoft/eve_argus/esi_source/` for:
 - missing request correlation and missing receipt/expiry metadata;
 - malformed response data and useful validation errors;
 - language validation before submitting the affected request;
-- universe-name batching, correlation, empty input, and partial failures;
-- schema-change diagnostics supported by the observed `eve-link` contract.
+- universe-name one-stop aggregation across request-limit chunks, correlation,
+  aggregate metadata, empty-input rejection, and typed aggregate errors for
+  partial failures;
+- schema-incompatibility diagnostics only when supported by explicit
+  `eve-link` evidence; otherwise verify typed response-validation errors.
 
 Mock `EveLink` at the package boundary. Tests must not use live ESI, credentials,
 or network access. Document only the source package's public contract and
@@ -486,11 +539,11 @@ requiring application databases, CLI context, or report fixtures.
 
 - Run the focused `esi_source` package tests.
 - Run Ruff, formatting, and `ty` checks for the changed package and tests.
-- Capture the full maintained test-suite results before implementation. After
-  implementation, rerun the suite and confirm there are no new failures
-  compared with that baseline. Record unrelated baseline failures. Do not treat
-  failures as expected because of the new package API; consumer migrations
-  belong to the later integration plan.
+- Rerun the full maintained test suite and compare its results with the
+  pre-implementation baseline. Confirm there are no new failures. Record
+  unrelated baseline failures. Do not treat failures as expected because of
+  the new package API; consumer migrations belong to the later integration
+  plan.
 - Confirm the package imports through its public `esi_source` surface and
   performs successful mocked single-request and streaming request-to-model
   flows, both through the separate layers and through one-stop methods.
