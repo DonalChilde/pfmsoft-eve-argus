@@ -145,7 +145,8 @@ Candidate operations should cover:
   every requested pair;
 - read the current rolling 10-day summary for one region/type pair;
 - calculate other explicit, normalized date windows on demand without storing
-  them.
+  them;
+- explicitly prune eligible attempt records according to the retention policy.
 
 Bulk package APIs should accept ordinary typed IDs or keys. They must not
 require callers to generate ESI requests or provide an async request stream.
@@ -157,6 +158,61 @@ The package must not construct `EveLink`, read credentials, or accept ESI
 compatibility-date overrides. `esi_source` owns those policies. Preserve
 `received_at` and `expires_at` as UTC ISO datetime strings and use
 `Whenever.Instant` for time comparisons.
+
+## Check state
+
+Keep a current check record for each region/type pair, separate from daily
+history and summary rows. It must distinguish an unchecked pair from a
+successful empty response and from a failed request. The record should make
+the latest attempt visible without overwriting metadata for the last
+successful response.
+
+| Information                                    | Meaning                                                                                     |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `region_id`, `type_id`                         | The pair checked; together they identify the record.                                        |
+| Latest attempt outcome and time                | Whether the attempt succeeded or failed, and when it completed.                            |
+| Latest error message                           | Nullable text describing a failure; clear it after a successful attempt.                    |
+| Latest HTTP status                             | Nullable status code, when a response provides one.                                         |
+| Last successful `received_at` and `expires_at` | Source timestamps used to determine freshness; absent until the first accepted response.    |
+| Last successful record count                   | Number of daily records in the response; zero means ESI returned an empty list.             |
+
+With no check record, the pair has not been attempted. A failed first attempt
+has no last successful response. A successful response with a zero count is
+checked and empty; it is not the same as a timeout, validation error, or
+HTTP error. A later failed attempt must not erase the last
+successful response, its history, its summary, or its freshness metadata.
+Freshness is separate from the latest outcome: a successful empty response can
+be fresh or stale.
+
+Store an error message only when it is available and the attempt can be
+correlated with the pair. Keep the error useful to callers without storing
+credentials or sensitive request details. Do not treat a static-data pre-check
+skip as an ESI failure.
+
+A successful market-history response must include `expires_at`. Although
+`esi_source` permits a missing expiry, the market-history package treats it as
+an update error. Report the error and retain the prior successful response,
+history, summary, and freshness metadata. Do not invent an expiry or accept
+the response as immediately stale.
+
+Eve Link handles its supported retry scenarios. Eve Argus must report update
+errors to the caller rather than adding an automatic retry loop. The caller
+can request another update; a CLI user can rerun the command after reviewing
+the error. A retry of a failed pair must remain possible even when an earlier
+successful response is still fresh. Do not discard that earlier data.
+
+Eve Link caches successful requests, which can reduce the cost of rerunning
+a request set. Repeated 404 responses can still be costly and may require
+user action, such as correcting the requested IDs. Report the status and
+error message when available; do not silently retry or permanently suppress
+the pair. Do not assume that a 404 provides an expiry timestamp.
+
+Keep an attempt history for 30 days. An explicit maintenance operation may
+prune attempt records older than 30 days; reads must not prune them. Retain the
+latest attempt and last successful response metadata for each pair regardless
+of age. Retain attempts referenced by daily records for as long as those
+references exist. Pruning must not delete daily history or summaries. Revisit
+the 30-day period after measuring the volume of attempts.
 
 ## Persistence and consistency contract
 
@@ -171,29 +227,38 @@ Before defining the new schema, settle the following contracts:
 - Store one current rolling summary per region/type pair. Record its actual
   inclusive date window and the summary algorithm version. Replace the prior
   summary on every successful source update.
-- Define whether a response is an immutable source snapshot or whether the
-  database stores only the latest effective daily row plus response metadata.
-  If records remain latest-per-date, record which successful response last
-  supplied each row when that provenance is needed.
-- Define what happens to dates absent from a newly fetched response. Treat the
-  legacy merge behavior as evidence only; choose the new behavior after the
-  ESI response's replacement semantics are verified.
+- Give each attempt a database-generated ID. A successful response uses its
+  attempt's ID as its response identity. Keep response metadata and the
+  latest effective daily row for each date; do not require a complete
+  immutable snapshot of each response.
+- Merge each successful response into the stored daily history: insert new
+  dates and update matching dates with the returned values. Set each returned
+  row's provenance to that successful attempt, even if its values did not
+  change. Retain dates absent from the response and their existing provenance,
+  including when the response is empty. Do not infer that an omitted date was
+  deleted or corrected. Revisit this rule if ESI establishes that responses
+  replace an authoritative date range.
 - Treat ESI expiry and any Argus-specific expiry as distinct concepts. The
   current writer sets `argus_expires_at` equal to ESI `expires_at`; do not keep
   two fields unless Argus has a separate policy.
-- Verify whether integer cents preserve the required source precision. Do not
-  lose source precision merely because the current schema stores cents.
-- Define retention for response metadata and any superseded daily records.
-  Expiry controls refresh eligibility; it does not by itself authorize deleting
-  historical data.
+- Store daily prices as SQLite `REAL` values without first rounding to cents.
+  Preserve the Python float values provided by `esi_source` across the
+  database round trip. This does not guarantee preservation of the original
+  JSON number's exact decimal representation, because `esi_source` already
+  converts prices to floats.
+- Define retention for any superseded daily records and response metadata
+  beyond the check state and attempt-history policy above. Expiry controls
+  refresh eligibility; it does not by itself authorize deleting historical
+  data.
 
 Maintain a monotonic revision for each region/type pair. Advance it in the
 same transaction when the effective daily data changes, including corrections
-and deletions. Rebuild the materialized summary after every successful source
-update, even when the daily data is unchanged, because the source timestamp can
-move the rolling window. If a separate cache is added later, its key must
-include this data revision, the normalized date window, model/algorithm
-versions, and every other result-affecting option.
+and deletions. A change to a row's provenance alone does not advance the data
+revision. Rebuild the materialized summary after every successful source update,
+even when the daily data is unchanged, because the source timestamp can move the
+rolling window. If a separate cache is added later, its key must include this
+data revision, the normalized date window, model/algorithm versions, and every
+other result-affecting option.
 
 The new schema does not need to preserve the legacy tables or reader/writer
 contracts. Test it from a clean database. If eventual data migration is
@@ -205,12 +270,12 @@ coupling it to the isolated package.
 The service should check IDs against the static data source before it sends an
 ESI request. These queries belong to the public `ArgusSnapshot` API:
 
-| Query | Returns | Rule | This step |
-| --- | --- | --- | --- |
-| `market_type_ids(published=True)` | Set of type IDs | `market_group_id` is present | Add |
-| `type_names(type_ids=None, published=True, language=None)` | Names keyed by type ID | All types, or the requested IDs | Add |
-| `groups(published=True, language=None)` | Group records keyed by ID | All groups | Add filter |
-| `categories(published=True, language=None)` | Category records keyed by ID | All categories | Add filter |
+| Query                                                      | Returns                      | Rule                            | This step  |
+| ---------------------------------------------------------- | ---------------------------- | ------------------------------- | ---------- |
+| `market_type_ids(published=True)`                          | Set of type IDs              | `market_group_id` is present    | Add        |
+| `type_names(type_ids=None, published=True, language=None)` | Names keyed by type ID       | All types, or the requested IDs | Add        |
+| `groups(published=True, language=None)`                    | Group records keyed by ID    | All groups                      | Add filter |
+| `categories(published=True, language=None)`                | Category records keyed by ID | All categories                  | Add filter |
 
 **Status: completed.** The queries in this table are implemented and tested.
 `market_type_ids()` returns only IDs, so it has no language argument.
@@ -255,10 +320,26 @@ store the summary in the same transaction as the accepted response and daily
 history updates. Other requested windows may be calculated on demand but are
 not materialized in the first implementation.
 
+Before calling the snippet, check whether there are records to summarize. For
+an empty input, Eve Argus constructs a typed all-missing summary instead:
+`missing` is the number of dates in the window, price and volume fields are
+zero, and the order count is zero. Set `start` to the newest date and `end` to
+the oldest. Attach the same key, window, and source metadata as for other
+summaries. Do not change the externally maintained snippet for this case.
+Consumers must not interpret zero prices in an all-missing summary as observed
+prices.
+
+An empty ESI response does not remove previously stored daily rows. Generate
+the summary from the retained rows in the window, or use an all-missing
+summary if none are available. An empty response after one with data is
+unlikely because a typical response covers more than a year, but must still
+be handled.
+
 The package must document and test:
 
 - inclusive ISO-date windows and the requested order of returned records;
 - summary `start` as the newest requested date and `end` as the oldest;
+- daily price round trips without rounding to cents before calculation;
 - missing-day behavior and zero-volume behavior;
 - the snippet's two-decimal rounding;
 - how the package adds region, type, and source metadata to the summary;
@@ -270,9 +351,8 @@ Compare the existing package calculation with the maintained snippet before
 removing or replacing any implementation. The legacy schema's summary table is
 currently unused; the new package defines its own summary schema. A successful
 empty response must not become an update failure just because there are no
-records to summarize. Decide whether that state is represented by an absent
-summary or a typed all-missing summary before implementation. Do not add a
-separate cache in the first implementation slice.
+records to summarize. Do not add a separate cache in the first implementation
+slice.
 
 ## Implementation phases
 
@@ -280,8 +360,8 @@ separate cache in the first implementation slice.
 
 - Confirm the package API and module ownership under
   `pfmsoft.eve_argus.market_history_new`.
-- Confirm the single rolling 10-day materialized summary contract and decide
-  how to represent a successful response with no records in the window.
+- Confirm the single rolling 10-day materialized summary contract, including
+  the package-owned all-missing summary for an empty input.
 - Treat the observed ESI sample below as proof for the current market-history
   date rule: when a fresh response arrives after downtime, its newest date is
   the calendar day before that downtime.
@@ -294,8 +374,10 @@ separate cache in the first implementation slice.
   Also characterize freshness, empty-response, replacement, rounding, and
   error behavior. The legacy `first_possible_date()` implementation is not
   authoritative because it disagrees with the accepted date rule.
-- Decide response identity and daily-row provenance.
-- Decide expiry-field, price-precision, retention, and revision semantics.
+- Confirm response identity, daily-row provenance, and attempt retention
+  against the schema.
+- Confirm expiry-field, price-precision, retention, and revision semantics
+  against the schema.
 - Specify the new schema and database path without changing the legacy store.
 
 **Exit criterion:** the new package has a distinct module name, database path,
