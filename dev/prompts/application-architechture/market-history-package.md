@@ -2,9 +2,11 @@
 
 ## Status
 
-**Implemented in isolation.** The new package and its focused tests are in
-place. Do not update application, CLI, report, calculation, or other consumer
-code as part of this work. Consumer migration requires a separate plan.
+**Package implemented in isolation; CLI cutover planned, not implemented.**
+The new package and its focused tests are in place. The original package work
+did not migrate consumers. The separate
+[CLI cutover phase](#cli-cutover-phase) below records the next migration step;
+other consumers remain outside that phase.
 
 Validation completed:
 
@@ -761,4 +763,243 @@ result reconciliation, per-pair failures, and cancellation cleanup.
 - The new package contains no imports or compatibility shims for the previous
   market-history implementation.
 - No CLI, application, report, or calculation consumer is migrated by this
-  plan.
+  original isolated-package phase.
+
+## CLI cutover phase
+
+**Status: planning only.** This phase updates `fetch market-history` to use
+`market_history_new`. It is separate from the completed isolated-package work
+above. Do not implement it until the remaining decisions are resolved and
+implementation is requested.
+
+### Approved direction
+
+- Cut consumers over in steps. Breaking compatibility for other consumers is
+  acceptable; do not add dual writes or legacy compatibility adapters.
+- Start the new database empty at a separate path. Retain the legacy database
+  untouched. Do not migrate or delete its data. Existing consumers may continue
+  reading stale legacy data until their own cutover.
+- Use the new service's static validation for all pairs, including explicit
+  IDs. Regions must exist and types must be published market types.
+- Remove `--legacy-static` from `fetch market-history`. Use native Argus static
+  data only; do not fall back to the legacy static source. Other commands'
+  static-source options remain outside this phase.
+- Use ESI expiry only. Remove `--stale-after-days` and `-s`; do not reintroduce
+  the received-age gate or Argus-specific expiration overrides.
+- Delegate request concurrency, retries, rate-limit protections, and job cleanup
+  to Eve Link.
+  Remove Argus's `--workers`, `--failure-limit`, worker pool, and regional
+  failure-budget implementation. Ordinary failures no longer abort a region
+  after a fixed failure count; do not recreate that budget in Argus.
+- Keep regions sequential and deduplicate region/type requests. Do not run
+  concurrent service updates against the same database.
+- Use the ESI source's pinned compatibility date for history and active-type
+  discovery. Do not use the legacy configurable date for these operations.
+- Use Eve Link's progress API for fetch telemetry. Keep rendering in the CLI.
+
+### Resources and selection
+
+Update the thin adapter in
+[`cli/fetch/market_history.py`](../../../src/pfmsoft/eve_argus/cli/fetch/market_history.py)
+and its
+[`application workflow`](../../../src/pfmsoft/eve_argus/application/market_history.py).
+Retain selection modes, region ordering, market-group filters, and warnings
+unless a change is explicitly recorded.
+
+Open one native static snapshot for selection and service validation. Refactor
+[`market_history_selection.py`](../../../src/pfmsoft/eve_argus/application/market_history_selection.py)
+to accept that snapshot instead of independently opening and closing a
+potentially different generation. Close it after the command completes.
+
+Acquire Eve Link and `HistoryStore` with scoped resource ownership. Do not use
+the current `EveArgusResources` path, which initializes the legacy history
+schema. Add a dedicated resolved database path in
+[`settings.py`](../../../src/pfmsoft/eve_argus/settings.py); leave the legacy
+path unchanged.
+
+Add `EveArgusSettings.market_history_new_database: Path`, resolved to
+`<application-directory>/market-history-new-db.sqlite`. Do not add another
+user-editable path option for this phase. `HistoryStore` creates the database
+on first use and rejects incompatible existing files rather than overwriting
+them. Keep `market_history_database` and its legacy file unchanged.
+
+The temporary setting and filename match the new package's temporary name.
+Rename them together during later legacy cleanup, with an explicit path
+transition rather than silently abandoning the new database.
+
+### Verified Eve Link failure controls
+
+**Review completed against installed Eve Link 0.5.1.** Source inspection
+confirmed the following behavior; this is not a live ESI validation.
+
+- `max_in_flight` and `starts_per_minute` limit concurrency and request pacing.
+  There is no configurable failure-count budget that aborts a batch.
+- GET requests receive at most two eligible retries. Eligible cases include
+  transport errors and most HTTP 5xx responses. Rate-limit responses are not
+  retried immediately.
+- HTTP 420 and 429 responses produce correlated failures and persist cooldowns.
+  HTTP 420 uses the global error-limit scope; HTTP 429 uses the affected bucket
+  and, when available, the learned group. A rate-limit HTTP 520 response with
+  Monolith retry metadata also persists a cooldown.
+- A request affected by an active cooldown returns a failure without sending.
+  This does not automatically abort the regional batch. Capacity exhaustion
+  during reservation can instead wait until capacity becomes available.
+- Ordinary request failures yield individual results and processing continues.
+  A completed job can therefore contain failed requests.
+- Invocation-level failures deliver queued results before `job.results()`
+  raises `EveLinkJobError`. The new history service must retain its completed
+  outcomes and report unresolved pairs through `BatchUpdateError`.
+- `job.cancel()` waits for cleanup and preserves queued results for subsequent
+  consumption. Closing the job discards queued results. Normal execution must
+  consume the result stream before closing; do not claim discarded results
+  were stored during interruption.
+
+Removing `--failure-limit` intentionally removes the legacy regional abort
+threshold. Eve Link protects transport access; it does not replace that
+threshold with an equivalent failure budget. Argus must retain committed
+writes, report failures and unresolved pairs, and return nonzero on failure.
+Continue later regions after ordinary regional failures; user interruption
+stops the entire command after cleanup.
+
+### Progress integration
+
+The installed Eve Link API provides `EveLinkJob.progress`, a public immutable
+`ProgressSnapshot`. It includes logical request counts, cache hits, failures,
+cancellations, elapsed time, network attempts, rate-limit waits, and pagination
+counts. It is a sampled property, not an event subscription.
+
+The current
+[`EsiSource.fetch_many`](../../../src/pfmsoft/eve_argus/esi_source/source.py)
+hides the job and yields only its result iterator. Proposed integration:
+
+1. Add an optional typed progress callback to the ESI source. Propagate it
+   through regional history fetching and active-market-type discovery.
+2. Sample `job.progress` periodically while the job context is open. Send a
+   final snapshot on normal completion or failure. Stop and await the monitor
+   during cleanup, including interruption. Callback failures must propagate;
+   do not hide them or consume results in the monitor.
+3. Keep exactly one result consumer. Do not expose the raw Eve Link job to the
+   CLI or duplicate its scheduler counters.
+4. Add an optional per-result callback to `HistoryService`. Notify it after
+   each final `updated`, `fresh`, `invalid`, or `failed` outcome, including
+   validation and freshness outcomes that do not submit a request.
+5. Forward fetch snapshots and stored outcomes through the application layer
+   to the CLI. Keep Rich and console handling out of the source and service.
+
+### Callback contracts and cadence
+
+Use optional synchronous callbacks with these proposed type aliases:
+
+```python
+type ProgressReporter = Callable[[ProgressSnapshot], None]
+type UpdateReporter = Callable[[UpdateResult], None]
+```
+
+`ProgressSnapshot` is Eve Link's public model. `UpdateResult` is the new history
+package's model, not the legacy updater's result. Keep each alias with its owning
+layer; do not create a shared abstraction package.
+
+Add keyword-only `on_progress: ProgressReporter | None = None` to
+`EsiSource.fetch_many`, `fetch_raw`, `market_histories`, and `market_types`.
+Forward it through these operations without changing their return shapes.
+
+Extend the service entry points as follows:
+
+```python
+async def update(
+    self,
+    *,
+    key: HistoryKey,
+    on_progress: ProgressReporter | None = None,
+    on_result: UpdateReporter | None = None,
+) -> UpdateResult: ...
+
+async def update_region(
+    self,
+    *,
+    region_id: int,
+    type_ids: Collection[int],
+    on_progress: ProgressReporter | None = None,
+    on_result: UpdateReporter | None = None,
+) -> BatchUpdateReport: ...
+```
+
+Callbacks default to `None`, preserving existing callers. They must be quick
+and nonblocking. Callback exceptions must propagate and trigger cleanup; do
+not catch them as ESI, validation, or storage failures.
+
+Deliver `on_result` once for each final pair outcome. Record the outcome in the
+batch bookkeeping before notifying the observer. Emit `updated` only after
+the transaction commits. A reporting error must not change the committed
+outcome, create a failed attempt for that successful update, or retry its write.
+The application layer adds region and discovery/history phase context through
+its event adapter.
+
+Use a fixed 0.25-second source sampling interval. Emit an initial snapshot and
+a final snapshot. During interruption, finish job cleanup before capturing
+terminal progress and stopping and awaiting the monitor. Preserve the original
+failure if terminal reporting also fails; do not silently suppress either
+error. A monitor failure must promptly stop the operation, not remain unnoticed
+until the source finishes. Do not start a monitor when `on_progress` is `None`.
+
+Throttle routine plain CLI progress to approximately once every five seconds
+using a monotonic clock, plus final summaries. Keep individual errors immediate.
+Use internal constants for both intervals; do not add timing CLI options.
+
+Show fetch progress separately from Argus update outcomes:
+
+- Eve Link completion means a request has an outcome, not that Argus stored it.
+- An Eve Link cache hit is not an Argus freshness skip.
+- Eve Link failure counts do not include every Argus validation or storage
+  failure. A completed job may contain failed requests.
+- Use selected-pair counts for the update total. Support unknown fetch totals
+  for generator inputs; do not invent a percentage before the total is known.
+- Optionally show page collection and verification during active discovery.
+
+Preserve `--progress auto|live|plain` and `--quiet`. Replace worker-count-based
+plain messages with periodic, throttled progress messages. Suppress monitoring
+when no progress observer is needed. Keep errors and warnings visible under
+`--quiet`; report individual failures when processed, not only after the batch.
+
+Use final Argus outcomes and `BatchUpdateError` to report committed results and
+unresolved pairs. Do not infer success from Eve Link's job state or relabel
+unresolved pairs as cancelled or never started without supporting evidence.
+Return nonzero on discovery, update, or batch failure. User interruption must
+stop later regions and finish resource cleanup.
+
+### Planning decisions completed
+
+The static-source decision, Eve Link failure-control review, callback contracts,
+monitoring cadence, and independent database path are recorded. Review this
+cutover phase before implementation; application code remains unchanged.
+
+### Implementation order and validation
+
+1. Review the completed cutover plan and resolve any findings.
+2. Add typed source progress observation and focused lifecycle tests.
+3. Add service outcome reporting without changing persistence or update gates.
+4. Add the independent database setting and shared static-snapshot lifecycle.
+5. Switch active discovery and history acquisition to `EsiSource`, then adapt
+   the application workflow and CLI output.
+6. Update rendered help, README examples, and maintained tests. Do not rewrite
+   the completed package validation record above as cutover validation.
+
+Test progress during a delayed response, unknown totals, cached responses,
+pagination, and terminal errors. Test observer failures and cancellation cleanup
+without a second result consumer or a leaked monitor. Verify that fetch
+completion never advances the stored-success count.
+Test callback ordering, prompt propagation of monitor failures, and successful
+writes remaining committed without a retry or failed attempt when reporting
+raises. Verify source sampling and plain-output throttling with a controlled
+clock, including initial and final notifications and no monitor in quiet runs.
+
+Test empty successful histories, fresh skips, invalid explicit IDs, partial
+batch failures, sequential regions, and error visibility under `--quiet`.
+Verify ordinary failures do not trigger a failure-count abort, cooldown failures
+remain visible, and invocation errors retain completed outcomes while reporting
+unresolved pairs. Test cancellation without treating discarded queued results
+as committed writes.
+Verify the new database is initialized independently and the legacy file stays
+unchanged. Confirm removed options fail clearly and the supported progress modes
+still render correctly. Mock external services and run focused tests, lint,
+format, and type checks before recording this phase as implemented.
