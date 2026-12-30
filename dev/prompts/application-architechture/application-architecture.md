@@ -32,6 +32,14 @@ results.
 The ESI package therefore reports typed response-validation errors but does
 not claim to detect or report runtime schema changes.
 
+## Market-history package plan
+
+The [market-history package plan](./market-history-package.md) defines an
+isolated package architecture slice. It permits the new package to use
+`esi_source` and the native static package where needed. The new package uses
+the temporary `market_history_new` namespace and an independent schema;
+legacy implementations and consumers remain unchanged during this work.
+
 ## Proposed areas of responsibility
 
 The proposed structure treats each area below as a Python package or
