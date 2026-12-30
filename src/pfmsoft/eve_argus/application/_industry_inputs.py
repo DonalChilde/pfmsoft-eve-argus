@@ -280,12 +280,12 @@ def read_inputs(
             stack.callback(history.close)
             history.execute("PRAGMA query_only = ON")
         if argus is not None:
-            types = argus.types()
-            groups = argus.groups()
-            categories = argus.categories()
+            types = argus.types(published=None)
+            groups = argus.groups(published=None)
+            categories = argus.categories(published=None)
             market_groups = argus.market_group_paths()
-            english_types = argus.types(language="en")
-            english_groups = argus.groups(language="en")
+            english_types = argus.types(published=None, language="en")
+            english_groups = argus.groups(published=None, language="en")
             english_market_groups = argus.market_group_paths(language="en")
             raw_bps = list(argus.blueprints().items())
             systems = {

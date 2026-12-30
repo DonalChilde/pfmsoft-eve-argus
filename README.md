@@ -48,7 +48,10 @@ The new static package provides `open_static_snapshot(settings)` in
 database without creating files or taking dynamic-database write locks.
 The captured generation ID, release ID and database path cannot be changed.
 Single-record reads raise `LookupError` when no record exists. Collection reads
-return dictionaries keyed by record ID. `types(published=True)` filters in SQL;
+return dictionaries keyed by record ID. `types()`, `groups()` and `categories()`
+return only published records by default. Pass `published=None` to include every
+record, or `published=False` to read unpublished ones. Pass `published=None` to
+follow an ID from another record, which may refer to an unpublished one.
 `published_type_ids()`, `market_type_ids()` and `market_group_type_ids()` return
 sets of IDs without loading complete records.
 `groups()`, `categories()` and `meta_groups()` return localized source records

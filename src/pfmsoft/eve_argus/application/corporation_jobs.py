@@ -92,7 +92,7 @@ def prepare_corporation_jobs(
         )
         if argus is not None:
             market_groups = argus.market_group_paths()
-            types = argus.types()
+            types = argus.types(published=None)
             activities = argus.industry_activities()
         else:
             from pfmsoft.eve_argus.application._legacy_industry_inputs import (

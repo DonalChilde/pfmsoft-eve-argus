@@ -197,7 +197,7 @@ class ArgusSnapshot:
         return _compare_schemas(candidate, baseline=retained, datasets=datasets)
 
     def categories(
-        self, *, published: bool | None = None, language: Language | None = None
+        self, *, published: bool | None = True, language: Language | None = None
     ) -> dict[int, CategoryRecord]:
         """Read localized categories keyed by their source IDs.
 
@@ -339,7 +339,7 @@ class ArgusSnapshot:
         }
 
     def groups(
-        self, *, published: bool | None = None, language: Language | None = None
+        self, *, published: bool | None = True, language: Language | None = None
     ) -> dict[int, GroupRecord]:
         """Read localized inventory groups keyed by their source IDs.
 
@@ -500,9 +500,15 @@ class ArgusSnapshot:
         return _type_record(row)
 
     def types(
-        self, *, published: bool | None = None, language: Language | None = None
+        self, *, published: bool | None = True, language: Language | None = None
     ) -> dict[int, TypeRecord]:
-        """Read ID-keyed records, filtering publication in SQL when requested."""
+        """Read localized types keyed by their source IDs.
+
+        Args:
+            published: Publication flag to match, or None for every type.
+                Types without a flag are returned only for None.
+            language: Language override, or None for the captured language.
+        """
         selected = self._resolve_language(language)
         _check_published(published)
         condition = "" if published is None else "WHERE t.published=?"

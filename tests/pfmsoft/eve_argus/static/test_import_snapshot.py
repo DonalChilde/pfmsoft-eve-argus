@@ -239,13 +239,13 @@ def test_imports_linked_type_datasets_and_localized_fields(tmp_path: Path) -> No
     )
     result = import_release(settings, source=source)
     with open_static_snapshot(settings) as snapshot:
-        category = snapshot.categories(language="de")[3]
+        category = snapshot.categories(published=None, language="de")[3]
         assert (category.name, category.icon_id, category.published) == (
             "Schiffe",
             99,
             False,
         )
-        group = snapshot.groups()[1]
+        group = snapshot.groups(published=None)[1]
         assert (group.category_id, group.anchorable, group.anchored) == (3, False, True)
         assert (group.fittable_non_singleton, group.use_base_price, group.icon_id) == (
             False,
@@ -261,7 +261,7 @@ def test_imports_linked_type_datasets_and_localized_fields(tmp_path: Path) -> No
         )
         assert meta.color is not None
         assert (meta.color.r, meta.color.g, meta.color.b) == (0.1, 0.2, 0.3)
-        assert snapshot.type(34).group_id in snapshot.groups()
+        assert snapshot.type(34).group_id in snapshot.groups(published=None)
     assert import_report(settings, import_id=result.import_id).dataset_counts == {
         "marketGroups": 2,
         "types": 4,
@@ -713,9 +713,9 @@ def test_import_localization_publication_and_report(
         assert snapshot.type(36).name == "Undefined"
         assert snapshot.type(34).volume == 0.01
         assert snapshot.type(36).published is None
-        assert tuple(snapshot.types(published=True)) == (34, 37)
+        assert tuple(snapshot.types()) == (34, 37)
         assert tuple(snapshot.types(published=False)) == (35,)
-        assert len(snapshot.types()) == 4
+        assert len(snapshot.types(published=None)) == 4
         assert snapshot.published_type_ids() == {34, 37}
         assert (
             snapshot.market_group(20, language="de").description == "Ship descriptions"

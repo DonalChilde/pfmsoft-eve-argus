@@ -76,7 +76,7 @@ def collect_planetary_operations(
         )
         if argus_static:
             argus = stack.enter_context(open_static_snapshot(settings))
-            types = argus.types()
+            types = argus.types(published=None)
             group_ids = {
                 record.market_group_id
                 for record in types.values()

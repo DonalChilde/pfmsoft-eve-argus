@@ -106,7 +106,7 @@ def collect_hub_trade_reports(
                 HubTradesPrepared(snapshots=tuple(snapshots), generated_at=timestamp)
             )
         if argus is not None:
-            types = argus.types()
+            types = argus.types(published=None)
         else:
             from pfmsoft.eve_argus.application._legacy_types import legacy_types
 

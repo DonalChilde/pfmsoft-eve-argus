@@ -86,7 +86,7 @@ def prepare_corporation_blueprints(
             dynamic, response_metadata_id=latest.response_metadata_id
         )
         if argus is not None:
-            types = argus.types()
+            types = argus.types(published=None)
             market_groups = argus.market_group_paths()
         else:
             from pfmsoft.eve_argus.application._legacy_types import legacy_types_by_key

@@ -257,7 +257,7 @@ def collect_regional_price_summaries(
         if on_event is not None:
             on_event(PriceSummariesPrepared(sources=sources))
         if argus is not None:
-            types = argus.types()
+            types = argus.types(published=None)
             group_ids = {
                 record.market_group_id
                 for record in types.values()

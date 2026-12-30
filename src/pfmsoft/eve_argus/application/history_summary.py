@@ -146,7 +146,7 @@ def collect_history_summaries(
                     f"Unknown or invalid region ID {region_id}."
                 )
         if argus is not None:
-            types = argus.types()
+            types = argus.types(published=None)
             group_ids = {
                 record.market_group_id
                 for record in types.values()

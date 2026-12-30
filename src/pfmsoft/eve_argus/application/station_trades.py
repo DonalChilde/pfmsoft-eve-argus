@@ -167,7 +167,7 @@ def collect_station_trade_reports(
                 StationTradesHistoryUnavailable(path=settings.market_history_database)
             )
         if argus is not None:
-            types = argus.types()
+            types = argus.types(published=None)
         else:
             from pfmsoft.eve_argus.application._legacy_types import legacy_types
 

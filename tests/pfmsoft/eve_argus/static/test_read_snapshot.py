@@ -72,8 +72,8 @@ def test_keyed_records_filters_and_missing_records(settings: EveArgusSettings) -
     with open_static_snapshot(settings) as snapshot:
         assert snapshot.generation_id == "fixture"
         assert snapshot.release_id == "source"
-        assert tuple(snapshot.types()) == (34, 35, 36)
-        assert tuple(snapshot.types(published=True)) == (34,)
+        assert tuple(snapshot.types()) == (34,)
+        assert tuple(snapshot.types(published=None)) == (34, 35, 36)
         assert tuple(snapshot.types(published=False)) == (35,)
         assert snapshot.published_type_ids() == {34}
         assert snapshot.type(34).volume == 0.01
@@ -138,7 +138,7 @@ def test_type_names_selects_ids_publication_and_language(
 def test_group_and_category_publication_filters(
     settings: EveArgusSettings, query: str
 ) -> None:
-    """Filter on request while keeping every record by default."""
+    """Keep only published records unless another filter is requested."""
     release = StaticSettings.from_application(settings).releases / "fixture.sqlite"
     with open_database(release, read_only=False) as connection:
         connection.execute("INSERT INTO categories VALUES (2, NULL, 0)")
@@ -159,8 +159,8 @@ def test_group_and_category_publication_filters(
     }[query]
     with open_static_snapshot(settings) as snapshot:
         read = getattr(snapshot, query)
-        assert tuple(read()) == every
-        assert tuple(read(published=True)) == published
+        assert tuple(read()) == published
+        assert tuple(read(published=None)) == every
         assert tuple(read(published=False)) == unpublished
         with pytest.raises(ValueError, match="published"):
             read(published=1)
@@ -533,7 +533,7 @@ def test_missing_group_translation_is_not_hidden(
             elif operation == "groups":
                 snapshot.market_groups()
             else:
-                snapshot.groups()
+                snapshot.groups(published=None)
 
 
 def test_version_one_requires_import_when_datasets_are_missing(

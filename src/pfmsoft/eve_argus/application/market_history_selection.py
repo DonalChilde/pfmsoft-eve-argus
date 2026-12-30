@@ -258,7 +258,7 @@ def _prepare_argus_selection(
     with open_static_snapshot(settings) as snapshot:
         regions: dict[int, RegionRecord] = dict(snapshot.regions())
         _validate_regions(request, regions)
-        types: dict[int, TypeRecord] = dict(snapshot.types())
+        types: dict[int, TypeRecord] = dict(snapshot.types(published=None))
         if request.mode is SelectionMode.VALIDATED:
             validate_market_type_ids(request.type_ids, types=types)
         selected_ids = set(request.type_ids)

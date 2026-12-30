@@ -174,8 +174,8 @@ def _argus_rows(
     types = snapshot.types(
         published=None if include_unpublished else True, language=language
     )
-    groups = snapshot.groups(language=language)
-    categories = snapshot.categories(language=language)
+    groups = snapshot.groups(published=None, language=language)
+    categories = snapshot.categories(published=None, language=language)
     meta_groups = snapshot.meta_groups(language=language)
     market_groups = snapshot.market_groups(language=language)
     group_ids = {

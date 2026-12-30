@@ -209,13 +209,13 @@ ESI request. These queries belong to the public `ArgusSnapshot` API:
 | --- | --- | --- | --- |
 | `market_type_ids(published=True)` | Set of type IDs | `market_group_id` is present | Add |
 | `type_names(type_ids=None, published=True, language=None)` | Names keyed by type ID | All types, or the requested IDs | Add |
-| `groups(published=None, language=None)` | Group records keyed by ID | All groups | Add filter |
-| `categories(published=None, language=None)` | Category records keyed by ID | All categories | Add filter |
+| `groups(published=True, language=None)` | Group records keyed by ID | All groups | Add filter |
+| `categories(published=True, language=None)` | Category records keyed by ID | All categories | Add filter |
 
 **Status: completed.** The queries in this table are implemented and tested.
 `market_type_ids()` returns only IDs, so it has no language argument.
 
-`published_type_ids()` and `types(published=None, language=None)` already
+`published_type_ids()` and `types(published=True, language=None)` already
 existed. Queries that return type IDs, including `market_group_type_ids()` and
 `market_group_memberships()`, use sets. Code that writes output sorts the IDs.
 
@@ -225,24 +225,18 @@ The `published` filter has these values:
 - `False` returns only records where `published` is false.
 - `None` applies no publication filter.
 
-New queries default to `True`. Existing queries keep `None`, so current
-consumers see no change. Records with no `published` value appear only with
-`None`. `type_names()` omits IDs that are unknown or excluded by the filter.
+These queries default to `True`. Records with no `published` value appear only
+with `None`. `type_names()` omits IDs that are unknown or excluded by the filter.
 
-### Later step: change existing defaults
+### Publication defaults
 
-After the queries above are added, change `types()`, `groups()`, and
-`categories()` to default to `True`. Current callers will then receive only
-published records.
+**Status: completed.** `types()`, `groups()`, and `categories()` now default to
+`True`.
 
-Before changing the defaults:
-
-- Check callers that look up a referenced ID, such as blueprint materials or a
-  type's group. A published record may refer to an unpublished one.
-- Keep `--include-unpublished` working in
-  [type export](../../../src/pfmsoft/eve_argus/cli/export/types.py). It must pass
-  `published=None` to `types()`, `groups()`, and `categories()`.
-- Update tests that expect all records by default.
+Callers that look up a referenced ID pass `published=None`, because a record may
+refer to an unpublished one. The application commands and
+[type export](../../../src/pfmsoft/eve_argus/cli/export/types.py) do this, so
+their output is unchanged.
 
 The region pre-check is not yet defined. ESI errors must still be handled,
 because static data can be older than the game.

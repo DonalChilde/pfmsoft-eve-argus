@@ -160,7 +160,7 @@ def collect_scrapmetal_reports(
                 ScrapmetalHistoryUnavailable(path=settings.market_history_database)
             )
         if argus is not None:
-            types = argus.types()
+            types = argus.types(published=None)
             type_materials = argus.type_materials()
             group_ids = {
                 record.market_group_id
