@@ -10,21 +10,35 @@ commands and remaining work. Read that handoff before continuing static-data
 development. Its approved decisions take precedence over provisional static
 designs below.
 
-The Argus-owned importer, catalog, read APIs, offline CLI, schema preflight,
-tenant guards and public package surface are implemented. Market-group export
-has an explicit Argus-only migration path; most other callers remain on the
-legacy snapshot.
+The native static package implements direct manifest-linked imports, schema
+checks, generation publication, typed snapshots and reads for its currently
+supported datasets. Market paths and published type memberships are stored or
+queried from the Argus release. This is not yet a breaking caller cutover:
+some datasets, consumers and legacy lifecycle paths remain. The handoff above
+tracks completed work and the remaining migration.
 
-Next, add groups, categories and meta groups, then migrate types export.
-Regions and solar systems for price reports follow as a separate slice.
-Recovery, retention and removal of the legacy snapshot remain pending.
+## ESI source package progress
+
+The standalone `esi_source` package is implemented and tested in isolation. It
+provides typed request builders, raw and streaming fetch methods, typed
+response conversion and a one-stop universe-name aggregate. It pins
+`ESI_COMPATIBILITY_DATE` to `2026-11-19`. Consumer workflows have not yet
+migrated to this package; create and review the separate integration plan
+before starting that work. See the
+[ESI source plan](./esi-source-package.md) for its contract and validation
+results.
+
+`eve-link` does not expose response schema metadata for these fetch results.
+The ESI package therefore reports typed response-validation errors but does
+not claim to detect or report runtime schema changes.
 
 ## Proposed areas of responsibility
 
 The proposed structure treats each area below as a Python package or
-capability with a small project-internal public surface. These names are
-working names; a final refactor may retain established package names where
-renaming would add churn without improving boundaries.
+capability with a small project-internal public surface. The `static` and
+`esi_source` packages now provide concrete source boundaries; names for the
+other areas remain working names. A final refactor may retain established
+package names where renaming would add churn without improving boundaries.
 
 An area owns the behavior named below, but it does not necessarily own a
 separate physical database. Package boundaries express domain and API
@@ -36,12 +50,14 @@ ownership clear. Do not split code only to match a package-name pattern.
 
 ### Static data
 
-Owns Argus's supported view of EVE static data and hides `eve-sd` internals
-from other Argus capabilities.
+Owns Argus's supported view of EVE static data and hides source and legacy
+static-data internals from other Argus capabilities. The native `static`
+package now implements the import, publication and typed-read boundary for its
+supported datasets; full caller migration remains in progress.
 
 Responsibilities:
 
-- expose a narrow lifecycle facade for the embedded `eve-sd` downloader;
+- expose a narrow lifecycle facade for manifest-linked SDE sources;
 - read or stage only the datasets supported by Argus;
 - compare supported schema expectations with a candidate release before
   import or publication;
@@ -55,21 +71,11 @@ Responsibilities:
 - return localized values through an explicit query language rather than
   silently discarding available translations.
 
-Its supported operations are provisionally:
-
-- `read_source_records`: return unaltered records from a pinned `eve-sd`
-  source;
-- `validate_release_schema`: compare required schemas and report compatible,
-  changed and unsupported datasets;
-- `import_release`: validate and stage the supported subset;
-- `derive_release_data`: calculate known relationships from one validated
-  static release;
-- `publish_release`: activate the verified Argus view and its derived state;
-- `open_snapshot`: provide release-pinned typed reads;
-- `records`/`record`: query the active or requested release through Argus
-  models.
-- `derived_records`/`derived_record`: query precomputed static relationships
-  through typed models.
+The public `static` package now exposes direct source/download, schema
+preflight, import, generation lifecycle, validation/recovery, and
+release-pinned snapshot operations. Snapshots return Argus models and include
+market-path and published-type access. See the static-data plan for the exact
+public API and the remaining caller migration.
 
 Store the full localized source values in the mirror when localization is
 available. Argus-facing models may expose a selected language and preserve a
@@ -79,19 +85,19 @@ be benchmarked for conversion, query ergonomics, serialization and cache use
 before selecting one representation; one type style is not required for every
 static record.
 
-Schema ownership remains provisional. The copied schema contract should be a
-small versioned set of the fields and constraints Argus actually depends on.
-If `eve-sd` exposes a general compatibility report, move that implementation
-there rather than duplicate it, while Argus retains its supported-dataset
-policy.
+Schema compatibility is implemented by the Argus static package. It retains
+official dataset schemas and checks the supported schemas before importing or
+publishing a release. Source and active-release preflight are available; the
+static-data plan documents the current changelog and remote-preflight limits.
 
-Importing a new static-data release must create a new database.
-Retain the previous database as a fallback. Publish the new database only
-after validation and publication checks succeed.
+Each imported static-data generation uses its own database. Keep the active
+generation usable until a candidate passes validation and publication checks.
+Retain verified generations for explicit rollback; do not use an unchecked
+read-through fallback to Eve-SD or a legacy snapshot.
 
 Argus models must support the complete record for each supported static
 dataset. Preserve the full source record rather than copying only fields that
-are needed today. Compare Eve-SD schemas for each dataset with the current
+are needed today. Compare upstream SDE schemas for each dataset with the current
 Argus record model to detect schema changes before importing or publishing a
 release.
 
@@ -102,9 +108,10 @@ convenience query over `types.published`, not a separate materialized dataset.
 Consumers can use those IDs to filter other records.
 
 These values are static-derived data, not disposable market-calculation
-caches. Store them with the static release when the package owns an Argus
-static mirror. Otherwise, publish them only through a release-consistent
-derived-data layer over the pinned Eve-SD snapshot.
+caches. Store and query them with the Argus static release. The native
+market-path API does not use a separate derived-data cache; the remaining
+market-group cache belongs to the obsolete legacy workflow and is scheduled
+for removal.
 
 Do not repeat the same derivation in reports or other consumers. Consumers
 must use the static-data package and snapshot API for known static
@@ -113,32 +120,29 @@ relationships.
 ### ESI source
 
 Owns acquisition and conversion of EVE ESI responses through `eve-link`. It
-does not own durable persistence.
+does not own durable persistence. The standalone `esi_source` package now
+implements this boundary; consumer integration remains separate.
 
 Responsibilities:
 
-- construct and submit typed `eve-link` requests;
-- expose request batches, pagination and cancellation through a small Argus
-  source interface;
-- validate external response data and convert it to Argus ESI/domain models;
-- preserve response receipt, expiry and correlation metadata;
-- report schema compatibility changes before treating a changed response as
-  ordinary data;
-- return explicit success/failure results without writing to an Argus store.
+- build typed `EsiRequest` values using one pinned compatibility date;
+- execute requests through an injected `EveLink` and preserve raw results,
+  correlation and receipt/expiry metadata;
+- stream batch results and expose endpoint-specific one-stop operations;
+- validate successful response data with msgspec and return typed Argus
+  response models;
+- report request, correlation and response-validation failures explicitly,
+  without persisting data.
 
-Its supported operations are provisionally:
-
-- `fetch_raw`: submit a request and return the unmodified/validated `eve-link`
-  result;
-- `validate_response_schema`: compare the expected and received schema when
-  that information is available;
-- `fetch`: convert a successful raw result to Argus models.
+The implemented API includes `requests.*`, `EsiSource.fetch_raw`,
+`EsiSource.fetch_many`, endpoint convenience methods and `responses.*`.
+Universe-name request chunking is private to its one-stop aggregate.
 
 Common wire/provenance types belong here. Dataset-specific domain types should
 move to the owning capability when they carry business semantics. Schema
-comparison machinery belongs in `eve-link` if it is generally useful to other
-family applications; Argus should otherwise keep only its expectation and
-compatibility policy.
+comparison machinery belongs in `eve-link` if it becomes generally useful to
+other family applications. For now, Argus pins one schema compatibility date
+and updates its models when that date changes.
 
 ### Market history
 
@@ -261,7 +265,7 @@ The existing and planned code also requires these boundaries:
 | Area               | Supported callers may use                                                              | Area owns                                                              | Must not depend on                                                |
 | ------------------ | -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- | ----------------------------------------------------------------- |
 | Static data        | sync/import/publish, schema report, pinned snapshot, typed records and derived lookups | Eve-Argus static database, release consistency and source contract | report rendering, CLI, raw `eve-sd` internals escaping the facade |
-| ESI source         | typed request construction, raw result, converted fetch result, schema report          | `eve-link` acquisition and response conversion                         | durable Argus storage, report formatting                          |
+| ESI source         | typed requests, raw/streamed results, converted responses                              | `eve-link` execution and Argus response conversion                     | durable Argus storage, schema reports, report formatting          |
 | Market history     | store response, latest/scoped records, source revision, history summary                | history schema, retention, backfills and calculations                  | ESI execution, report files                                       |
 | Market orders      | store response, latest/scoped orders, source revision, order summary                   | order schema, replacement, retention and calculations                  | ESI execution, report files                                       |
 | Characters         | latest/scoped character snapshots and queries                                          | character datasets, revisions and validation                           | credentials/tokens, corporation-owned policy                      |
@@ -336,12 +340,14 @@ steps, then follow one clear path into the implementation.
 - `EveArgusResources` is the entered async resource owner for fetch operations.
 - Report collectors generally open their own scoped static and data-store
   resources and return typed reports.
-- `StaticSnapshot` is a release-pinned static-data boundary.
-- Derived market-group values may use an Argus-owned cache root with a named
-  `diskcache-oxide` child cache for fast reads. The static-data package owns
-  derivation, release identity and the typed result. The cache is an
-  optimization, not the authority for known static relationships.
-- Market-history and market-order summary caching are not implemented.
+- `ArgusSnapshot` is the native release-pinned static-data boundary.
+  `StaticSnapshot` and its cache-backed market-group reads are transitional
+  legacy paths scheduled for removal.
+- Native market paths are derived during import and queried from the static
+  release. Do not add a separate cache for them.
+- Market-history and market-order summary-generation snippets are maintained
+  in the snippets package for use during refactoring. Summary caching is not
+  implemented.
 - `market_orders_database` is configured, but current market-order records are
   stored with other dynamic ESI data in `argus_dynamic_database`. The
   architecture plan must resolve whether that split remains accidental or
@@ -357,7 +363,7 @@ class per box.
 
 ```text
 Acquisition and publication:
-  eve-link / ESI       eve-sd / static source
+  eve-link / ESI       manifest-linked SDE source
           \                    /
     source validation and release lifecycle
                      |
@@ -392,17 +398,16 @@ renderer, report file or HTTP adapter.
 
 Argus has two major external source paths:
 
-#### Static reference data through `eve-sd`
+#### Static reference data through the native SDE source
 
-- `eve-sd` owns acquisition, tenant binding, release storage, rollback and
-  retained-release integrity for static EVE data.
-- Argus consumes release-pinned reads through an explicit static snapshot
-  boundary.
-- Argus owns static release lifecycle coordination where Argus-specific
-  derived state must remain consistent.
-- Argus must not copy the full static dataset merely to offer a more convenient
-  query API. A copy requires demonstrated query, transaction or ownership
-  requirements.
+- The native static package obtains supported SDE schemas and datasets
+  directly from one release manifest; it does not read or require an Eve-SD
+  database for these imports.
+- Argus imports supported records into its own release databases and owns
+  publication, pinned reads, derived market paths and rollback.
+- The downloaded official SDE data remains the upstream source. Transitional
+  Eve-SD snapshot adapters remain only for callers that have not completed
+  migration.
 
 #### Dynamic ESI data through `eve-link`
 
@@ -435,10 +440,11 @@ lifecycle.
 ### 2. Authoritative storage
 
 Authoritative data is the stored evidence from which correct consumers can be
-rebuilt. There are two authoritative owners:
+rebuilt. There are two authoritative Argus owners:
 
-- **`eve-sd` authoritative store:** its retained release snapshots and related
-  static content.
+- **Argus static store:** supported SDE records imported into immutable
+  Eve-Argus release databases. The official SDE release remains the upstream
+  source, not the read store for native Argus consumers.
 - **Argus ESI stores:** validated, source-identified ESI records persisted in
   Argus-owned SQLite databases.
 
@@ -500,8 +506,9 @@ package and must be included in the release import and publication lifecycle.
 Market paths are an example. Published type IDs are a convenience query over
 the stored `types.published` field, not persisted derived state.
 
-A cache may optimize access to these persisted derived values. It must not
-become the only copy or the authority for source relationships.
+For native market paths, query the persisted release data directly; do not add
+a separate derived-data cache. The existing cache is limited to the obsolete
+legacy workflow and will be removed during caller migration.
 
 ### 4. Consumers
 
@@ -537,10 +544,11 @@ File output remains an adapter concern; reusable report preparation does not.
 
 ## Eve-Argus static database
 
-Eve Argus must import supported Eve-SD static data into an Eve-Argus static
-database.
+The native static package imports supported SDE datasets into Eve-Argus
+release databases and exposes typed, release-pinned snapshots. Caller
+migration and legacy-path removal are still in progress.
 
-The implementation plan is
+The implementation plan and current migration status are recorded in
 [`eve-argus-static-data.md`](eve-argus-static-data.md).
 
 The static import trusts official EVE Online records and does not perform full
@@ -554,17 +562,18 @@ the CLI. Update this application metadata with the supported schema baseline
 when model support changes. Use build-number schema changelog entries to help
 identify changes, without replacing the schema comparison gate.
 
-Provide an independent CLI schema preflight. Scan the changelog first, compare
-affected schemas and report changes without importing or publishing data.
-The operation must work before database initialization. Missing or incomplete
-changelog coverage requires direct comparison of supported schemas.
+An independent schema preflight is implemented and can run without importing
+or publishing data. It compares supported schemas against the packaged
+baseline. The static-data plan records which local and remote preflight paths
+use changelog checks and which compare all supported schemas directly.
 
-Eve-SD remains the release downloader and provider of retained upstream
-snapshots. Eve Argus owns the imported data and its contracts.
+The native import obtains SDE assets through direct manifest-linked downloads.
+Eve Argus owns the imported data and its contracts; the legacy Eve-SD database
+path is not the native source or read boundary.
 
 The static database must contain:
 
-- supported Eve-SD source records after conversion;
+- supported SDE source records after conversion;
 - Eve-Argus typed static models;
 - localized source values;
 - complete market paths;
@@ -582,25 +591,27 @@ values for each supported language using the requested translation, then
 English, then `"Undefined"`. Log fallbacks during import and return the
 prepared strings at query time.
 
-The Eve-Argus static database is authoritative for ordinary Eve Argus reads.
-Eve-SD remains the upstream source for download, rollback and re-import.
-Normal reads must not fall through to Eve-SD database internals.
+The Eve-Argus static database is authoritative for ordinary Argus reads.
+Official SDE releases remain the upstream source. Argus downloads supported
+assets directly and owns local generation rollback and re-import. Normal reads
+must not fall through to Eve-SD database internals.
 
 ### Static import lifecycle
 
-The import lifecycle must be:
+The implemented import lifecycle is:
 
-1. `eve-sd` downloads and retains a validated upstream release.
-2. Argus selects only its supported datasets and release metadata.
-3. Argus validates and imports them into a staged mirror schema.
-4. Argus derives affected indexes and materialized datasets in the same staged
+1. Argus reads one SDE release manifest and downloads supported schemas and
+   datasets into a temporary source.
+2. Argus checks supported schemas against its baseline and converts the
+   selected records into a new staged generation.
+3. Argus derives affected indexes and materialized datasets in the same staged
    publication boundary.
-5. Argus verifies source revision, tenant, supported model versions and
+4. Argus verifies source revision, tenant, supported model versions and
    derivation versions.
-6. Argus atomically activates the mirror release.
-7. Readers use only the active Eve-Argus static snapshot until a later
+5. Argus atomically activates the new release.
+6. Readers use only the active Eve-Argus static snapshot until a later
    publication.
-8. Rollback activates a retained, verified Eve-Argus static database.
+7. Rollback activates a retained, verified Eve-Argus static database.
    It must not perform an unchecked fallback read from Eve-SD.
 
 The import must preserve enough source identity to detect stale data,
@@ -614,10 +625,10 @@ Define a separate, narrow access surface for each owned data family.
 
 - lifecycle API: create, sync, list, rollback and reset under Argus
   coordination;
-- import API: stage a pinned Eve-SD release, convert supported records and
-  validate the derived data;
-- source API: remain available only to the static-data package for Eve-SD
-  download, rollback and re-import operations;
+- import API: stage a selected manifest-linked SDE release, convert supported
+  records and validate the derived data;
+- source API: remain available only to the static-data package for
+  manifest-linked SDE downloads and staging;
 - snapshot API: pin one Eve-Argus static release and return Eve-Argus models;
 - localization API: accept an optional language override and return values
   prepared during import;
@@ -657,7 +668,7 @@ Classify every current dataset before moving it or changing its schema.
 
 | Data family                                           | Current/proposed owner | Durability class                                     | Minimum access API                                   | Main consumers                                          |
 | ----------------------------------------------------- | ---------------------- | ---------------------------------------------------- | ---------------------------------------------------- | ------------------------------------------------------- |
-| Static releases, schemas and records                  | static area            | authoritative external snapshots with per-release databases | lifecycle plus pinned typed reads                  | fetch selection, reports, exports, validation           |
+| Static releases, schemas and records                  | static area            | Argus-owned authoritative release databases                 | lifecycle plus pinned typed reads                  | fetch selection, reports, exports, validation           |
 | Derived market-group graph                            | static area            | persisted static-derived data with per-release identity | `derived_records(snapshot/source)`                  | selection, reports, exports                             |
 | Market history responses/records                      | market-history area    | authoritative ESI snapshot store in its own database | ingest, scoped read, latest, revision                | history summaries, station trades, scrapmetal, industry |
 | Market orders                                         | market-order area      | authoritative ESI snapshot store in its own database | ingest, latest response, scoped records, revision    | price summaries, hub/station trades, industry, PI       |
@@ -703,9 +714,9 @@ clear roles:
 - `esi` or the existing `fetch_esi` integration: source acquisition,
   conversion and update coordination through `eve-link`, with no durable
   store;
-- `static`: Eve-SD import, Eve-Argus static database, schema compatibility,
-  typed static queries, precomputed static relationships and static-derived
-  coordination;
+- `static`: manifest-linked SDE import, Eve-Argus static database, schema
+  compatibility, typed static queries, precomputed static relationships and
+  static-derived coordination;
 - `market_history`: authoritative history persistence, typed reads, revisions
   and summaries;
 - `market_orders` (or the existing `dynamic` order subset): authoritative order
@@ -987,9 +998,10 @@ search dozens of tests to find the normal path.
   materialized, disposable cache, operation-local, or output artifact.
 - Inventory the application entry operations, their models, resources and
   callers.
-- Confirm the proposed package boundaries: static, ESI source, market
-  history, market orders, characters, corporations, universe snapshots,
-  calculations/derived data, application workflows, reports and adapters.
+- Use the implemented `static` and `esi_source` packages as source-boundary
+  baselines. Confirm the remaining boundaries for market history, market
+  orders, characters, corporations, universe snapshots, calculations/derived
+  data, application workflows, reports and adapters.
 - Map dependencies among CLI, application, storage, calculations, static data,
   caches and rendering.
 - Compare representative history and order summary calculations in SQL and
@@ -1004,7 +1016,9 @@ straightforward cleanup.
 
 ### Phase 2: settle storage and access contracts
 
-- Implement Eve-SD import into the Eve-Argus static database.
+- Extend the implemented manifest-linked import and typed snapshot path to
+  remaining supported datasets. Do not route native reads through an Eve-SD
+  database.
 - Verify typed Eve-Argus query results and requested-language localization.
 - Define and test static-derived import data, including market paths, and the
   published-type convenience query over `types`.
@@ -1012,10 +1026,11 @@ straightforward cleanup.
   market orders, character data and corporation data.
 - Define source identity, response identity and transactional revisions for
   each authoritative ESI dataset.
-- Compare frozen dataclass and `msgspec.Struct` contracts for each model
-  category rather than standardizing on a representation before measurement.
-- Define the supported schema expectations and compatibility report for
-  static releases and ESI responses.
+- The ESI source package uses msgspec for response models and validation.
+  Evaluate model choices for other categories independently.
+- Maintain static-release schema checks. Keep ESI support pinned to one
+  compatibility date; changing it requires an Eve-Argus code/model update,
+  not runtime multi-schema reporting.
 - Define durable materialized datasets separately from disposable caches.
 - Decide the curated entry surfaces and their public/internal status.
 - Define the Protocols that are justified by real collaboration.
@@ -1083,13 +1098,16 @@ If a proposed layer fails these questions, keep the concrete code.
 - The original CLI-to-application extraction remains complete.
 - Every current dataset has an explicit owner, durability class, lifecycle and
   typed access surface.
-- Eve-SD static imports are stored in an Eve-Argus static database.
+- Supported SDE datasets are stored in immutable Eve-Argus static release
+  databases.
 - Queries return Eve-Argus models and support requested-language localization.
 - Known static-derived relationships are included in the static import and
   release publication lifecycle. Market paths and published type IDs are
   available through the static-data snapshot API.
 - Argus ESI snapshots have durable provenance and revisions that change
   transactionally with source data.
+- ESI consumers use the standalone source package through a reviewed
+  integration plan.
 - Each major capability has a documented, discoverable entry surface.
 - Internal callers use those surfaces instead of importing private
   implementation helpers.
