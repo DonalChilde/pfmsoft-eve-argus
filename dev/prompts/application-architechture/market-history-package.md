@@ -38,7 +38,8 @@ The package owns:
 - the market-history database schema, connection lifecycle, transactions,
   reads, writes, and data revisions;
 - freshness checks and updates through an injected `EsiSource`;
-- summary adaptation using the externally maintained market-history snippet;
+- one materialized rolling 10-day summary per region/type, generated from the
+  stored history with the externally maintained market-history snippet;
 - package-level errors and a small project-internal entry surface.
 
 This plan does not:
@@ -50,7 +51,8 @@ This plan does not:
 - add type selection, active-market discovery, progress rendering, or report
   behavior to this package;
 - change application settings or the configured legacy database path;
-- add summary caching before its invalidation contract and value are proven;
+- add a separate disposable summary cache; the rolling summary is stored with
+  its source history and updated transactionally;
 - add Pydantic. `esi_source` already validates ESI data with msgspec.
 
 Keep the previous package, its schema, and its consumers untouched. The new
@@ -96,6 +98,13 @@ Current behavior and boundaries:
   floats; the summary snippet converts through `Decimal(str(value))` and
   rounds summary values to two decimal places. The existing package summary
   does not apply that same explicit rounding.
+- The legacy `first_possible_date()` example maps a post-downtime receipt to
+  the previous calendar date, matching the observed ESI response. Its
+  implementation maps that instant to the downtime's calendar date, and no
+  focused test covers this mapping.
+- The typed ESI response has no explicit completeness watermark. The maximum
+  returned history date is not a reliable watermark because inactive dates
+  may be absent.
 - The new
   [`EsiSource`](../../../src/pfmsoft/eve_argus/esi_source/source.py) exposes
   one-item and per-region multi-item history operations. The multi-item
@@ -120,10 +129,11 @@ Use these conceptual layers:
    caller. It provides typed reads and atomic writes without exposing raw SQL
    to package callers.
 3. **Service** receives a store and an `EsiSource`. It checks freshness,
-   fetches, converts, and commits one response at a time.
+   fetches, converts, generates the rolling summary, and commits one response
+   at a time.
 4. **Summary adapter** converts stored daily records to the input expected by
-   the maintained snippet, then attaches package-owned key and provenance
-   metadata to the result.
+   the maintained snippet, then attaches package-owned key, window, and
+   provenance metadata to the result.
 
 Candidate operations should cover:
 
@@ -133,7 +143,9 @@ Candidate operations should cover:
 - update one pair if it is stale;
 - update a finite set of type IDs for one region and return typed outcomes for
   every requested pair;
-- calculate a summary for an explicit, normalized date window.
+- read the current rolling 10-day summary for one region/type pair;
+- calculate other explicit, normalized date windows on demand without storing
+  them.
 
 Bulk package APIs should accept ordinary typed IDs or keys. They must not
 require callers to generate ESI requests or provide an async request stream.
@@ -153,8 +165,12 @@ Before defining the new schema, settle the following contracts:
 - Keep a successful response's metadata even when its history list is empty.
   An empty response is valid source state and still has freshness information.
 - Write response metadata, daily-record changes, and the affected
-  region/type data revision in one transaction. A failed validation or write
-  must not advance freshness or revision state.
+  region/type data revision in one transaction. Generate and write the rolling
+  summary in that same transaction. A failed validation, summary calculation,
+  or write must not advance freshness or revision state.
+- Store one current rolling summary per region/type pair. Record its actual
+  inclusive date window and the summary algorithm version. Replace the prior
+  summary on every successful source update.
 - Define whether a response is an immutable source snapshot or whether the
   database stores only the latest effective daily row plus response metadata.
   If records remain latest-per-date, record which successful response last
@@ -173,21 +189,73 @@ Before defining the new schema, settle the following contracts:
 
 Maintain a monotonic revision for each region/type pair. Advance it in the
 same transaction when the effective daily data changes, including corrections
-and deletions. A metadata-only refresh need not invalidate a calculated
-summary. If a cache is added later, its key must include this data revision,
-the normalized date window, model/algorithm versions, and every other
-result-affecting option.
+and deletions. Rebuild the materialized summary after every successful source
+update, even when the daily data is unchanged, because the source timestamp can
+move the rolling window. If a separate cache is added later, its key must
+include this data revision, the normalized date window, model/algorithm
+versions, and every other result-affecting option.
 
 The new schema does not need to preserve the legacy tables or reader/writer
 contracts. Test it from a clean database. If eventual data migration is
 needed, design and test it as part of the later cutover plan rather than
 coupling it to the isolated package.
 
+## Static data queries
+
+The service should check IDs against the static data source before it sends an
+ESI request. These queries belong to the public `ArgusSnapshot` API:
+
+| Query | Returns | Rule | This step |
+| --- | --- | --- | --- |
+| `market_type_ids(published=True)` | Sorted type IDs | `market_group_id` is present | Add |
+| `type_names(type_ids=None, published=True, language=None)` | Names keyed by type ID | All types, or the requested IDs | Add |
+| `groups(published=None, language=None)` | Group records keyed by ID | All groups | Add filter |
+| `categories(published=None, language=None)` | Category records keyed by ID | All categories | Add filter |
+
+`published_type_ids()` and `types(published=None, language=None)` already exist
+and do not change in this step.
+
+The `published` filter has these values:
+
+- `True` returns only published records.
+- `False` returns only records where `published` is false.
+- `None` applies no publication filter.
+
+New queries default to `True`. Existing queries keep `None`, so current
+consumers see no change. Records with no `published` value appear only with
+`None`. `type_names()` omits IDs that are unknown or excluded by the filter.
+
+### Later step: change existing defaults
+
+After the queries above are added, change `types()`, `groups()`, and
+`categories()` to default to `True`. Current callers will then receive only
+published records.
+
+Before changing the defaults:
+
+- Check callers that look up a referenced ID, such as blueprint materials or a
+  type's group. A published record may refer to an unpublished one.
+- Keep `--include-unpublished` working in
+  [type export](../../../src/pfmsoft/eve_argus/cli/export/types.py). It must pass
+  `published=None` to `types()`, `groups()`, and `categories()`.
+- Update tests that expect all records by default.
+
+The region pre-check is not yet defined. ESI errors must still be handled,
+because static data can be older than the game.
+
 ## Summary contract
 
 Use the externally maintained market-history summary snippet as the algorithm
-source. Do not copy its calculation into another implementation. Keep
-conversion and metadata adaptation in the market-history package.
+source for the rolling summary. Do not copy its calculation into another
+implementation. Keep conversion, metadata adaptation, and persistence in the
+new package.
+
+The package must persist one rolling 10-day summary per region/type in the
+same database as its history rows. The window ends on the day before the
+latest downtime preceding the source response's `received_at`. Generate and
+store the summary in the same transaction as the accepted response and daily
+history updates. Other requested windows may be calculated on demand but are
+not materialized in the first implementation.
 
 The package must document and test:
 
@@ -196,13 +264,17 @@ The package must document and test:
 - missing-day behavior and zero-volume behavior;
 - the snippet's two-decimal rounding;
 - how the package adds region, type, and source metadata to the summary;
-- behavior when the requested window has no source records.
+- behavior when the requested window has no source records;
+- atomic replacement of the stored summary when its window or source data
+  changes.
 
 Compare the existing package calculation with the maintained snippet before
-removing or replacing any implementation. The schema's summary table is
-currently unused. Do not persist summaries or add a cache in the first
-implementation slice. Revisit storage only after result parity, revision
-invalidation, and measured performance justify it.
+removing or replacing any implementation. The legacy schema's summary table is
+currently unused; the new package defines its own summary schema. A successful
+empty response must not become an update failure just because there are no
+records to summarize. Decide whether that state is represented by an absent
+summary or a typed all-missing summary before implementation. Do not add a
+separate cache in the first implementation slice.
 
 ## Implementation phases
 
@@ -210,14 +282,46 @@ invalidation, and measured performance justify it.
 
 - Confirm the package API and module ownership under
   `pfmsoft.eve_argus.market_history_new`.
-- Characterize current date bounds, freshness, empty-response, replacement,
-  rounding, and error behavior with tests.
+- Confirm the single rolling 10-day materialized summary contract and decide
+  how to represent a successful response with no records in the window.
+- Treat the observed ESI sample below as proof for the current market-history
+  date rule: when a fresh response arrives after downtime, its newest date is
+  the calendar day before that downtime.
+- With no explicit ESI completeness watermark, end a “most-recent” summary
+  window on the day before the latest downtime preceding `received_at`. For a
+  10-day summary, calculate ten calendar dates ending there. Do not infer
+  completeness from the maximum returned date because inactive dates may be
+  absent.
+- Characterize the before-, at-, and after-downtime date calculation in tests.
+  Also characterize freshness, empty-response, replacement, rounding, and
+  error behavior. The legacy `first_possible_date()` implementation is not
+  authoritative because it disagrees with the accepted date rule.
 - Decide response identity and daily-row provenance.
 - Decide expiry-field, price-precision, retention, and revision semantics.
 - Specify the new schema and database path without changing the legacy store.
 
 **Exit criterion:** the new package has a distinct module name, database path,
 and data contract. Existing consumers and legacy behavior remain unchanged.
+
+#### Observed ESI sample
+
+- Request: ESI `GET /latest/markets/10000002/history/` for The Forge
+  (`region_id=10000002`) and Tritanium (`type_id=34`), with
+  `datasource=tranquility` and compatibility date `2026-11-19`.
+- The request started at `2026-12-30T14:00:08.244316Z` and completed at
+  `2026-12-30T14:00:08.902850Z`, after the reported 11:00 UTC downtime. The
+  ESI `Date` header was `2026-12-30T14:00:08Z`.
+- The successful response contained 424 daily records, from `2025-11-01`
+  through `2026-12-29`. Its newest history date was the day before downtime.
+- ESI reported `Last-Modified: 2026-12-30T11:03:17Z` and
+  `Expires: 2026-12-31T11:05:00Z`. The response also included
+  `Cache-Control: public` and ETag
+  `W/"4067785c169691768a43c02457f35ee088cd5f03e3f4e53cc0ce6f32"`.
+
+This observation is accepted as proof for the package's current summary-window
+date rule. It supports using the day before the latest downtime preceding
+`received_at`; boundary tests must verify how that rule applies before, at,
+and after downtime.
 
 ### Phase 2: add typed storage
 
@@ -227,15 +331,17 @@ and data contract. Existing consumers and legacy behavior remain unchanged.
 - Add the revision contract to the new schema.
 
 **Exit criterion:** storage tests cover clean initialization, transaction
-rollback, empty responses, replacement, and revision changes. Place new tests
-under `tests/pfmsoft/eve_argus/market_history_new/`; keep legacy tests in
-place.
+rollback, empty responses, replacement, summary writes, and revision changes.
+Place new tests under `tests/pfmsoft/eve_argus/market_history_new/`; keep
+legacy tests in place.
 
 ### Phase 3: add ESI update operations
 
 - Inject `EsiSource`; do not depend on the legacy `esi` package in new code.
 - Implement freshness-aware single-pair updates and a finite per-region
   multi-pair operation.
+- Generate and store the rolling summary in the same transaction as each
+  successful response and its daily records.
 - Preserve per-pair correlation and report fetch, validation, and storage
   failures explicitly.
 - Let cancellation propagate. A completed pair may remain committed if a
@@ -250,16 +356,19 @@ cleanup.
 - Adapt typed stored records to the maintained snippet.
 - Verify parity for representative date windows, missing days, zero volume,
   and decimal rounding.
-- Keep summary persistence and caching out of scope.
+- Verify transactional summary replacement and the selected empty-window
+  behavior. Keep separate summary caching out of scope.
 
-**Exit criterion:** the package exposes one tested summary path without a
-second independently maintained algorithm.
+**Exit criterion:** the stored rolling summary is reproducible from the
+history rows and maintained snippet, and updates atomically with its source
+data.
 
 ### Phase 5: verify isolation
 
 - Run focused package tests, existing market-history tests, Ruff, formatting,
   and type checks.
-- Keep implementation changes within the new package and its focused tests.
+- Keep implementation changes within the new package, the static query
+  additions listed above, and their focused tests.
   The legacy package, consumers, settings, and configured legacy database
   remain unchanged.
 - Record consumer integration work for a separate plan; do not perform it
@@ -275,7 +384,10 @@ second independently maintained algorithm.
   package.
 - Reads, writes, freshness, revisions, and per-pair outcomes have tested
   contracts.
-- Summary calculation uses the maintained snippet through a small adapter.
+- One rolling 10-day summary per region/type is stored in the same database
+  and updated atomically with its source history.
+- Summary calculation uses the maintained snippet through a small adapter;
+  other windows are calculated on demand.
 - The previous market-history implementation and current consumers remain
   unchanged.
 - The new package contains no imports or compatibility shims for the previous

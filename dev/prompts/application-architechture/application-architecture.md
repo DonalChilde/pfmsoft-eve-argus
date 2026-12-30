@@ -38,7 +38,9 @@ The [market-history package plan](./market-history-package.md) defines an
 isolated package architecture slice. It permits the new package to use
 `esi_source` and the native static package where needed. The new package uses
 the temporary `market_history_new` namespace and an independent schema;
-legacy implementations and consumers remain unchanged during this work.
+legacy implementations and consumers remain unchanged during this work. It
+stores one rolling 10-day summary per region/type in the history database and
+updates the summary with its source rows in one transaction.
 
 ## Proposed areas of responsibility
 
@@ -163,20 +165,18 @@ Responsibilities:
 - handle replacement and backfill without losing source provenance;
 - expose latest, scoped and response reads through typed query objects;
 - advance a region/type revision transactionally with source mutations;
-- calculate or obtain cached summaries using exact normalized date windows;
+- store one rolling 10-day summary per region/type with each successful
+  history update, using the maintained market-history snippet;
+- calculate other normalized date windows on demand without storing them;
 - define retention and missing-day behavior.
 
 Market history is low volatility and currently benefits from an independent
 SQLite database because its retention, backfill and schema lifecycle differ
 from other dynamic snapshots. Market history must have its own physical
-database.
-
-SQL is appropriate when the database can calculate the required values with
-verified precision, provenance and date-window semantics. Python remains
-appropriate where report-specific meaning, missing-day behavior or decimal
-rules are easier to inspect. Implement one typed calculation contract first,
-then compare a SQL implementation, a direct Python implementation and a
-cached result on the same fixtures.
+database. The rolling summary is a rebuildable materialized result, not a
+separate cache. Store it in the same database and transaction as the history
+rows. Use the maintained snippet as its calculation source; calculate other
+windows on demand.
 
 ### Market orders
 
@@ -1043,7 +1043,8 @@ straightforward cleanup.
 - Decide the curated entry surfaces and their public/internal status.
 - Define the Protocols that are justified by real collaboration.
 - Clarify resource ownership and error contracts.
-- Decide how market summary source revisions will be represented and updated.
+- Define remaining market-history contracts in the isolated package plan;
+  follow its recorded revision and rolling-summary decisions.
 - Update this plan with settled decisions and rationale.
 
 **Exit criterion:** implementation can proceed without inventing storage,
@@ -1066,11 +1067,11 @@ without broad churn.
 
 - Apply the proven pattern to the remaining authoritative and derived data
   families.
-- Add source-revision infrastructure only for caches with measured value.
-- Prototype and validate market-order and market-history summary caches
-  independently.
-- Keep cache adoption conditional on correctness, parity and useful measured
-  improvement.
+- Keep separate summary-cache work conditional on correctness, parity, and
+  useful measured improvement.
+- Implement the market-history rolling summary as a materialized result per
+  the isolated package plan, not as a separate cache.
+- Evaluate any market-order summary cache independently.
 
 ### Phase 5: cleanup and validation
 
@@ -1123,8 +1124,9 @@ If a proposed layer fails these questions, keep the concrete code.
 - Protocols exist only at justified collaboration boundaries.
 - Static and cache invariants survive miss, outage, corruption, replacement,
   rollback and stale-source conditions.
-- Market-summary caches are either implemented with verified revisions and
-  parity tests, or explicitly rejected with a recorded reason.
+- The market-history rolling summary follows the isolated package plan.
+  Any separate summary caches have verified revisions and parity tests or
+  are explicitly rejected with a recorded reason.
 - Physical ESI database boundaries are deliberate and the unused
   `market_orders_database` setting is resolved.
 - Derived cache, materialized dataset, and report artifact lifecycles are not
