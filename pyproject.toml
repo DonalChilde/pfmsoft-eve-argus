@@ -12,7 +12,7 @@ dependencies = [
     "mdformat>=1.0.0",
     "mdformat-gfm>=1.0.0",
     "msgspec>=0.22.0",
-    "pfmsoft-eve-link>=0.5.0",
+    "pfmsoft-eve-link>=0.5.1",
     "pfmsoft-eve-snippets>=0.1.8",
     "pydantic>=2.13.5",
     "python-dotenv>=1.2.4",
@@ -23,7 +23,7 @@ dependencies = [
 eve-argus = "pfmsoft.eve_argus.cli.main_typer:app"
 
 [build-system]
-requires = ["uv_build>=0.12.13,<0.13.0"]
+requires = ["uv_build>=0.13.13,<0.14.0"]
 build-backend = "uv_build"
 
 # For a namespaced project
