@@ -200,6 +200,12 @@ correlated with the pair. Keep the error useful to callers without storing
 credentials or sensitive request details. Do not treat a static-data pre-check
 skip as an ESI failure.
 
+For an Eve Link failure, extract the available HTTP status, message, and
+sanitized server error from the raw result's structured error. Handle absent
+fields, including `msgspec.UNSET`. Do not rely only on `str(EsiRequestError)`:
+it does not include those details. For other source or validation errors,
+report their useful exception text. Never store unsanitized request data.
+
 A successful market-history response must include `expires_at`. Although
 `esi_source` permits a missing expiry, the market-history package treats it as
 an update error. Report the error and retain the prior successful response,
@@ -231,6 +237,10 @@ Before defining the new schema, settle the following contracts:
 
 - Keep a successful response's metadata even when its history list is empty.
   An empty response is valid source state and still has freshness information.
+- Before accepting a response, reject non-finite or negative daily prices,
+  negative volumes or order counts, and duplicate dates. Zero prices, volume,
+  and order counts are allowed. Record a correlated validation error as a
+  failed attempt; do not change the last successful data or its freshness.
 - Write response metadata, daily-record changes, and the affected
   region/type data revision in one transaction. Generate and write the rolling
   summary in that same transaction. A failed validation, summary calculation,
@@ -327,10 +337,16 @@ new package.
 
 The package must persist one rolling 10-day summary per region/type in the
 same database as its history rows. The window ends on the day before the
-latest downtime preceding the source response's `received_at`. Generate and
-store the summary in the same transaction as the accepted response and daily
-history updates. Other requested windows may be calculated on demand but are
-not materialized in the first implementation.
+latest downtime at or before the source response's `received_at`. Downtime is
+11:00 UTC for this rule; a response received exactly at 11:00 uses that day's
+downtime. Generate and store the summary in the same transaction as the
+accepted response and daily history updates. Other requested windows may be
+calculated on demand but are not materialized in the first implementation.
+
+A response received shortly after 11:00 might arrive before the newest
+history is available. The rule does not guarantee completeness at that time;
+the summary can mark the newest day missing. Do not infer completion from the
+latest returned date or add an automatic retry or a delay.
 
 Only a successful request and accepted response update the stored summary.
 Reading it must not shift its window or regenerate it as time passes. Return
@@ -456,18 +472,24 @@ The methods have these contracts:
   history, summaries, or revisions.
 - `update()` and `update_region()` validate against static regions and
   `market_type_ids(published=True)` before requesting ESI. Deduplicate type
-  IDs. A batch produces one result for each distinct requested pair, not one
-  per repeated input. Invalid IDs are skipped without recording an ESI
-  attempt. A static-source failure is an error, not an invalid-ID result.
+  IDs. A normally completed batch produces one result for each distinct
+  requested pair, not one per repeated input. Invalid IDs are skipped without
+  recording an ESI attempt. A static-source failure is an error, not an
+  invalid-ID result.
 - An update result identifies the pair and reports `updated`, `fresh`,
   `invalid`, or `failed`, with an error or reason where applicable. A last
   failed attempt permits a later update to retry even if the previous
   successful response is fresh. A `fresh` skip makes no ESI request and
   creates no attempt.
-- If an ESI result cannot be correlated to a pair, do not guess or persist it
-  as another pair's failure. Report a batch-level correlation error with the
-  completed outcomes and unresolved IDs. Cancellation propagates; results
-  already committed remain available.
+- Track the pairs submitted to ESI and reconcile each result with the pending
+  set before persisting it. Reject results with missing or malformed
+  correlation, an unexpected region/type pair, or a duplicate pair. Do not
+  guess or persist an uncorrelated result as another pair's failure. If the
+  stream ends with pairs still pending, report those missing results.
+  Correlation errors report completed outcomes and unresolved pairs, and
+  preserve previously committed results. A terminal source error must likewise
+  expose completed outcomes and unresolved pairs. Cancellation propagates;
+  results already committed remain available.
 - The process-local update gate rejects overlapping updates for the same
   database. Acquire and release it around the whole update, including
   validation and network requests. Do not hold a SQLite write transaction
@@ -476,9 +498,17 @@ The methods have these contracts:
 ## Proposed SQLite schema
 
 This schema is a proposal for the independent database, not a migration of
-the legacy database. Enable foreign keys for every connection. Use a schema
-version and reject incompatible databases rather than silently changing
-them. The caller supplies the path; tests use an isolated temporary database.
+the legacy database. The caller supplies the path; tests use an isolated
+temporary database. Enable foreign keys for every connection.
+
+Initialize only a new database or an existing database verified to be empty.
+Set a package-specific SQLite `application_id` and schema `user_version` as
+part of initialization. Inspect an existing database without modifying it
+before initialization. Reject non-empty unrecognized databases, including the
+unversioned legacy market-history database, as well as databases with an
+incompatible application ID or schema version. Do not add tables, change
+pragmas, or otherwise modify a rejected database. Test rejection against
+legacy and unrelated database fixtures and verify they remain unchanged.
 
 ```sql
 CREATE TABLE history_attempt (
@@ -590,14 +620,14 @@ batch.
   `pfmsoft.eve_argus.market_history_new`.
 - Confirm the single rolling 10-day materialized summary contract, including
   the package-owned all-missing summary for an empty input.
-- Treat the observed ESI sample below as proof for the current market-history
-  date rule: when a fresh response arrives after downtime, its newest date is
-  the calendar day before that downtime.
+- Treat the observed ESI sample below as the accepted evidence for the
+  market-history date rule. It does not establish that the newest day is
+  available at the instant downtime starts.
 - With no explicit ESI completeness watermark, end a “most-recent” summary
-  window on the day before the latest downtime preceding `received_at`. For a
-  10-day summary, calculate ten calendar dates ending there. Do not infer
-  completeness from the maximum returned date because inactive dates may be
-  absent.
+  window on the day before the latest downtime at or before `received_at`.
+  For a 10-day summary, calculate ten calendar dates ending there. Do not
+  infer completeness from the maximum returned date because inactive dates
+  may be absent.
 - Characterize the before-, at-, and after-downtime date calculation in tests.
   Also characterize freshness, empty-response, replacement, rounding, and
   error behavior. The legacy `first_possible_date()` implementation is not
@@ -627,50 +657,57 @@ and data contract. Existing consumers and legacy behavior remain unchanged.
   `Cache-Control: public` and ETag
   `W/"4067785c169691768a43c02457f35ee088cd5f03e3f4e53cc0ce6f32"`.
 
-This observation is accepted as proof for the package's current summary-window
-date rule. It supports using the day before the latest downtime preceding
-`received_at`; boundary tests must verify how that rule applies before, at,
-and after downtime.
+This observation is accepted as evidence for the package's current
+summary-window date rule. It does not prove that the newest day is available
+at 11:00 UTC; the observed `Last-Modified` was after 11:00. Boundary tests
+must verify the chosen rule before, at, and after downtime.
 
 ### Phase 2: add typed storage
 
 - Add a package-owned store that opens and closes its independent database
   from an explicit path.
-- Implement typed reads and atomic response writes.
+- Implement typed reads and transaction primitives for response, daily-row,
+  revision, and summary writes. Permit summary generation from merged rows in
+  the same transaction.
 - Add the revision contract to the new schema.
 
 **Exit criterion:** storage tests cover clean initialization, transaction
-rollback, empty responses, replacement, summary writes, and revision changes.
-Place new tests under `tests/pfmsoft/eve_argus/market_history_new/`; keep
-legacy tests in place.
+rollback, empty responses, replacement, summary writes, revision changes, and
+rejection of foreign databases. Tests may supply fixture summaries; do not add
+a placeholder calculation to production. Place new tests under
+`tests/pfmsoft/eve_argus/market_history_new/`; keep legacy tests in place.
 
-### Phase 3: add ESI update operations
+### Phase 3: add summary integration
+
+- Adapt typed stored records to the maintained snippet.
+- Verify parity for representative date windows, missing days, zero volume,
+  and decimal rounding.
+- Generate summaries from merged rows and verify transactional replacement
+  and the selected empty-window behavior. Keep separate summary caching out
+  of scope.
+
+**Exit criterion:** the stored rolling summary is reproducible from the
+history rows and maintained snippet, and updates atomically with its source
+data.
+
+### Phase 4: add ESI update operations
 
 - Inject `EsiSource`; do not depend on the legacy `esi` package in new code.
 - Implement freshness-aware single-pair updates and a finite per-region
   multi-pair operation.
 - Generate and store the rolling summary in the same transaction as each
   successful response and its daily records.
-- Preserve per-pair correlation and report fetch, validation, and storage
-  failures explicitly.
+- Reconcile all results against pending pairs. Report missing, duplicate,
+  unexpected, and uncorrelated results, and preserve completed outcomes.
+- Validate daily prices, counts, and dates before persisting a response.
+- Report available sanitized ESI error details and fetch, validation, and
+  storage failures explicitly.
 - Let cancellation propagate. A completed pair may remain committed if a
   later pair fails or the batch is cancelled.
 
 **Exit criterion:** tests use a fake `EsiSource` and verify request identity,
-skips, successful writes, empty responses, per-pair failures, and cancellation
-cleanup.
-
-### Phase 4: add summary integration
-
-- Adapt typed stored records to the maintained snippet.
-- Verify parity for representative date windows, missing days, zero volume,
-  and decimal rounding.
-- Verify transactional summary replacement and the selected empty-window
-  behavior. Keep separate summary caching out of scope.
-
-**Exit criterion:** the stored rolling summary is reproducible from the
-history rows and maintained snippet, and updates atomically with its source
-data.
+skips, successful writes, empty responses, numeric validation, error details,
+result reconciliation, per-pair failures, and cancellation cleanup.
 
 ### Phase 5: verify isolation
 
