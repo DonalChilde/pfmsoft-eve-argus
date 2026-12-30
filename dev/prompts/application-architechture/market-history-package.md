@@ -2,9 +2,17 @@
 
 ## Status
 
-**Planning.** This plan covers package architecture and implementation in
-isolation. Do not update application, CLI, report, calculation, or other
-consumer code. Consumer migration requires a separate plan.
+**Implemented in isolation.** The new package and its focused tests are in
+place. Do not update application, CLI, report, calculation, or other consumer
+code as part of this work. Consumer migration requires a separate plan.
+
+Validation completed:
+
+- 371 focused tests passed for the new package, ESI source, static source,
+  summary snippet, and legacy history queries.
+- 225 additional legacy history and CLI tests passed.
+- Ruff, format, and type checks passed for the new package and its tests.
+- An offline wheel build succeeded and included the new SQLite schema.
 
 The package may use the implemented `esi_source` package for ESI requests. It
 uses the native static source to validate explicit region and type IDs before
@@ -405,6 +413,7 @@ class HistoryStore:
     def __enter__(self) -> Self: ...
     def __exit__(self, exc_type: object, exc: object, tb: object) -> None: ...
 
+    def ensure_open(self) -> None: ...
     def check(self, *, key: HistoryKey) -> CheckState | None: ...
     def attempts(self, *, key: HistoryKey) -> tuple[Attempt, ...]: ...
     def history(
@@ -415,11 +424,20 @@ class HistoryStore:
         self, *, key: HistoryKey, oldest: date, newest: date
     ) -> HistorySummary | None: ...
     def prune_attempts(self, *, now: Instant) -> int: ...
+    def accept_response(
+        self, *, response: MarketHistoryResponse, completed_at: Instant,
+        http_status: int | None
+    ) -> None: ...
+    def record_failure(
+        self, *, key: HistoryKey, completed_at: Instant, error_message: str,
+        http_status: int | None
+    ) -> None: ...
 
 
 class HistoryService:
     def __init__(
-        self, *, store: HistoryStore, static: ArgusSnapshot, esi: EsiSource
+        self, *, store: HistoryStore, static: ArgusSnapshot, esi: EsiSource,
+        clock: Callable[[], Instant] = Instant.now
     ) -> None: ...
 
     async def update(self, *, key: HistoryKey) -> UpdateResult: ...
@@ -441,7 +459,7 @@ across service instances, including equivalent paths.
 | `CheckState`        | Key, latest attempt, optional last successful attempt, and data revision.                                                                                            |
 | `HistoryDay`        | Key, date, three float prices, volume, order count, and source attempt ID.                                                                                           |
 | `HistorySummary`    | Key, start and end dates, missing count, decimal price and volume metrics, order count, source attempt ID, receipt and expiry, data revision, and algorithm version. |
-| `UpdateResult`      | Key, outcome, and optional reason or error.                                                                                                                          |
+| `UpdateResult`      | Key, outcome, optional reason, and optional HTTP status.                                                                                                             |
 | `BatchUpdateReport` | Per-pair results for the distinct requested type IDs.                                                                                                                |
 
 The methods have these contracts:
@@ -470,6 +488,10 @@ The methods have these contracts:
   needed by the latest check, last successful response, daily-row provenance,
   or stored summary. Return the number removed. The operation must not change
   history, summaries, or revisions.
+- `accept_response()` validates and atomically writes an accepted response,
+  merged rows, revision, and summary. `record_failure()` records a correlated
+  failed attempt without changing successful data. The service validates
+  static IDs before calling these storage operations.
 - `update()` and `update_region()` validate against static regions and
   `market_type_ids(published=True)` before requesting ESI. Deduplicate type
   IDs. A normally completed batch produces one result for each distinct

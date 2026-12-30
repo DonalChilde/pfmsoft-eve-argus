@@ -41,6 +41,24 @@ Generation refuses to overwrite existing output unless explicitly requested.
 Review generated models before adding them to the Argus package; never
 regenerate application source implicitly during normal startup.
 
+## Experimental market-history package
+
+`pfmsoft.eve_argus.market_history_new` provides an isolated, project-internal
+history store and update service. It is not connected to the existing CLI or
+reports. Open `HistoryStore` with a separate database path and provide an open
+static snapshot and `EsiSource` to `HistoryService`. Do not use the legacy
+market-history database path.
+
+The service validates region IDs and published market type IDs against static
+data. It records successful empty responses separately from unchecked pairs
+and reports failures with available ESI error details. History rows, response
+provenance and the rolling 10-day summary are stored together. Missing dates do
+not delete earlier rows. Reads do not refresh summaries.
+
+Only one update can run per database in a process. Multi-process coordination
+is not supported. Attempt pruning is explicit and retains referenced attempts;
+it does not delete history or summaries.
+
 ## Argus-owned static data
 
 The new static package provides `open_static_snapshot(settings)` in
