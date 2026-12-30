@@ -958,6 +958,12 @@ Cache calculated summaries only. Recalculate on a miss or outage; never use a
 stale entry to mask changed or missing authoritative data. Preserve each
 caller's existing window, provenance and missing-data semantics.
 
+The market history summary and order summary implementations now exist in the
+`src/pfmsoft/eve_argus/snippets` package as externally maintained code snippets.
+When the market history and order summary generation is refactored, use these
+code snippets as the implementation source rather than recreating or
+independently maintaining equivalent summary algorithms.
+
 ### 7. Re-entry documentation
 
 For each capability, add only enough maintained documentation to provide:
