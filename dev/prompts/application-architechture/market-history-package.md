@@ -7,9 +7,8 @@ isolation. Do not update application, CLI, report, calculation, or other
 consumer code. Consumer migration requires a separate plan.
 
 The package may use the implemented `esi_source` package for ESI requests. It
-may use the native `static` package where a real static-data invariant requires
-it, but its first API should accept explicit region and type IDs and avoid a
-static-data dependency.
+uses the native static source to validate explicit region and type IDs before
+requesting market history.
 
 The current `pfmsoft.eve_argus.market_history` package contains the previous
 implementation and remains in use by existing consumers. Develop the new
@@ -35,6 +34,7 @@ The package owns:
 
 - typed market-history keys, response metadata, daily records, and update
   outcomes;
+- validation of region IDs and published market type IDs against static data;
 - the market-history database schema, connection lifecycle, transactions,
   reads, writes, and data revisions;
 - freshness checks and updates through an injected `EsiSource`;
@@ -128,9 +128,9 @@ Use these conceptual layers:
 2. **Store** owns a database connection opened from a path supplied by its
    caller. It provides typed reads and atomic writes without exposing raw SQL
    to package callers.
-3. **Service** receives a store and an `EsiSource`. It checks freshness,
-   fetches, converts, generates the rolling summary, and commits one response
-   at a time.
+3. **Service** receives a store, an `ArgusSnapshot`, and an `EsiSource`. It
+   validates IDs, checks freshness, fetches, converts, generates the rolling
+   summary, and commits one response at a time.
 4. **Summary adapter** converts stored daily records to the input expected by
    the maintained snippet, then attaches package-owned key, window, and
    provenance metadata to the result.
@@ -154,6 +154,17 @@ The service may consume `EsiSource.market_histories()` internally. Application
 failure thresholds, region selection, progress events, and output remain
 outside the package.
 
+Allow only one update operation at a time for a market-history database.
+Deduplicate repeated region/type pairs within an update before making requests.
+For this implementation, assume Eve Argus runs in one process. Enforce the
+single-update rule within that process, including across service instances
+using the same database. Multi-process coordination is future roadmap work;
+do not claim this implementation provides it. Reject a concurrent update
+immediately with a clear error rather than queueing it. Release the update
+lock when the operation completes, fails, or is cancelled. Reads remain
+available while an update runs. One update may make multiple ESI requests
+concurrently.
+
 The package must not construct `EveLink`, read credentials, or accept ESI
 compatibility-date overrides. `esi_source` owns those policies. Preserve
 `received_at` and `expires_at` as UTC ISO datetime strings and use
@@ -167,14 +178,14 @@ successful empty response and from a failed request. The record should make
 the latest attempt visible without overwriting metadata for the last
 successful response.
 
-| Information                                    | Meaning                                                                                     |
-| ---------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| `region_id`, `type_id`                         | The pair checked; together they identify the record.                                        |
-| Latest attempt outcome and time                | Whether the attempt succeeded or failed, and when it completed.                            |
-| Latest error message                           | Nullable text describing a failure; clear it after a successful attempt.                    |
-| Latest HTTP status                             | Nullable status code, when a response provides one.                                         |
-| Last successful `received_at` and `expires_at` | Source timestamps used to determine freshness; absent until the first accepted response.    |
-| Last successful record count                   | Number of daily records in the response; zero means ESI returned an empty list.             |
+| Information                                    | Meaning                                                                                  |
+| ---------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `region_id`, `type_id`                         | The pair checked; together they identify the record.                                     |
+| Latest attempt outcome and time                | Whether the attempt succeeded or failed, and when it completed.                          |
+| Latest error message                           | Nullable text describing a failure; clear it after a successful attempt.                 |
+| Latest HTTP status                             | Nullable status code, when a response provides one.                                      |
+| Last successful `received_at` and `expires_at` | Source timestamps used to determine freshness; absent until the first accepted response. |
+| Last successful record count                   | Number of daily records in the response; zero means ESI returned an empty list.          |
 
 With no check record, the pair has not been attempted. A failed first attempt
 has no last successful response. A successful response with a zero count is
@@ -238,18 +249,15 @@ Before defining the new schema, settle the following contracts:
   including when the response is empty. Do not infer that an omitted date was
   deleted or corrected. Revisit this rule if ESI establishes that responses
   replace an authoritative date range.
-- Treat ESI expiry and any Argus-specific expiry as distinct concepts. The
-  current writer sets `argus_expires_at` equal to ESI `expires_at`; do not keep
-  two fields unless Argus has a separate policy.
+- Use ESI expiry for freshness. Do not add a separate Argus expiry field.
 - Store daily prices as SQLite `REAL` values without first rounding to cents.
   Preserve the Python float values provided by `esi_source` across the
   database round trip. This does not guarantee preservation of the original
   JSON number's exact decimal representation, because `esi_source` already
   converts prices to floats.
-- Define retention for any superseded daily records and response metadata
-  beyond the check state and attempt-history policy above. Expiry controls
-  refresh eligibility; it does not by itself authorize deleting historical
-  data.
+- Update existing daily rows when new data supplies the same date; do not keep
+  superseded daily values as separate records. Expiry controls refresh
+  eligibility; it does not by itself authorize deleting historical data.
 
 Maintain a monotonic revision for each region/type pair. Advance it in the
 same transaction when the effective daily data changes, including corrections
@@ -267,8 +275,11 @@ coupling it to the isolated package.
 
 ## Static data queries
 
-The service should check IDs against the static data source before it sends an
-ESI request. These queries belong to the public `ArgusSnapshot` API:
+The service must validate region IDs against static regions and type IDs
+against published types with a market group before it sends an ESI request.
+Report invalid IDs as skipped rather than ESI failures. Report static-source
+errors rather than treating them as invalid IDs. These queries belong to the
+public `ArgusSnapshot` API:
 
 | Query                                                      | Returns                      | Rule                            | This step  |
 | ---------------------------------------------------------- | ---------------------------- | ------------------------------- | ---------- |
@@ -303,8 +314,9 @@ refer to an unpublished one. The application commands and
 [type export](../../../src/pfmsoft/eve_argus/cli/export/types.py) do this, so
 their output is unchanged.
 
-The region pre-check is not yet defined. ESI errors must still be handled,
-because static data can be older than the game.
+ESI errors must still be handled because static data can be older than the
+game. Define how the service receives the static source and reports validation
+results as part of the package API.
 
 ## Summary contract
 
@@ -319,6 +331,11 @@ latest downtime preceding the source response's `received_at`. Generate and
 store the summary in the same transaction as the accepted response and daily
 history updates. Other requested windows may be calculated on demand but are
 not materialized in the first implementation.
+
+Only a successful request and accepted response update the stored summary.
+Reading it must not shift its window or regenerate it as time passes. Return
+its actual window and source expiry so callers can tell which period it covers
+and whether the underlying response is fresh.
 
 Before calling the snippet, check whether there are records to summarize. For
 an empty input, Eve Argus constructs a typed all-missing summary instead:
@@ -354,6 +371,217 @@ empty response must not become an update failure just because there are no
 records to summarize. Do not add a separate cache in the first implementation
 slice.
 
+## Proposed package API
+
+This is a proposed project-internal API, not an implemented interface. Names
+may change during review. Public models should be typed, frozen, slotted
+dataclasses. Methods that use an open store fail explicitly if it is closed.
+
+```python
+@dataclass(frozen=True, slots=True, kw_only=True)
+class HistoryKey:
+    region_id: int
+    type_id: int
+
+
+class HistoryStore:
+    def __init__(self, *, database: Path) -> None: ...
+    def __enter__(self) -> Self: ...
+    def __exit__(self, exc_type: object, exc: object, tb: object) -> None: ...
+
+    def check(self, *, key: HistoryKey) -> CheckState | None: ...
+    def attempts(self, *, key: HistoryKey) -> tuple[Attempt, ...]: ...
+    def history(
+        self, *, key: HistoryKey, oldest: date, newest: date
+    ) -> tuple[HistoryDay, ...]: ...
+    def rolling_summary(self, *, key: HistoryKey) -> HistorySummary | None: ...
+    def calculate_summary(
+        self, *, key: HistoryKey, oldest: date, newest: date
+    ) -> HistorySummary | None: ...
+    def prune_attempts(self, *, now: Instant) -> int: ...
+
+
+class HistoryService:
+    def __init__(
+        self, *, store: HistoryStore, static: ArgusSnapshot, esi: EsiSource
+    ) -> None: ...
+
+    async def update(self, *, key: HistoryKey) -> UpdateResult: ...
+    async def update_region(
+        self, *, region_id: int, type_ids: Collection[int]
+    ) -> BatchUpdateReport: ...
+```
+
+`HistoryStore` owns and closes its database resources. The caller opens and
+owns the static snapshot and ESI source. The service reads static IDs from
+the snapshot before starting ESI requests; it does not close either dependency.
+An injected clock should make freshness, attempt timestamps, and pruning
+testable. Use the same database identity for the process-local update gate
+across service instances, including equivalent paths.
+
+| Model               | Proposed fields                                                                                                                                                      |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Attempt`           | ID, key, completion time, outcome, optional HTTP status and error; receipt, expiry, and record count for an accepted response.                                       |
+| `CheckState`        | Key, latest attempt, optional last successful attempt, and data revision.                                                                                            |
+| `HistoryDay`        | Key, date, three float prices, volume, order count, and source attempt ID.                                                                                           |
+| `HistorySummary`    | Key, start and end dates, missing count, decimal price and volume metrics, order count, source attempt ID, receipt and expiry, data revision, and algorithm version. |
+| `UpdateResult`      | Key, outcome, and optional reason or error.                                                                                                                          |
+| `BatchUpdateReport` | Per-pair results for the distinct requested type IDs.                                                                                                                |
+
+The methods have these contracts:
+
+- `check()` returns `None` when no attempt was recorded. Otherwise it returns
+  the latest attempt, the last accepted response if any, and the data
+  revision. Freshness is derived from the accepted response's expiry.
+- `attempts()` returns retained attempts newest first. Attempts include their
+  ID, completion time, outcome, available HTTP status and error text. Accepted
+  attempts also include response receipt, expiry, and record count. An
+  attempt's completion time is separate from the source receipt time, which
+  can be older when Eve Link supplies a cached result.
+- `history()` returns effective daily rows in ascending date order for an
+  inclusive range. An empty tuple alone does not distinguish an unchecked pair
+  from a checked empty result; use `check()` for that distinction. Reject an
+  inverted range.
+- `rolling_summary()` returns the stored summary or `None` if there has been
+  no accepted response. It returns the actual window, source timestamps,
+  revision, and algorithm version; reading it does not update it.
+- `calculate_summary()` calculates an inclusive consecutive date window
+  without persisting it. Return `None` if there has been no accepted response;
+  otherwise construct an all-missing summary when the window has no rows.
+  Reject an inverted range. Its source metadata describes the last accepted
+  response, not a new request.
+- `prune_attempts()` removes only attempts older than 30 days that are not
+  needed by the latest check, last successful response, daily-row provenance,
+  or stored summary. Return the number removed. The operation must not change
+  history, summaries, or revisions.
+- `update()` and `update_region()` validate against static regions and
+  `market_type_ids(published=True)` before requesting ESI. Deduplicate type
+  IDs. A batch produces one result for each distinct requested pair, not one
+  per repeated input. Invalid IDs are skipped without recording an ESI
+  attempt. A static-source failure is an error, not an invalid-ID result.
+- An update result identifies the pair and reports `updated`, `fresh`,
+  `invalid`, or `failed`, with an error or reason where applicable. A last
+  failed attempt permits a later update to retry even if the previous
+  successful response is fresh. A `fresh` skip makes no ESI request and
+  creates no attempt.
+- If an ESI result cannot be correlated to a pair, do not guess or persist it
+  as another pair's failure. Report a batch-level correlation error with the
+  completed outcomes and unresolved IDs. Cancellation propagates; results
+  already committed remain available.
+- The process-local update gate rejects overlapping updates for the same
+  database. Acquire and release it around the whole update, including
+  validation and network requests. Do not hold a SQLite write transaction
+  open while awaiting ESI. A conflict raises an explicit package error.
+
+## Proposed SQLite schema
+
+This schema is a proposal for the independent database, not a migration of
+the legacy database. Enable foreign keys for every connection. Use a schema
+version and reject incompatible databases rather than silently changing
+them. The caller supplies the path; tests use an isolated temporary database.
+
+```sql
+CREATE TABLE history_attempt (
+    attempt_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    region_id INTEGER NOT NULL,
+    type_id INTEGER NOT NULL,
+    completed_at TEXT NOT NULL,
+    outcome TEXT NOT NULL CHECK (outcome IN ('success', 'failure')),
+    http_status INTEGER,
+    error_message TEXT,
+    received_at TEXT,
+    expires_at TEXT,
+    record_count INTEGER,
+    UNIQUE (attempt_id, region_id, type_id),
+    CHECK (
+        (outcome = 'success' AND received_at IS NOT NULL
+         AND expires_at IS NOT NULL AND record_count IS NOT NULL
+         AND record_count >= 0 AND error_message IS NULL)
+        OR
+        (outcome = 'failure' AND record_count IS NULL)
+    )
+);
+
+CREATE TABLE history_check (
+    region_id INTEGER NOT NULL,
+    type_id INTEGER NOT NULL,
+    latest_attempt_id INTEGER NOT NULL,
+    last_success_id INTEGER,
+    data_revision INTEGER NOT NULL DEFAULT 0 CHECK (data_revision >= 0),
+    PRIMARY KEY (region_id, type_id),
+    FOREIGN KEY (latest_attempt_id, region_id, type_id)
+        REFERENCES history_attempt (attempt_id, region_id, type_id),
+    FOREIGN KEY (last_success_id, region_id, type_id)
+        REFERENCES history_attempt (attempt_id, region_id, type_id)
+);
+
+CREATE TABLE history_day (
+    region_id INTEGER NOT NULL,
+    type_id INTEGER NOT NULL,
+    day TEXT NOT NULL,
+    average REAL NOT NULL,
+    highest REAL NOT NULL,
+    lowest REAL NOT NULL,
+    volume INTEGER NOT NULL,
+    order_count INTEGER NOT NULL,
+    source_attempt_id INTEGER NOT NULL,
+    PRIMARY KEY (region_id, type_id, day),
+    FOREIGN KEY (region_id, type_id)
+        REFERENCES history_check (region_id, type_id),
+    FOREIGN KEY (source_attempt_id, region_id, type_id)
+        REFERENCES history_attempt (attempt_id, region_id, type_id)
+);
+
+CREATE TABLE history_summary (
+    region_id INTEGER NOT NULL,
+    type_id INTEGER NOT NULL,
+    source_attempt_id INTEGER NOT NULL,
+    data_revision INTEGER NOT NULL CHECK (data_revision >= 0),
+    algorithm_version TEXT NOT NULL,
+    start_date TEXT NOT NULL,
+    end_date TEXT NOT NULL,
+    missing INTEGER NOT NULL CHECK (missing BETWEEN 0 AND 10),
+    highest TEXT NOT NULL,
+    average TEXT NOT NULL,
+    lowest TEXT NOT NULL,
+    order_count INTEGER NOT NULL,
+    volume TEXT NOT NULL,
+    PRIMARY KEY (region_id, type_id),
+    FOREIGN KEY (region_id, type_id)
+        REFERENCES history_check (region_id, type_id),
+    FOREIGN KEY (source_attempt_id, region_id, type_id)
+        REFERENCES history_attempt (attempt_id, region_id, type_id)
+);
+
+CREATE INDEX history_attempt_pair_time
+    ON history_attempt (region_id, type_id, completed_at, attempt_id);
+CREATE INDEX history_attempt_completed ON history_attempt (completed_at);
+```
+
+Dates are ISO calendar dates. Timestamps are UTC ISO strings normalized to a
+single fixed-precision representation before storage, so ordering and pruning
+are consistent. Summary prices and volume are decimal strings, preserving the
+snippet's decimal results without converting them back to binary floats.
+`start_date` is the newest day and `end_date` the oldest, matching the snippet.
+The stored summary's source attempt supplies its receipt and expiry timestamps.
+Its data revision is the revision used to calculate it.
+
+The foreign keys associate attempts with the correct pair. The store must also
+validate that `last_success_id`, daily provenance, and summary provenance refer
+to successful attempts, and that the summary has the expected ten-day window.
+The latest attempt and last successful response may be different attempts. A
+failure on the first attempt creates a check with no last success, daily rows,
+or summary. A skipped pre-check creates no attempt or check.
+
+For an accepted response, insert its attempt, update the check, merge daily
+rows, advance the revision if values changed, and replace the summary in one
+transaction. For a failed response or validation, record the failed attempt
+and update only the latest-attempt reference in a separate transaction.
+Preserve the previous success and its data. If a database failure prevents
+recording the attempt itself, report that failure explicitly; do not claim the
+attempt was persisted. Do not claim atomicity across different pairs in a
+batch.
+
 ## Implementation phases
 
 ### Phase 1: settle contracts
@@ -378,7 +606,8 @@ slice.
   against the schema.
 - Confirm expiry-field, price-precision, retention, and revision semantics
   against the schema.
-- Specify the new schema and database path without changing the legacy store.
+- Review the proposed API and schema, including the caller-supplied database
+  path, without changing the legacy store.
 
 **Exit criterion:** the new package has a distinct module name, database path,
 and data contract. Existing consumers and legacy behavior remain unchanged.
