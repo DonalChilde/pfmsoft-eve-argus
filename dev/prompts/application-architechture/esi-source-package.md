@@ -2,7 +2,7 @@
 
 ## Status
 
-**Active implementation plan.**
+**Implementation complete.** Consumer migration remains out of scope.
 
 This plan builds a working ESI source package in isolation. Do not migrate
 consuming application workflows as part of this work. After the package meets
@@ -426,10 +426,15 @@ tested without running consumer workflows.
 
 Complete these steps in order. Keep each change focused, tested, and committed.
 
-### 1. Verify the source contract
+### 1. Verify the source contract — complete
 
 - Before implementation, capture results from the full maintained test suite.
-  Record existing failures as the regression baseline.
+  Record existing failures as the regression baseline. Baseline captured on
+  2026-12-30 with
+  `uv run --no-sync pytest -o log_file=dev/tmp/esi-source-baseline.log`:
+  1,750 passed, 35 warnings, and 15 setup errors. All 15 errors are in
+  `tests/test_market_order_summary_performance_proof.py` and report
+  `ModuleNotFoundError: No module named 'market_order_summary_performance'`.
 - Read the installed `pfmsoft-eve-link` request, job, result, error, and
   cancellation APIs.
 - Confirm which endpoint operations are required by the current source layer.
@@ -446,7 +451,7 @@ Complete these steps in order. Keep each change focused, tested, and committed.
 `eve-link` are explicit, with no unresolved assumption about job lifetime,
 result correlation, or the proposed public API.
 
-### 2. Define the package API
+### 2. Define the package API — complete
 
 - Establish which request, response, result, metadata, and error types callers
   may import from `pfmsoft.eve_argus.esi_source`.
@@ -464,7 +469,7 @@ result correlation, or the proposed public API.
 exposing database, CLI, or report types, and has no compatibility dependency
 on the old package.
 
-### 3. Complete request construction and execution
+### 3. Complete request construction and execution — complete
 
 - Implement or refine request functions for every operation in the supported
   source list.
@@ -483,7 +488,7 @@ on the old package.
 request and exposes its source outcome without hidden failures. Batch callers
 can process results incrementally without accumulating the complete result set.
 
-### 4. Complete response conversion
+### 4. Complete response conversion — complete
 
 - Convert successful ESI responses into validated Eve-Argus response models.
 - Retain request parameters needed to identify the returned dataset.
@@ -500,7 +505,7 @@ can process results incrementally without accumulating the complete result set.
 **Exit criterion:** all supported successful response shapes convert into
 typed models, and invalid, incomplete, or failed results remain explicit.
 
-### 5. Add isolated tests and package documentation
+### 5. Add isolated tests and package documentation — complete
 
 Add focused tests in `tests/pfmsoft/eve_argus/esi_source/` for:
 
@@ -535,7 +540,7 @@ ownership boundary.
 **Exit criterion:** the focused test suite verifies source behavior without
 requiring application databases, CLI context, or report fixtures.
 
-### 6. Verify the package before integration
+### 6. Verify the package before integration — complete
 
 - Run the focused `esi_source` package tests.
 - Run Ruff, formatting, and `ty` checks for the changed package and tests.
@@ -552,6 +557,26 @@ requiring application databases, CLI context, or report fixtures.
 **Exit criterion:** the source package is independently usable, fully tested
 against a mocked `eve-link` boundary, and expected consumer migrations are
 recorded for the separate integration plan.
+
+## Implementation result
+
+Implemented `pfmsoft.eve_argus.esi_source` with typed request builders,
+msgspec response models and converters, source errors, raw result streaming,
+market-history outcome streaming, and complete universe-name aggregation.
+The package uses the pinned `2026-11-19` compatibility date and does not import
+the existing `esi` package or configure EveLink.
+
+Validation completed:
+
+- Focused package tests: 50 passed.
+- Full test suite: 1,800 passed, 35 warnings, and 15 setup errors. This matches
+  the baseline's 15 errors in
+  `tests/test_market_order_summary_performance_proof.py`, all caused by the
+  missing `market_order_summary_performance` module.
+- Ruff lint, Ruff formatting check, and `ty` checks passed for the package and
+  its tests.
+- The 125 corporation blueprint location flags match the pinned schema.
+- Response validation uses `msgspec`; Pydantic is not required by this package.
 
 ## Stop boundary
 
