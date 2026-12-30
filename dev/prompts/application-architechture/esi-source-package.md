@@ -23,6 +23,23 @@ into validated Eve-Argus ESI models.
 The source package must be useful and testable on its own. It must not own
 durable persistence or report workflows.
 
+## ESI compatibility policy
+
+Eve-Argus supports one ESI compatibility date at a time. The selected schema
+date is `2026-11-19`; build the response models against that schema. Define the
+date once in code and use it for every ESI request:
+
+```python
+ESI_COMPATIBILITY_DATE = "2026-11-19"
+```
+
+Do not select the date dynamically or allow callers to override it per request.
+
+This is a deliberate compatibility limit. A newer ESI schema or compatibility
+date requires an Eve-Argus code update to revise the constant, verify and update
+the affected models, and test the response conversions. Eve-Argus does not
+promise simultaneous support for multiple compatibility dates.
+
 ## Boundary
 
 Create a new `pfmsoft.eve_argus.esi_source` package. Keep the existing
@@ -224,17 +241,18 @@ does not represent one row in that response. Use the `Response` suffix for
 these top-level models; use dataset-qualified names for nested models.
 
 The field inventory below uses the existing ESI models as a starting point.
-Verify field names, types, optionality, enum values, and supported compatibility
-dates against the current ESI and `eve-link` contracts before implementation.
-Do not treat this inventory as a verified external schema or preserve old
-model names for compatibility.
+Verify field names, types, optionality and enum values against the selected ESI
+schema and `eve-link` contract before implementation. Do not treat this
+inventory as a verified external schema or preserve old model names for
+compatibility.
 
 ### Shared metadata and outcomes
 
-- `ResponseMetadata`: `received_at` and `expires_at`. Propose timezone-aware
-  UTC `datetime` values, with `received_at` required and `expires_at` optional.
-  Missing receipt time or malformed timestamps cause a typed conversion error;
-  an absent expiry is not an error.
+- `ResponseMetadata`: `received_at` and `expires_at` are UTC ISO 8601 strings,
+  matching `eve-link`; `received_at` is required and `expires_at` is optional.
+  Keep these values as strings. Callers can parse them with `Whenever.Instant`
+  when they need date/time operations. Missing receipt time or malformed
+  timestamps cause a typed conversion error; an absent expiry is not an error.
 - Each successful response model contains `metadata: ResponseMetadata`, its
   request-specific dataset identifiers, and its validated response data.
   Preserve other source metadata through the correlated raw result rather than
@@ -339,6 +357,9 @@ tested without running consumer workflows.
   submitting each request.
 - Keep operation-specific batching in this package. Preserve the correlation
   and outcome of each result in a batch; do not discard partial failures.
+- Define the selected schema's compatibility date once as
+  `ESI_COMPATIBILITY_DATE` and apply it to every request. Do not expose a
+  per-request or user-configurable compatibility-date override.
 - Provide one-stop single-request operations and batch operations where useful.
   Stream typed success-or-failure outcomes for batches so individual failures
   do not prevent handling other results.
@@ -385,7 +406,8 @@ result correlation, or the proposed public API.
   compositions of those independent layers, including their outcome types.
 - Define single-result and multi-result behavior, including empty batches,
   partial failures, malformed correlation data, and early stream closure.
-- Preserve response receipt and expiry timestamps in a consistent representation.
+- Preserve response receipt and expiry timestamps as UTC ISO 8601 strings.
+  Callers can use `Whenever.Instant` for date/time operations.
 - Keep endpoint-specific models in the ESI package unless they carry business
   semantics owned by another capability.
 
@@ -399,8 +421,8 @@ on the old package.
   source list.
 - Validate required IDs, language values, credentials, and other arguments
   before submitting each request.
-- Preserve compatibility dates and authorization identity in authenticated
-  requests.
+- Use `ESI_COMPATIBILITY_DATE` (`2026-11-19`) for every request, and preserve
+  authorization identity in authenticated requests.
 - Consume complete single-request jobs and stream batch results as they arrive.
   Close jobs on normal completion, early exit, failure, and cancellation.
 - Batch universe-name lookups within the documented ESI limit and retain
@@ -434,6 +456,7 @@ typed models, and invalid, incomplete, or failed results remain explicit.
 Add focused tests in `tests/pfmsoft/eve_argus/esi_source/` for:
 
 - each supported request's operation ID, parameters, headers, and authorization;
+- consistent use of the single compatibility date across requests;
 - successful result conversion and metadata preservation;
 - ESI failure results and job-level failures;
 - one-stop single-request success and typed failures;
@@ -463,9 +486,11 @@ requiring application databases, CLI context, or report fixtures.
 
 - Run the focused `esi_source` package tests.
 - Run Ruff, formatting, and `ty` checks for the changed package and tests.
-- Run the full maintained test suite to detect regressions. Record failures
-  caused by the intentional breaking API change for the integration plan;
-  do not adapt consumers in this phase.
+- Capture the full maintained test-suite results before implementation. After
+  implementation, rerun the suite and confirm there are no new failures
+  compared with that baseline. Record unrelated baseline failures. Do not treat
+  failures as expected because of the new package API; consumer migrations
+  belong to the later integration plan.
 - Confirm the package imports through its public `esi_source` surface and
   performs successful mocked single-request and streaming request-to-model
   flows, both through the separate layers and through one-stop methods.
