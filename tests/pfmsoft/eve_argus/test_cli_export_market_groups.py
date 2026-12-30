@@ -143,10 +143,10 @@ def test_argus_market_group_queries_include_descendants(
             (4, 9),
             ("Schiffe", "Fregatten"),
         )
-        assert snapshot.market_group_type_ids(4) == ()
-        assert snapshot.market_group_type_ids(4, descendants=True) == (587,)
-        assert snapshot.market_group_type_ids(9) == (587,)
-        assert snapshot.published_type_ids() == (587, 589)
+        assert snapshot.market_group_type_ids(4) == set()
+        assert snapshot.market_group_type_ids(4, descendants=True) == {587}
+        assert snapshot.market_group_type_ids(9) == {587}
+        assert snapshot.published_type_ids() == {587, 589}
         with pytest.raises(LookupError, match="999"):
             snapshot.market_group_path(999)
         with pytest.raises(LookupError, match="999"):

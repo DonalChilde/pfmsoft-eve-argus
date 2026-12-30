@@ -207,13 +207,17 @@ ESI request. These queries belong to the public `ArgusSnapshot` API:
 
 | Query | Returns | Rule | This step |
 | --- | --- | --- | --- |
-| `market_type_ids(published=True)` | Sorted type IDs | `market_group_id` is present | Add |
+| `market_type_ids(published=True)` | Set of type IDs | `market_group_id` is present | Add |
 | `type_names(type_ids=None, published=True, language=None)` | Names keyed by type ID | All types, or the requested IDs | Add |
 | `groups(published=None, language=None)` | Group records keyed by ID | All groups | Add filter |
 | `categories(published=None, language=None)` | Category records keyed by ID | All categories | Add filter |
 
-`published_type_ids()` and `types(published=None, language=None)` already exist
-and do not change in this step.
+**Status: completed.** The queries in this table are implemented and tested.
+`market_type_ids()` returns only IDs, so it has no language argument.
+
+`published_type_ids()` and `types(published=None, language=None)` already
+existed. Queries that return type IDs, including `market_group_type_ids()` and
+`market_group_memberships()`, use sets. Code that writes output sorts the IDs.
 
 The `published` filter has these values:
 

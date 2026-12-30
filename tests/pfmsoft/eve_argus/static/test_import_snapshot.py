@@ -149,7 +149,7 @@ imported = import_release(settings, source=source)
 assert imported.database.is_file()
 with open_static_snapshot(settings) as snapshot:
     assert snapshot.market_group_paths() == {10: ((10,), ("Root",))}
-    assert snapshot.market_group_memberships() == {10: (34,)}
+    assert snapshot.market_group_memberships() == {10: {34}}
 assert not (settings.argus_dynamic_database.parent / "cache").exists()
 """,
         str(tmp_path),
@@ -716,7 +716,7 @@ def test_import_localization_publication_and_report(
         assert tuple(snapshot.types(published=True)) == (34, 37)
         assert tuple(snapshot.types(published=False)) == (35,)
         assert len(snapshot.types()) == 4
-        assert snapshot.published_type_ids() == (34, 37)
+        assert snapshot.published_type_ids() == {34, 37}
         assert (
             snapshot.market_group(20, language="de").description == "Ship descriptions"
         )

@@ -129,7 +129,7 @@ def _export_market_groups(
                     name=record.name,
                     parent_group_id=record.parent_group_id,
                     str_path=path_names,
-                    types=memberships[group_id],
+                    types=tuple(sorted(memberships[group_id])),
                 )
     else:
         if language is not None:

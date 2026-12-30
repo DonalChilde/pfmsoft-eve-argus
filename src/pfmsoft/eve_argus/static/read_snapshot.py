@@ -48,6 +48,11 @@ def _optional_bool(value: int | None) -> bool | None:
     return None if value is None else bool(value)
 
 
+def _check_published(published: bool | None) -> None:
+    if published is not None and type(published) is not bool:
+        raise ValueError("published must be bool or None")
+
+
 def _ids(value: str) -> tuple[int, ...]:
     result = json.loads(value)
     if not isinstance(result, list) or not all(type(item) is int for item in result):
@@ -192,11 +197,19 @@ class ArgusSnapshot:
         return _compare_schemas(candidate, baseline=retained, datasets=datasets)
 
     def categories(
-        self, *, language: Language | None = None
+        self, *, published: bool | None = None, language: Language | None = None
     ) -> dict[int, CategoryRecord]:
-        """Read localized categories keyed by their source IDs."""
+        """Read localized categories keyed by their source IDs.
+
+        Args:
+            published: Publication flag to match, or None for every category.
+            language: Language override, or None for the captured language.
+        """
         selected = self._resolve_language(language)
+        _check_published(published)
         self._require_dataset("categories", version=2)
+        condition = "" if published is None else "WHERE c.published=?"
+        parameters = (selected,) if published is None else (selected, published)
         return {
             row["category_id"]: CategoryRecord(
                 category_id=row["category_id"],
@@ -208,8 +221,8 @@ class ArgusSnapshot:
                 "SELECT c.*, l.name FROM categories c "
                 "LEFT JOIN category_translations l "
                 "ON l.category_id=c.category_id AND l.language=? "
-                "ORDER BY c.category_id",
-                (selected,),
+                f"{condition} ORDER BY c.category_id",
+                parameters,
             )
         }
 
@@ -325,10 +338,21 @@ class ArgusSnapshot:
             )
         }
 
-    def groups(self, *, language: Language | None = None) -> dict[int, GroupRecord]:
-        """Read localized inventory groups keyed by their source IDs."""
+    def groups(
+        self, *, published: bool | None = None, language: Language | None = None
+    ) -> dict[int, GroupRecord]:
+        """Read localized inventory groups keyed by their source IDs.
+
+        Args:
+            published: Publication flag to match, or None for every group.
+                Groups without a flag are returned only for None.
+            language: Language override, or None for the captured language.
+        """
         selected = self._resolve_language(language)
+        _check_published(published)
         self._require_dataset("groups", version=2)
+        condition = "" if published is None else "WHERE g.published=?"
+        parameters = (selected,) if published is None else (selected, published)
         return {
             row["group_id"]: GroupRecord(
                 group_id=row["group_id"],
@@ -345,8 +369,8 @@ class ArgusSnapshot:
                 "SELECT g.*, l.name FROM groups g "
                 "LEFT JOIN group_translations l "
                 "ON l.group_id=g.group_id AND l.language=? "
-                "ORDER BY g.group_id",
-                (selected,),
+                f"{condition} ORDER BY g.group_id",
+                parameters,
             )
         }
 
@@ -480,8 +504,7 @@ class ArgusSnapshot:
     ) -> dict[int, TypeRecord]:
         """Read ID-keyed records, filtering publication in SQL when requested."""
         selected = self._resolve_language(language)
-        if published is not None and type(published) is not bool:
-            raise ValueError("published must be bool or None")
+        _check_published(published)
         condition = "" if published is None else "WHERE t.published=?"
         parameters = (selected,) if published is None else (selected, published)
         return {
@@ -527,15 +550,75 @@ class ArgusSnapshot:
             )
         }
 
-    def published_type_ids(self) -> tuple[int, ...]:
-        """Read sorted published IDs without constructing type records."""
+    def published_type_ids(self) -> set[int]:
+        """Read published type IDs without constructing type records."""
         self._check()
-        return tuple(
+        return {
             row[0]
             for row in self._connection.execute(
-                "SELECT type_id FROM types WHERE published=1 ORDER BY type_id"
+                "SELECT type_id FROM types WHERE published=1"
             )
-        )
+        }
+
+    def market_type_ids(self, *, published: bool | None = True) -> set[int]:
+        """Read IDs of types assigned to a market group.
+
+        Args:
+            published: Publication flag to match, or None for every grouped type.
+        """
+        self._check()
+        _check_published(published)
+        condition = "" if published is None else "AND published=?"
+        parameters = () if published is None else (published,)
+        return {
+            row[0]
+            for row in self._connection.execute(
+                f"SELECT type_id FROM types WHERE market_group_id IS NOT NULL {condition}",
+                parameters,
+            )
+        }
+
+    def type_names(
+        self,
+        type_ids: set[int] | None = None,
+        *,
+        published: bool | None = True,
+        language: Language | None = None,
+    ) -> dict[int, str]:
+        """Read localized type names keyed by type ID.
+
+        Unknown IDs and IDs excluded by the publication filter are omitted.
+
+        Args:
+            type_ids: IDs to read, or None for every type.
+            published: Publication flag to match, or None for every type.
+            language: Language override, or None for the captured language.
+
+        Raises:
+            ValueError: If an argument is invalid or a selected type has no name
+                in the requested language.
+        """
+        selected = self._resolve_language(language)
+        _check_published(published)
+        conditions: list[str] = []
+        parameters: list[object] = [selected]
+        if type_ids is not None:
+            conditions.append("t.type_id IN (SELECT value FROM json_each(?))")
+            parameters.append(json.dumps(sorted(type_ids)))
+        if published is not None:
+            conditions.append("t.published=?")
+            parameters.append(published)
+        condition = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        return {
+            row["type_id"]: _localized_name(row, key="type_id")
+            for row in self._connection.execute(
+                "SELECT t.type_id, l.name FROM types t "
+                "LEFT JOIN type_translations l "
+                "ON l.type_id=t.type_id AND l.language=? "
+                f"{condition} ORDER BY t.type_id",
+                parameters,
+            )
+        }
 
     def resolve_type_market_path(
         self, type_id: int, *, language: Language | None = None
@@ -630,8 +713,8 @@ class ArgusSnapshot:
 
     def market_group_type_ids(
         self, group_id: int, *, descendants: bool = False
-    ) -> tuple[int, ...]:
-        """Read sorted published IDs for a group, optionally including descendants."""
+    ) -> set[int]:
+        """Read published IDs for a group, optionally including descendants."""
         self._check()
         if type(descendants) is not bool:
             raise ValueError("descendants must be bool")
@@ -641,21 +724,18 @@ class ArgusSnapshot:
             query = (
                 "SELECT t.type_id FROM types t JOIN market_group_paths p "
                 "ON p.market_group_id=t.market_group_id "
-                "WHERE p.ancestor_group_id=? AND t.published=1 ORDER BY t.type_id"
+                "WHERE p.ancestor_group_id=? AND t.published=1"
             )
         else:
-            query = (
-                "SELECT type_id FROM types WHERE market_group_id=? "
-                "AND published=1 ORDER BY type_id"
-            )
-        return tuple(row[0] for row in self._connection.execute(query, (group_id,)))
+            query = "SELECT type_id FROM types WHERE market_group_id=? AND published=1"
+        return {row[0] for row in self._connection.execute(query, (group_id,))}
 
     def market_group_memberships(
         self, *, language: Language | None = None
-    ) -> dict[int, tuple[int, ...]]:
-        """Return sorted, directly assigned published type IDs for every group.
+    ) -> dict[int, set[int]]:
+        """Return directly assigned published type IDs for every group.
 
-        Groups without published types map to an empty tuple. Descendants are
+        Groups without published types map to an empty set. Descendants are
         not included. The selected language must have valid group translations.
 
         Args:
@@ -665,20 +745,19 @@ class ArgusSnapshot:
             ValueError: If a published type references a missing market group
                 or a required group translation or language is invalid.
         """
-        members: dict[int, list[int]] = {
-            group_id: [] for group_id in self.market_groups(language=language)
+        members: dict[int, set[int]] = {
+            group_id: set() for group_id in self.market_groups(language=language)
         }
         for group_id, type_id in self._connection.execute(
             "SELECT market_group_id, type_id FROM types "
-            "WHERE published=1 AND market_group_id IS NOT NULL "
-            "ORDER BY market_group_id, type_id"
+            "WHERE published=1 AND market_group_id IS NOT NULL"
         ):
             if group_id not in members:
                 raise ValueError(
                     f"Type {type_id} refers to missing market group {group_id}"
                 )
-            members[group_id].append(type_id)
-        return {group_id: tuple(type_ids) for group_id, type_ids in members.items()}
+            members[group_id].add(type_id)
+        return members
 
 
 @contextmanager

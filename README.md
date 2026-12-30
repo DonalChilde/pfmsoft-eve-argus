@@ -49,7 +49,8 @@ database without creating files or taking dynamic-database write locks.
 The captured generation ID, release ID and database path cannot be changed.
 Single-record reads raise `LookupError` when no record exists. Collection reads
 return dictionaries keyed by record ID. `types(published=True)` filters in SQL;
-`published_type_ids()` returns sorted IDs without loading complete records.
+`published_type_ids()`, `market_type_ids()` and `market_group_type_ids()` return
+sets of IDs without loading complete records.
 `groups()`, `categories()` and `meta_groups()` return localized source records
 for type relationships. `regions()` and `solar_systems()` return localized map
 records. New imports include these datasets. Older retained generations remain
@@ -62,8 +63,8 @@ the snapshot language. Each path has the `MarketGroupPath` type: a pair of ID
 and name tuples. Paths are derived during import and stored in the Argus static
 database, not a separate cache. An unknown group or invalid path raises an error.
 
-`market_group_memberships()` returns the directly assigned published type IDs
-for every market group. Groups without published types have empty tuples. Pass
+`market_group_memberships()` returns a set of directly assigned published type
+IDs for every market group. Groups without published types have empty sets. Pass
 `language` to select which group translations to validate.
 
 `open_release_source(database, release=None)` in

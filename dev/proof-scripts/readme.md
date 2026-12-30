@@ -31,5 +31,13 @@ Check the script itself for any specific arguments or prerequisites.
 - `proof-output/` - Generated output, organized into per-script subdirectories.
 - `docs/` - Supporting notes, plans, or generated documentation for proof work.
 
-Contents of these subdirectories are ignored by Git, so do not treat local
-outputs or notes as shared or durable project documentation.
+Git ignores the contents of `logging/` and `proof-output/`, so do not treat
+local logs or outputs as shared or durable.
+
+Git tracks files in `tests/` and `docs/`. Proof-script tests must be retained
+until someone deletes them. They are not part of the default test run, so run
+them by path:
+
+```shell
+uv run pytest dev/proof-scripts/tests
+```

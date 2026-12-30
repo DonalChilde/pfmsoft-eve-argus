@@ -75,7 +75,7 @@ def test_keyed_records_filters_and_missing_records(settings: EveArgusSettings) -
         assert tuple(snapshot.types()) == (34, 35, 36)
         assert tuple(snapshot.types(published=True)) == (34,)
         assert tuple(snapshot.types(published=False)) == (35,)
-        assert snapshot.published_type_ids() == (34,)
+        assert snapshot.published_type_ids() == {34}
         assert snapshot.type(34).volume == 0.01
         assert snapshot.type(34).published is True
         assert snapshot.type(35).published is False
@@ -93,6 +93,77 @@ def test_keyed_records_filters_and_missing_records(settings: EveArgusSettings) -
         snapshot.published_type_ids()
     with pytest.raises(RuntimeError, match="closed"):
         snapshot.types()
+
+
+def test_market_type_ids_filters_by_publication(settings: EveArgusSettings) -> None:
+    """Select only grouped types and default to the published ones."""
+    release = StaticSettings.from_application(settings).releases / "fixture.sqlite"
+    with open_database(release, read_only=False) as connection:
+        connection.executemany(
+            "INSERT INTO types (type_id, group_id, published, market_group_id, "
+            "description_present) VALUES (?, 1, ?, 10, 0)",
+            [(38, False), (37, None)],
+        )
+    with open_static_snapshot(settings) as snapshot:
+        assert snapshot.market_type_ids() == {34}
+        assert snapshot.market_type_ids(published=False) == {38}
+        assert snapshot.market_type_ids(published=None) == {34, 37, 38}
+        with pytest.raises(ValueError, match="published"):
+            snapshot.market_type_ids(published=1)  # ty: ignore[invalid-argument-type]
+    with pytest.raises(RuntimeError, match="closed"):
+        snapshot.market_type_ids()
+
+
+def test_type_names_selects_ids_publication_and_language(
+    settings: EveArgusSettings,
+) -> None:
+    """Return names only for requested types that pass the publication filter."""
+    with open_static_snapshot(settings) as snapshot:
+        assert snapshot.type_names() == {34: "34 en"}
+        assert snapshot.type_names(published=None) == {
+            34: "34 en",
+            35: "35 en",
+            36: "36 en",
+        }
+        assert snapshot.type_names({35, 999}, published=False, language="de") == {
+            35: "35 de"
+        }
+        assert snapshot.type_names({35, 36}) == {}
+        assert snapshot.type_names(set(), published=None) == {}
+        with pytest.raises(ValueError, match="published"):
+            snapshot.type_names(published=1)  # ty: ignore[invalid-argument-type]
+
+
+@pytest.mark.parametrize("query", ["groups", "categories"])
+def test_group_and_category_publication_filters(
+    settings: EveArgusSettings, query: str
+) -> None:
+    """Filter on request while keeping every record by default."""
+    release = StaticSettings.from_application(settings).releases / "fixture.sqlite"
+    with open_database(release, read_only=False) as connection:
+        connection.execute("INSERT INTO categories VALUES (2, NULL, 0)")
+        connection.executemany(
+            "INSERT INTO category_translations VALUES (?, 'en', 'Category')",
+            [(1,), (2,)],
+        )
+        connection.executemany(
+            "INSERT INTO groups (group_id, category_id, published) VALUES (?, 1, ?)",
+            [(2, True), (3, False)],
+        )
+        connection.executemany(
+            "INSERT INTO group_translations VALUES (?, 'en', 'Group')", [(2,), (3,)]
+        )
+    every, published, unpublished = {
+        "groups": ((1, 2, 3), (2,), (3,)),
+        "categories": ((1, 2), (1,), (2,)),
+    }[query]
+    with open_static_snapshot(settings) as snapshot:
+        read = getattr(snapshot, query)
+        assert tuple(read()) == every
+        assert tuple(read(published=True)) == published
+        assert tuple(read(published=False)) == unpublished
+        with pytest.raises(ValueError, match="published"):
+            read(published=1)
 
 
 @pytest.mark.parametrize(
@@ -146,11 +217,11 @@ def test_batch_direct_market_group_memberships(settings: EveArgusSettings) -> No
         )
     with open_static_snapshot(settings) as snapshot:
         assert snapshot.market_group_memberships() == {
-            10: (34, 35),
-            20: (37, 38),
-            30: (),
+            10: {34, 35},
+            20: {37, 38},
+            30: set(),
         }
-        assert snapshot.market_group_type_ids(10, descendants=False) == (34, 35)
+        assert snapshot.market_group_type_ids(10, descendants=False) == {34, 35}
     with pytest.raises(RuntimeError, match="closed"):
         snapshot.market_group_memberships()
 
@@ -175,7 +246,7 @@ def test_batch_market_memberships_use_language_override(
     with open_database(database, read_only=False) as connection:
         connection.execute("DELETE FROM market_group_translations WHERE language='en'")
     with open_static_snapshot(settings) as snapshot:
-        assert snapshot.market_group_memberships(language="de") == {10: (34,)}
+        assert snapshot.market_group_memberships(language="de") == {10: {34}}
         with pytest.raises(ValueError, match="translation"):
             snapshot.market_group_memberships()
         with pytest.raises(ValueError, match="language"):
@@ -354,7 +425,7 @@ def test_no_active_release_and_empty_collections(settings: EveArgusSettings) -> 
         assert snapshot.market_groups() == {}
         assert snapshot.market_group_paths() == {}
         assert snapshot.market_group_memberships() == {}
-        assert snapshot.published_type_ids() == ()
+        assert snapshot.published_type_ids() == set()
 
 
 def test_missing_derived_path_is_an_error(settings: EveArgusSettings) -> None:
