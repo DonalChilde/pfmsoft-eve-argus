@@ -2,7 +2,7 @@
 
 import asyncio
 import sqlite3
-from collections.abc import AsyncGenerator, AsyncIterator, Iterator, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterator, Sequence
 from contextlib import asynccontextmanager
 from datetime import date
 from decimal import Decimal
@@ -19,10 +19,11 @@ from pfmsoft.eve_link import (
     EsiSuccess,
     EveLink,
     EveLinkJobError,
+    ProgressSnapshot,
 )
 from whenever import Instant
 
-from pfmsoft.eve_argus.esi_source.errors import EsiRequestError
+from pfmsoft.eve_argus.esi_source.errors import EsiRequestError, ObserverError
 from pfmsoft.eve_argus.esi_source.models import (
     FetchFailure,
     FetchOutcome,
@@ -49,6 +50,75 @@ from tests.pfmsoft.eve_argus.esi_source.conftest import (
 
 KEY = HistoryKey(region_id=1, type_id=34)
 NOW = Instant("2026-12-30T14:00:00Z")
+
+
+def test_reports_committed_and_preflight_outcomes(store: HistoryStore) -> None:
+    """Observers see stored writes and every distinct preflight outcome."""
+    from pfmsoft.eve_argus.market_history_new.models import UpdateResult
+
+    results: list[UpdateResult] = []
+
+    def report(result: UpdateResult) -> None:
+        if result.outcome == "updated":
+            state = store.check(key=result.key)
+            assert state is not None and state.last_success is not None
+        results.append(result)
+
+    updater = service(store, Source([success(response())]))
+    batch = asyncio.run(
+        updater.update_region(region_id=1, type_ids=[34, 34, 99], on_result=report)
+    )
+    assert tuple(results) == batch.results
+    assert {item.outcome for item in results} == {"updated", "invalid"}
+    results.clear()
+    asyncio.run(updater.update(key=KEY, on_result=report))
+    assert [item.outcome for item in results] == ["fresh"]
+
+
+def test_reporting_failure_preserves_success_and_releases_gate(
+    store: HistoryStore,
+) -> None:
+    """A callback failure neither changes successful state nor holds the gate."""
+
+    def report(_result: object) -> None:
+        raise ValueError("broken observer")
+
+    updater = service(store, Source([success(response())]))
+    with pytest.raises(ObserverError, match="broken observer"):
+        asyncio.run(updater.update(key=KEY, on_result=report))
+    state = store.check(key=KEY)
+    assert state is not None and state.latest_attempt.outcome == "success"
+    assert asyncio.run(updater.update(key=KEY)).outcome == "fresh"
+
+
+def test_batch_failure_retains_secondary_observer_diagnostic(
+    store: HistoryStore,
+) -> None:
+    """Source failure notes survive the service's batch-error boundary."""
+    from pfmsoft.eve_argus.esi_source.errors import EsiSourceError
+
+    class BrokenSource(Source):
+        @asynccontextmanager
+        async def market_histories(
+            self,
+            *,
+            region_id: int,
+            type_ids: set[int],
+            on_progress: Callable[[ProgressSnapshot], None] | None = None,
+        ) -> AsyncGenerator[AsyncIterator[FetchOutcome[MarketHistoryResponse]]]:
+            """Fail on stream exit with a secondary reporting diagnostic."""
+            async with super().market_histories(
+                region_id=region_id, type_ids=type_ids, on_progress=on_progress
+            ) as values:
+                yield values
+            error = EsiSourceError("source unavailable")
+            error.add_note("observer also failed")
+            raise error
+
+    with pytest.raises(BatchUpdateError) as caught:
+        asyncio.run(service(store, BrokenSource([])).update(key=KEY))
+    assert caught.value.__notes__ == ["observer also failed"]
+    assert caught.value.unresolved == (KEY,)
 
 
 class Static:
@@ -152,14 +222,28 @@ class Source:
 
     @asynccontextmanager
     async def market_histories(
-        self, *, region_id: int, type_ids: set[int]
+        self,
+        *,
+        region_id: int,
+        type_ids: set[int],
+        on_progress: Callable[[ProgressSnapshot], None] | None = None,
     ) -> AsyncGenerator[AsyncIterator[FetchOutcome[MarketHistoryResponse]]]:
         """Yield predetermined outcomes."""
         self.requests.append(type_ids)
+        if on_progress is not None:
+            on_progress(ProgressSnapshot(total=len(type_ids)))
 
         async def values() -> AsyncIterator[FetchOutcome[MarketHistoryResponse]]:
             for outcome in self.outcomes:
                 yield outcome
+            if on_progress is not None:
+                on_progress(
+                    ProgressSnapshot(
+                        state="completed",
+                        total=len(type_ids),
+                        completed=len(self.outcomes),
+                    )
+                )
 
         yield values()
 

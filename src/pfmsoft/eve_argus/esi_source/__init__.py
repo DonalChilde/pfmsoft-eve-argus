@@ -12,6 +12,7 @@ from pfmsoft.eve_argus.esi_source.errors import (
     EsiRequestError,
     EsiResponseValidationError,
     EsiSourceError,
+    ObserverError,
     UniverseNamesAggregateError,
 )
 from pfmsoft.eve_argus.esi_source.models import (
@@ -35,7 +36,7 @@ from pfmsoft.eve_argus.esi_source.models import (
     UniverseNamesResponse,
     UniverseTypeIdsResponse,
 )
-from pfmsoft.eve_argus.esi_source.source import EsiSource
+from pfmsoft.eve_argus.esi_source.source import EsiSource, ProgressReporter
 
 __all__ = [
     "ESI_COMPATIBILITY_DATE",
@@ -56,6 +57,8 @@ __all__ = [
     "MarketHistoryResponse",
     "MarketOrderRange",
     "MarketPricesResponse",
+    "ObserverError",
+    "ProgressReporter",
     "RegionMarketOrdersResponse",
     "RegionMarketTypeIdsResponse",
     "RequestIdentity",

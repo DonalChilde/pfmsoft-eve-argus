@@ -7,10 +7,11 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
+from time import monotonic
 from typing import Annotated
 
 import typer
-from pfmsoft.eve_sd.errors import SdeError
+from pfmsoft.eve_link import EveLinkError, create_eve_link
 from rich.console import Console
 from rich.progress import (
     BarColumn,
@@ -23,13 +24,16 @@ from rich.progress import (
 )
 
 from pfmsoft.eve_argus.application.market_history import (
+    HistoryEvent,
+    HistoryPairOutcome,
+    HistoryProgress,
+    HistoryRegionResult,
+    HistoryTotals,
     MarketHistoryDiscoveryFailed,
     MarketHistoryDiscoveryStarted,
-    MarketHistoryPairCompleted,
     MarketHistoryRegionStarted,
     MarketHistorySelectionResolved,
-    SelectedMarketHistoryEvent,
-    fetch_selected_market_history,
+    fetch_history,
 )
 from pfmsoft.eve_argus.application.market_history_selection import (
     HistorySelectionError,
@@ -40,22 +44,21 @@ from pfmsoft.eve_argus.application.market_history_selection import (
 )
 from pfmsoft.eve_argus.cli.fetch._helpers import (
     report_market_history_failure,
-    report_update_result,
 )
 from pfmsoft.eve_argus.cli.fetch._selection_file import load_selection_file
 from pfmsoft.eve_argus.cli.helpers import (
-    LegacyStaticOption,
     get_eve_argus_settings_from_context,
-    use_argus_static,
 )
-from pfmsoft.eve_argus.eve_argus import EveArgusResources
-from pfmsoft.eve_argus.fetch_esi import market_history_bulk as bulk
-from pfmsoft.eve_argus.fetch_esi.update import UpdateStatus
+from pfmsoft.eve_argus.esi_source.errors import EsiSourceError, ObserverError
+from pfmsoft.eve_argus.esi_source.source import EsiSource
+from pfmsoft.eve_argus.market_history_new import HistoryService, HistoryStore
 from pfmsoft.eve_argus.models.market_hubs import MARKET_HUBS
 from pfmsoft.eve_argus.settings import EveArgusSettings
+from pfmsoft.eve_argus.static import open_static_snapshot
 
 logger = logging.getLogger(__name__)
 app = typer.Typer(no_args_is_help=True)
+_PLAIN_PROGRESS_INTERVAL_SECONDS = 5.0
 
 
 class ProgressStyle(StrEnum):
@@ -75,12 +78,8 @@ class HistoryFetchOptions:
     selection: SelectionMode
     include: set[int]
     exclude: set[int]
-    worker_count: int
-    failure_limit: int
     progress: ProgressStyle
     quiet: bool
-    stale_after_days: int = 6
-    argus_static: bool = True
 
     @property
     def single_pair(self) -> bool:
@@ -151,43 +150,12 @@ def fetch_market_history(
             "--exclude", help="Exclude a market-group subtree; exclusions win."
         ),
     ] = None,
-    worker_count: Annotated[
-        int | None,
-        typer.Option(
-            "--workers",
-            min=1,
-            help=f"Concurrent update workers (default: MARKET_HISTORY_WORKER_COUNT = {bulk.MARKET_HISTORY_WORKER_COUNT}).",
-            show_default=False,
-        ),
-    ] = None,
-    failure_limit: Annotated[
-        int | None,
-        typer.Option(
-            "--failure-limit",
-            min=1,
-            help=f"Failed updates before aborting a region (default: MARKET_HISTORY_FAILURE_LIMIT = {bulk.MARKET_HISTORY_FAILURE_LIMIT}).",
-            show_default=False,
-        ),
-    ] = None,
     progress: Annotated[
         ProgressStyle,
         typer.Option(
             "--progress", help="Auto uses live progress on interactive terminals."
         ),
     ] = ProgressStyle.AUTO,
-    stale_after_days: Annotated[
-        int,
-        typer.Option(
-            "--stale-after-days",
-            "-s",
-            min=0,
-            help=(
-                "Only update responses received more than N days ago; "
-                "missing responses are fetched. Expiry checks still apply. "
-                "0 disables this filter."
-            ),
-        ),
-    ] = 6,
     quiet: Annotated[
         bool,
         typer.Option("--quiet", help="Suppress progress messages, but not errors."),
@@ -199,19 +167,17 @@ def fetch_market_history(
             help="Read the active Argus generation; never fall back to Eve-SD.",
         ),
     ] = False,
-    legacy_static: LegacyStaticOption = False,
 ) -> None:
     """Fetch history using exactly one type-selection mode, region by region.
 
     Includes/excludes apply to active, market, industry, and scrapmetal selections,
     not explicit or --from type IDs. Regions are processed as --region-id, then
-    --from, then hubs. --from types must be published and market-listed. Each
-    region has an independent failure budget. --stale-after-days adds a received-age
-    gate after selection without overriding existing expiration checks.
+    --from, then hubs. All supplied IDs are validated against native Argus static
+    data. Eve Link manages concurrency, retries, and rate limits. ESI expiry
+    determines freshness. Writes use the independent new history database;
+    legacy readers are not updated. Failures retain committed writes and exit
+    nonzero after later regions finish.
     """
-    argus_static = use_argus_static(
-        argus_static=argus_static, legacy_static=legacy_static
-    )
     region_ids = list(region_id or ())
     file_type_ids: tuple[int, ...] = ()
     if from_file is not None:
@@ -257,37 +223,45 @@ def fetch_market_history(
         selection=selection,
         include=set(include or ()),
         exclude=set(exclude or ()),
-        worker_count=(
-            bulk.MARKET_HISTORY_WORKER_COUNT if worker_count is None else worker_count
-        ),
-        failure_limit=(
-            bulk.MARKET_HISTORY_FAILURE_LIMIT
-            if failure_limit is None
-            else failure_limit
-        ),
         progress=progress,
         quiet=quiet,
-        stale_after_days=stale_after_days,
-        argus_static=argus_static,
     )
     settings = get_eve_argus_settings_from_context(ctx)
     try:
         asyncio.run(_fetch_market_history(settings=settings, options=options))
     except HistoryTypeSelectionError as error:
-        raise typer.BadParameter(str(error), param_hint="--from") from error
+        raise typer.BadParameter(
+            str(error), param_hint="--from" if from_file is not None else "--type-id"
+        ) from error
     except HistorySelectionError as error:
         raise typer.BadParameter(str(error)) from error
+    except typer.Exit:
+        raise
     except (
         OSError,
         sqlite3.Error,
-        SdeError,
+        EsiSourceError,
+        EveLinkError,
+        ObserverError,
         ValueError,
         LookupError,
         RuntimeError,
+        ExceptionGroup,
     ) as error:
-        logger.error("Market-history fetch failed: %s", error)
-        Console(stderr=True).print(f"Error: {error}", markup=False)
+        detail = _error_text(error)
+        logger.error("Market-history fetch failed: %s", detail)
+        Console(stderr=True).print(f"Error: {detail}", markup=False)
         raise typer.Exit(code=1) from error
+
+
+def _error_text(error: BaseException) -> str:
+    """Include secondary observer errors and grouped failures in diagnostics."""
+    parts = [str(error) or type(error).__name__, *getattr(error, "__notes__", ())]
+    if isinstance(error, BaseExceptionGroup):
+        parts.extend(_error_text(item) for item in error.exceptions)
+    elif isinstance(error.__cause__, BaseExceptionGroup):
+        parts.append(_error_text(error.__cause__))
+    return "\n".join(parts)
 
 
 async def _fetch_market_history(
@@ -296,29 +270,33 @@ async def _fetch_market_history(
     """Validate selection, finish each regional run, then report overall totals."""
     messenger = Console(stderr=True, quiet=options.quiet)
     errors = Console(stderr=True)
-    static = prepare_history_selection(
-        settings,
-        request=HistorySelectionRequest(
-            region_ids=tuple(options.region_ids),
-            mode=options.selection,
-            type_ids=frozenset(options.type_ids),
-            include=frozenset(options.include),
-            exclude=frozenset(options.exclude),
-        ),
-        argus_static=options.argus_static,
-    )
     live = options.progress is ProgressStyle.LIVE or (
         options.progress is ProgressStyle.AUTO and errors.is_terminal
     )
     progress: Progress | None = None
     task_id: TaskID | None = None
-    counts = dict.fromkeys(UpdateStatus, 0)
-    completed = 0
-    type_count = 0
-    with ExitStack() as progress_stack:
+    counts = HistoryTotals()
+    last_plain = monotonic()
+    with ExitStack() as resources:
+        snapshot = resources.enter_context(open_static_snapshot(settings))
+        static = prepare_history_selection(
+            settings,
+            request=HistorySelectionRequest(
+                region_ids=tuple(options.region_ids),
+                mode=options.selection,
+                type_ids=frozenset(options.type_ids),
+                include=frozenset(options.include),
+                exclude=frozenset(options.exclude),
+            ),
+            snapshot=snapshot,
+        )
+        store = resources.enter_context(
+            HistoryStore(database=settings.market_history_new_database)
+        )
+        progress_stack = resources.enter_context(ExitStack())
 
-        def report(event: SelectedMarketHistoryEvent) -> None:
-            nonlocal progress, task_id, counts, completed, type_count
+        def report(event: HistoryEvent) -> None:
+            nonlocal progress, task_id, counts, last_plain
             region = static.regions.get(event.region_id)
             region_name = region.name if region is not None else "Unknown region"
             label = f"{region_name} ({event.region_id})"
@@ -326,8 +304,28 @@ async def _fetch_market_history(
                 messenger.print(
                     f"Discovering active market types: {label}", markup=False
                 )
+                progress_stack.close()
+                progress = progress_stack.enter_context(
+                    Progress(
+                        SpinnerColumn(),
+                        TextColumn("{task.description}", markup=False),
+                        TextColumn("{task.fields[fetch]}", markup=False),
+                        console=errors,
+                        disable=options.quiet or not live,
+                        transient=True,
+                    )
+                )
+                task_id = progress.add_task(
+                    f"Discovering active market types: {label}",
+                    total=None,
+                    fetch="Waiting for requests",
+                )
+                last_plain = monotonic()
                 return
             if isinstance(event, MarketHistoryDiscoveryFailed):
+                progress_stack.close()
+                progress = None
+                task_id = None
                 error = event.error
                 logger.error(
                     "Active market-type discovery failed for region %s",
@@ -336,7 +334,7 @@ async def _fetch_market_history(
                 )
                 errors.print(
                     f"Failed active-type discovery: {label}: "
-                    f"{type(error).__name__}: {error}",
+                    f"{type(error).__name__}: {_error_text(error)}",
                     markup=False,
                 )
                 return
@@ -363,15 +361,19 @@ async def _fetch_market_history(
                         markup=False,
                     )
                 messenger.print(
-                    f"Region: {label}; selected {type_count} types; "
-                    f"workers {options.worker_count}; failure limit {options.failure_limit}.",
+                    f"Region: {label}; selected {type_count} types.",
                     markup=False,
                 )
                 return
             if isinstance(event, MarketHistoryRegionStarted):
+                progress_stack.close()
+                progress = None
+                task_id = None
                 if not event.type_count:
                     messenger.print("No market types selected; nothing to update.")
                     return
+                counts = HistoryTotals(selected=event.type_count)
+                last_plain = monotonic()
                 progress = progress_stack.enter_context(
                     Progress(
                         SpinnerColumn(),
@@ -380,10 +382,10 @@ async def _fetch_market_history(
                         MofNCompleteColumn(),
                         TimeElapsedColumn(),
                         TextColumn(
-                            "updated={task.fields[updated]} skipped={task.fields[skipped]} "
-                            "failed={task.fields[failed]}"
+                            "updated={task.fields[updated]} fresh={task.fields[fresh]} "
+                            "invalid={task.fields[invalid]} failed={task.fields[failed]}"
                         ),
-                        TextColumn("{task.fields[last_type]}", markup=False),
+                        TextColumn("{task.fields[fetch]}", markup=False),
                         console=errors,
                         disable=options.quiet or not live,
                         transient=True,
@@ -393,83 +395,102 @@ async def _fetch_market_history(
                     f"Market history: {label}",
                     total=event.type_count,
                     updated=0,
-                    skipped=0,
+                    fresh=0,
+                    invalid=0,
                     failed=0,
-                    last_type="Waiting for updates",
+                    fetch="Waiting for requests",
                 )
-                counts = dict.fromkeys(UpdateStatus, 0)
-                completed = 0
                 return
-            if isinstance(event, MarketHistoryPairCompleted):
-                assert progress is not None and task_id is not None
-                result = event.update
-                completed += 1
-                counts[result.status] += 1
-                progress.update(
-                    task_id,
-                    advance=1,
-                    updated=counts[UpdateStatus.UPDATED],
-                    skipped=counts[UpdateStatus.SKIPPED],
-                    failed=counts[UpdateStatus.FAILED],
-                    last_type=f"type {event.type_id}",
+            if isinstance(event, HistoryProgress):
+                fetch = event.snapshot
+                text = (
+                    f"Fetch {fetch.completed}/{fetch.total if fetch.total is not None else '?'} "
+                    f"failed={fetch.failed} cached={fetch.cache_hits} "
+                    f"cancelled={fetch.cancelled} elapsed={fetch.elapsed_seconds:.1f}s "
+                    f"wait={fetch.cumulative_rate_limit_wait_seconds:.1f}s"
                 )
-                if result.status is UpdateStatus.FAILED:
+                if fetch.paged_collections:
+                    text += f" pages={fetch.pages_completed}/{fetch.pages_total} verifying={fetch.pages_verifying}"
+                if progress is not None and task_id is not None:
+                    progress.update(task_id, fetch=text)
+                if (
+                    not live
+                    and monotonic() - last_plain >= _PLAIN_PROGRESS_INTERVAL_SECONDS
+                ):
+                    messenger.print(f"{label}: {event.phase}: {text}", markup=False)
+                    last_plain = monotonic()
+                return
+            if isinstance(event, HistoryPairOutcome):
+                result = event.update
+                counts.add_result(result)
+                if progress is not None and task_id is not None:
+                    progress.update(
+                        task_id,
+                        advance=1,
+                        updated=counts.updated,
+                        fresh=counts.fresh,
+                        invalid=counts.invalid,
+                        failed=counts.failed,
+                    )
+                if result.outcome in ("failed", "invalid"):
                     report_market_history_failure(
                         messenger=errors,
                         region_label=label,
-                        type_id=event.type_id,
-                        type_record=static.types.get(event.type_id),
-                        failure_message=result.failure_message,
+                        type_id=result.key.type_id,
+                        type_record=static.types.get(result.key.type_id),
+                        failure_message=result.reason,
                     )
                 elif options.single_pair:
-                    report_update_result(
-                        result,
-                        messenger=messenger,
-                        dataset_name=f"market history for region {event.region_id}, type {event.type_id}",
-                    )
-                if not live and completed % options.worker_count == 0:
                     messenger.print(
-                        f"Completed {completed}/{type_count} pairs for {label}.",
+                        f"{'Fetched and stored' if result.outcome == 'updated' else 'Using cached'} "
+                        f"market history for region {event.region_id}, type {result.key.type_id}.",
                         markup=False,
                     )
+                    state = store.check(key=result.key)
+                    if state is not None and state.last_success is not None:
+                        messenger.print(
+                            f"Received at: {state.last_success.received_at}; "
+                            f"ESI expiry: {state.last_success.expires_at}.",
+                            markup=False,
+                        )
                 return
-            progress_stack.close()
-            progress = None
-            task_id = None
-            summary = event.summary
-            messenger.print(
-                f"Market history for {label}: {_summary_text(summary)}",
-                markup=False,
-            )
-            if summary.aborted:
-                errors.print(
-                    f"Aborted: {label} reached its regional limit of "
-                    f"{options.failure_limit} failed updates. Pending tasks were "
-                    "cancelled; committed updates were retained.",
+            if isinstance(event, HistoryRegionResult):
+                progress_stack.close()
+                progress = None
+                task_id = None
+                messenger.print(
+                    f"Market history for {label}: {_summary_text(event.totals)}",
                     markup=False,
                 )
+                if event.error is not None:
+                    errors.print(
+                        f"Regional batch failed: {label}: {_error_text(event.error)}. "
+                        f"Unresolved type IDs: {[key.type_id for key in event.error.unresolved]}. "
+                        "Committed updates were retained.",
+                        markup=False,
+                    )
 
-        async with EveArgusResources(settings) as resources:
-            result = await fetch_selected_market_history(
-                resources,
+        link = await create_eve_link(settings.eve_link_settings)
+        async with link:
+            esi = EsiSource(link)
+            result = await fetch_history(
+                service=HistoryService(store=store, static=snapshot, esi=esi),
+                esi=esi,
                 selection=static,
-                worker_count=options.worker_count,
-                failure_limit=options.failure_limit,
-                stale_after_days=options.stale_after_days,
-                compatibility_date=settings.compatibility_date,
                 on_event=report,
+                observe_progress=not options.quiet,
             )
     messenger.print(
         f"Market history total: {_summary_text(result.totals)} "
         f"discovery_failed={len(result.discovery_failures)}."
     )
-    if result.totals.failed or result.discovery_failures:
+    if result.failed:
         raise typer.Exit(code=1)
 
 
-def _summary_text(summary: bulk.MarketHistoryBulkResult) -> str:
+def _summary_text(summary: HistoryTotals) -> str:
     """Format reconciled totals without counting cancellation as completion."""
     return (
-        f"updated={summary.updated}, skipped={summary.skipped}, failed={summary.failed}, "
-        f"cancelled={summary.cancelled}, not_started={summary.not_started}."
+        f"selected={summary.selected}, updated={summary.updated}, fresh={summary.fresh}, "
+        f"invalid={summary.invalid}, failed={summary.failed}, unresolved={summary.unresolved}."
     )

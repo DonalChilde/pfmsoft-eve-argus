@@ -1,171 +1,242 @@
-"""Tests for the single-pair market-history fetch command."""
+"""Tests for the native market-history fetch command."""
 
-from contextlib import nullcontext
-from dataclasses import dataclass
+from collections.abc import AsyncGenerator, AsyncIterator, Sequence
+from contextlib import asynccontextmanager, nullcontext
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from typer.testing import CliRunner
+from pfmsoft.eve_link import EsiError, EsiFailure, EsiResult
+from typer.testing import CliRunner, Result
 
 from pfmsoft.eve_argus.cli import app
-from pfmsoft.eve_argus.fetch_esi import market_history_bulk as bulk
-from pfmsoft.eve_argus.fetch_esi.update import UpdateResult, UpdateStatus
-from pfmsoft.eve_argus.market_history.models import MarketHistoryResponse
-from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings
+from pfmsoft.eve_argus.esi_source.errors import EsiRequestError
+from pfmsoft.eve_argus.esi_source.models import (
+    FetchFailure,
+    FetchOutcome,
+    FetchSuccess,
+    MarketHistoryResponse,
+    RequestIdentity,
+    ResponseMetadata,
+)
+from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings, get_settings
+from pfmsoft.eve_argus.static import TypeRecord
 
 
-@dataclass(slots=True, kw_only=True)
-class CommandEnvironment:
-    """Mocked settings, resources, and updater for CLI tests."""
+def identity(*, region_id: int, type_id: int) -> RequestIdentity:
+    """Create a correlated source request identity."""
+    return RequestIdentity(
+        operation_id="GetMarketsRegionIdHistory",
+        path_parameters={"region_id": region_id},
+        query_parameters={"type_id": type_id},
+        request_body=None,
+    )
 
-    settings: EveArgusSettings
-    resources: Mock
-    manager: Mock
-    updater: AsyncMock
+
+def success(
+    *, region_id: int = 1, type_id: int = 34
+) -> FetchSuccess[MarketHistoryResponse]:
+    """Create a successful empty market-history response."""
+    return FetchSuccess(
+        value=MarketHistoryResponse(
+            region_id=region_id,
+            type_id=type_id,
+            metadata=ResponseMetadata(
+                received_at="2026-12-30T14:00:00Z",
+                expires_at="2026-12-31T11:05:00Z",
+            ),
+            history=[],
+        ),
+        request_identity=identity(region_id=region_id, type_id=type_id),
+        raw_result=EsiResult(input_index=0, request=None, result=Mock()),
+    )
+
+
+def failure(*, region_id: int = 1, type_id: int = 34) -> FetchFailure:
+    """Create a deterministic source failure."""
+    raw = EsiResult(
+        input_index=0,
+        request=None,
+        result=EsiFailure(
+            error=EsiError(
+                code="http_error",
+                message="HTTP error",
+                http_status=404,
+                server_error={"error": "Type not found"},
+            )
+        ),
+    )
+    return FetchFailure(
+        raw_result=raw,
+        error=EsiRequestError(raw),
+        request_identity=identity(region_id=region_id, type_id=type_id),
+    )
+
+
+class Source:
+    """Return controlled native-source outcomes."""
+
+    def __init__(self, outcomes: Sequence[FetchOutcome[MarketHistoryResponse]]) -> None:
+        """Initialize source outcomes."""
+        self.outcomes = list(outcomes)
+        self.requests: list[set[int]] = []
+
+    @asynccontextmanager
+    async def market_histories(
+        self,
+        *,
+        region_id: int,
+        type_ids: set[int],
+        on_progress: object = None,
+    ) -> AsyncGenerator[AsyncIterator[FetchOutcome[MarketHistoryResponse]]]:
+        """Yield controlled history outcomes."""
+        self.requests.append(type_ids)
+
+        async def values() -> AsyncIterator[FetchOutcome[MarketHistoryResponse]]:
+            for outcome in self.outcomes:
+                yield outcome
+
+        yield values()
+
+    async def market_types(
+        self,
+        *,
+        region_id: int,
+        language: object = None,
+        on_progress: object = None,
+    ) -> SimpleNamespace:
+        """Return controlled active type IDs."""
+        return SimpleNamespace(type_ids={34})
 
 
 @pytest.fixture
-def environment(monkeypatch: pytest.MonkeyPatch) -> CommandEnvironment:
-    """Replace resource acquisition and ESI updates without live access."""
+def environment(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[EveArgusSettings, AsyncMock, Source]:
+    """Install native snapshot, Eve Link, and ESI source seams."""
     from pfmsoft.eve_argus.cli.fetch import market_history as command
 
-    resources = Mock()
-    manager = Mock()
-    manager.__aenter__ = AsyncMock(return_value=resources)
-    manager.__aexit__ = AsyncMock(return_value=False)
-    monkeypatch.setattr(command, "EveArgusResources", Mock(return_value=manager))
+    settings = get_settings(tmp_path)
     snapshot = Mock()
-    snapshot.records.return_value = []
+    snapshot.release_id = "release"
+    snapshot.regions.return_value = {1: SimpleNamespace(name="The Forge")}
+    snapshot.types.return_value = {
+        34: TypeRecord(
+            type_id=34,
+            group_id=1,
+            name="Tritanium",
+            published=True,
+            market_group_id=2,
+        )
+    }
+    snapshot.market_group_paths.return_value = {}
+    snapshot.market_type_ids.return_value = {34}
+    snapshot.blueprints.return_value = {}
+    snapshot.type_materials.return_value = {}
     monkeypatch.setattr(
-        "pfmsoft.eve_argus.static.snapshot.open_snapshot",
-        Mock(return_value=nullcontext(snapshot)),
-    )
-    updater = AsyncMock()
-    monkeypatch.setattr(bulk, "update_market_history", updater)
-    return CommandEnvironment(
-        settings=Mock(spec=EveArgusSettings, language="de"),
-        resources=resources,
-        manager=manager,
-        updater=updater,
+        command, "open_static_snapshot", Mock(return_value=nullcontext(snapshot))
     )
 
+    link = Mock()
+    link.__aenter__ = AsyncMock(return_value=link)
+    link.__aexit__ = AsyncMock(return_value=False)
+    factory = AsyncMock(return_value=link)
+    monkeypatch.setattr(command, "create_eve_link", factory)
+    source = Source([success()])
+    monkeypatch.setattr(command, "EsiSource", Mock(return_value=source))
+    return settings, factory, source
 
-@pytest.mark.parametrize("status", [UpdateStatus.UPDATED, UpdateStatus.SKIPPED])
-@pytest.mark.parametrize("quiet", [False, True])
-def test_fetch_reports_success(
-    environment: CommandEnvironment, *, status: UpdateStatus, quiet: bool
-) -> None:
-    """The registered command passes one pair and the history database to updates."""
-    response = MarketHistoryResponse(
-        response_metadata_id=1,
-        received_at="2026-10-18T00:00:00Z",
-        expires_at="2999-01-01T00:00:00Z",
-        argus_expires_at=None,
-        region_id=10000002,
-        type_id=34,
-        response_count=1,
-    )
-    environment.updater.return_value = UpdateResult(
-        status=status,
-        previous_state=response if status is UpdateStatus.SKIPPED else None,
-        new_state=response if status is UpdateStatus.UPDATED else None,
-    )
 
-    result = CliRunner().invoke(
+def invoke(settings: EveArgusSettings, arguments: list[str]) -> Result:
+    """Invoke one fetch command with independent settings."""
+    return CliRunner().invoke(
         app,
-        [
-            "fetch",
-            "market-history",
-            "--legacy-static",
-            "--region-id",
-            "10000002",
-            "--type-id",
-            "34",
-            *(["--quiet"] if quiet else []),
-        ],
-        obj={SETTINGS_KEY: environment.settings},
+        ["fetch", "market-history", *arguments],
+        obj={SETTINGS_KEY: settings},
     )
 
+
+@pytest.mark.parametrize("quiet", [False, True])
+def test_explicit_pair_reports_native_result(
+    environment: tuple[EveArgusSettings, AsyncMock, Source],
+    quiet: bool,
+) -> None:
+    """An explicit pair uses the native store and source, in quiet or normal mode."""
+    settings, factory, source = environment
+    arguments = ["--region-id", "1", "--type-id", "34"]
+    if quiet:
+        arguments.append("--quiet")
+    result = invoke(settings, arguments)
     assert result.exit_code == 0, result.output
-    environment.updater.assert_awaited_once_with(
-        environment.resources.esi_link,
-        environment.resources.market_history_db_connection,
-        region_id=10000002,
-        type_id=34,
-        stale_after_days=6,
-        compatibility_date=environment.settings.compatibility_date,
-        language="de",
-    )
-    environment.manager.__aexit__.assert_awaited_once()
+    assert source.requests == [{34}]
+    assert settings.market_history_new_database.is_file()
+    assert factory.await_count == 1
     if quiet:
         assert result.output == ""
-    elif status is UpdateStatus.UPDATED:
-        assert "Fetched and stored market history" in result.output
     else:
-        assert "Using cached market history" in result.output
+        assert "Fetched and stored market history" in result.output
+        assert "selected=1, updated=1" in result.output
 
 
-@pytest.mark.parametrize("quiet", [False, True])
-def test_fetch_failure_is_visible(
-    environment: CommandEnvironment, *, quiet: bool
+def test_native_failure_is_visible_and_quiet_does_not_hide_errors(
+    environment: tuple[EveArgusSettings, AsyncMock, Source],
 ) -> None:
-    """Failed updates exit nonzero and remain visible in quiet mode."""
-    environment.updater.return_value = UpdateResult(
-        status=UpdateStatus.FAILED,
-        previous_state=None,
-        failure_message="ESI unavailable",
-    )
-    result = CliRunner().invoke(
-        app,
-        [
-            "fetch",
-            "market-history",
-            "--legacy-static",
-            "--region-id",
-            "10000002",
-            "--type-id",
-            "34",
-            *(["--quiet"] if quiet else []),
-        ],
-        obj={SETTINGS_KEY: environment.settings},
-    )
-
+    """Source failures leave a visible error and a nonzero status in quiet mode."""
+    settings, factory, source = environment
+    source.outcomes = [failure()]
+    result = invoke(settings, ["--region-id", "1", "--type-id", "34", "--quiet"])
     assert result.exit_code == 1
-    output = " ".join(result.output.split())
-    assert "ESI unavailable" in output
-    assert "Unknown region (10000002), Unknown type (34)." in output
-    assert "Not Published" not in output
-    environment.manager.__aexit__.assert_awaited_once()
+    assert "Tritanium (34)" in result.output
+    assert "HTTP" in result.output
+    factory.assert_awaited_once()
 
 
 @pytest.mark.parametrize(
     "arguments",
     [
         [],
-        ["--region-id", "10000002"],
+        ["--region-id", "1"],
         ["--type-id", "34"],
         ["--region-id", "invalid", "--type-id", "34"],
+        ["--region-id", "99", "--type-id", "34"],
+        ["--region-id", "1", "--type-id", "99"],
     ],
 )
-def test_fetch_requires_both_integer_ids(
-    environment: CommandEnvironment, *, arguments: list[str]
+def test_argument_or_static_errors_precede_link(
+    environment: tuple[EveArgusSettings, AsyncMock, Source],
+    arguments: list[str],
 ) -> None:
-    """Invalid or missing IDs are rejected before acquiring external resources."""
-    result = CliRunner().invoke(
-        app,
-        [
-            "fetch",
-            "market-history",
-            *(
-                []
-                if "--argus-static" in arguments or "--legacy-static" in arguments
-                else ["--legacy-static"]
-            ),
-            *arguments,
-        ],
-        obj={SETTINGS_KEY: environment.settings},
-    )
-
+    """Missing, malformed, or unknown IDs fail before Eve Link is acquired."""
+    settings, factory, source = environment
+    result = invoke(settings, arguments)
     assert result.exit_code == 2
-    environment.manager.__aenter__.assert_not_awaited()
-    environment.updater.assert_not_awaited()
+    factory.assert_not_awaited()
+    assert source.requests == []
+
+
+@pytest.mark.parametrize(
+    "option", ["--legacy-static", "--workers", "--failure-limit", "-s"]
+)
+def test_removed_acquisition_options_are_rejected(option: str) -> None:
+    """Breaking stale options are not silently accepted."""
+    result = invoke(Mock(), ["--region-id", "1", "--type-id", "34", option])
+    assert result.exit_code == 2
+    assert "No such option" in result.output
+
+
+def test_help_lists_native_controls(
+    environment: tuple[EveArgusSettings, AsyncMock, Source],
+) -> None:
+    """Help documents native selection and progress controls."""
+    settings, _factory, _source = environment
+    result = invoke(settings, ["--help"])
+    assert result.exit_code == 0
+    assert "--region-id" in result.output
+    assert "--active" in result.output
+    assert "--market-types" in result.output
+    assert "--industry-types" in result.output
+    assert "--scrapmetal" in result.output
+    assert "--progress" in result.output
+    assert "--quiet" in result.output

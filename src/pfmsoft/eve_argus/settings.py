@@ -65,6 +65,7 @@ class EveArgusSettings:
     argus_dynamic_database: Path
     market_orders_database: Path
     market_history_database: Path
+    market_history_new_database: Path
     eve_link_settings: EveLinkSettings
     log_level: LogLevel = "INFO"
     language: Language = "en"
@@ -126,6 +127,7 @@ def get_settings(application_directory: str | Path | None = None) -> EveArgusSet
         argus_dynamic_database=directory / "argus-dynamic-db.sqlite",
         market_orders_database=directory / "market-orders-db.sqlite",
         market_history_database=directory / "market-history-db.sqlite",
+        market_history_new_database=directory / "market-history-new-db.sqlite",
         eve_link_settings=get_eve_link_settings(directory / "eve_link"),
         log_level=config.log_level,
         language=config.language,

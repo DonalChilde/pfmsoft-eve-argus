@@ -1,11 +1,19 @@
 """ESI request execution and endpoint-specific source operations."""
 
-from collections.abc import AsyncGenerator, AsyncIterator, Iterable, Iterator
+import asyncio
+import traceback
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterable, Iterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from itertools import batched
 
-from pfmsoft.eve_link import EsiRequest, EsiResult, EsiSuccess, EveLink
+from pfmsoft.eve_link import (
+    EsiRequest,
+    EsiResult,
+    EsiSuccess,
+    EveLink,
+    ProgressSnapshot,
+)
 
 from pfmsoft.eve_argus.esi_source import requests, responses
 from pfmsoft.eve_argus.esi_source.constants import (
@@ -17,6 +25,7 @@ from pfmsoft.eve_argus.esi_source.errors import (
     EsiInputError,
     EsiRequestError,
     EsiSourceError,
+    ObserverError,
     UniverseNamesAggregateError,
 )
 from pfmsoft.eve_argus.esi_source.models import (
@@ -37,6 +46,10 @@ from pfmsoft.eve_argus.esi_source.models import (
     UniverseTypeIdsResponse,
 )
 from pfmsoft.eve_argus.models.types import Language
+
+type ProgressReporter = Callable[[ProgressSnapshot], None]
+
+_PROGRESS_INTERVAL = 0.25
 
 
 def _validated_requests(
@@ -67,15 +80,110 @@ class EsiSource:
     async def fetch_many(
         self,
         request_values: Iterable[EsiRequest],
+        *,
+        on_progress: ProgressReporter | None = None,
     ) -> AsyncGenerator[AsyncIterator[EsiResult]]:
-        """Stream correlated raw results and close the EveLink job on exit."""
-        async with self._eve_link.run(_validated_requests(request_values)) as job:
-            yield job.results()
+        """Stream raw results, optionally reporting sampled job progress.
 
-    async def fetch_raw(self, request: EsiRequest) -> EsiResult:
+        The synchronous reporter must be quick and nonblocking.
+        """
+        if on_progress is None:
+            async with self._eve_link.run(_validated_requests(request_values)) as job:
+                yield job.results()
+            return
+
+        owner = asyncio.current_task()
+        assert owner is not None
+        observer_error: ObserverError | None = None
+        monitor_error: Exception | None = None
+        terminal_error: Exception | None = None
+        primary_error: BaseException | None = None
+        monitor: asyncio.Task[None] | None = None
+        exiting = False
+        entered = False
+        interrupted_by_monitor = False
+        job = self._eve_link.run(_validated_requests(request_values))
+
+        def report() -> None:
+            nonlocal observer_error
+            snapshot = job.progress
+            try:
+                on_progress(snapshot)
+            except Exception as error:
+                observer_error = ObserverError(error)
+                raise observer_error from error
+
+        async def sample() -> None:
+            nonlocal interrupted_by_monitor, monitor_error
+            while True:
+                await asyncio.sleep(_PROGRESS_INTERVAL)
+                try:
+                    report()
+                except Exception as error:
+                    monitor_error = error
+                    if not exiting:
+                        interrupted_by_monitor = True
+                        owner.cancel()
+                    return
+
+        try:
+            async with job:
+                entered = True
+                report()
+                monitor = asyncio.create_task(sample())
+                try:
+                    yield job.results()
+                finally:
+                    exiting = True
+        except BaseException as error:
+            primary_error = error
+        finally:
+            if monitor is not None:
+                monitor.cancel()
+                try:
+                    await asyncio.gather(monitor, return_exceptions=True)
+                except asyncio.CancelledError as error:
+                    if primary_error is None:
+                        primary_error = error
+                    await asyncio.gather(monitor, return_exceptions=True)
+
+        if interrupted_by_monitor:
+            remaining_cancellations = owner.uncancel()
+            if isinstance(primary_error, asyncio.CancelledError) and not (
+                remaining_cancellations
+            ):
+                primary_error = None
+
+        if (
+            entered
+            and monitor is not None
+            and observer_error is None
+            and monitor_error is None
+        ):
+            try:
+                report()
+            except Exception as error:
+                terminal_error = error
+
+        if primary_error is not None:
+            additional_error = monitor_error or terminal_error or observer_error
+            if additional_error is not None and primary_error is not additional_error:
+                primary_error.add_note(
+                    "Additional progress reporting failure:\n"
+                    + "".join(traceback.format_exception(additional_error))
+                )
+            raise primary_error
+        if monitor_error is not None:
+            raise monitor_error
+        if terminal_error is not None:
+            raise terminal_error
+
+    async def fetch_raw(
+        self, request: EsiRequest, *, on_progress: ProgressReporter | None = None
+    ) -> EsiResult:
         """Consume a complete single-request job and return its raw result."""
         result: EsiResult | None = None
-        async with self.fetch_many((request,)) as results:
+        async with self.fetch_many((request,), on_progress=on_progress) as results:
             async for current in results:
                 if result is not None:
                     raise EsiSourceError(
@@ -110,6 +218,7 @@ class EsiSource:
         region_id: int,
         type_ids: set[int],
         language: Language | None = None,
+        on_progress: ProgressReporter | None = None,
     ) -> AsyncGenerator[AsyncIterator[FetchOutcome[MarketHistoryResponse]]]:
         """Stream validated market histories and individual request failures."""
         requests._positive_id(region_id, "Region")
@@ -123,7 +232,7 @@ class EsiSource:
             )
             for type_id in sorted(type_ids)
         )
-        async with self.fetch_many(request_stream) as results:
+        async with self.fetch_many(request_stream, on_progress=on_progress) as results:
             yield self._market_history_outcomes(results)
 
     async def _market_history_outcomes(
@@ -362,9 +471,11 @@ class EsiSource:
         *,
         region_id: int,
         language: Language | None = None,
+        on_progress: ProgressReporter | None = None,
     ) -> RegionMarketTypeIdsResponse:
         """Fetch and validate market type IDs for one region."""
         result = await self.fetch_raw(
-            requests.market_types(region_id=region_id, language=language)
+            requests.market_types(region_id=region_id, language=language),
+            on_progress=on_progress,
         )
         return responses.market_types(result)

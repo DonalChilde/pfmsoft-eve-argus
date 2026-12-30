@@ -44,8 +44,8 @@ regenerate application source implicitly during normal startup.
 ## Experimental market-history package
 
 `pfmsoft.eve_argus.market_history_new` provides an isolated, project-internal
-history store and update service. It is not connected to the existing CLI or
-reports. Open `HistoryStore` with a separate database path and provide an open
+history store and update service. `fetch market-history` now uses this package;
+reports have not been migrated. Open `HistoryStore` with a separate database path and provide an open
 static snapshot and `EsiSource` to `HistoryService`. Do not use the legacy
 market-history database path.
 
@@ -308,8 +308,9 @@ These paths preserve the existing export fields and use imported translations
 and stored market paths. Market-group export includes direct published-type
 memberships. Omit `--language` to use the application setting. Missing Argus
 storage or datasets are errors, not requests to fall back to Eve-SD. Export,
-report and fetch commands accept `--legacy-static` to select the previous
-source explicitly. `--argus-static` also selects the default Argus source; do
+report and fetch commands, except `fetch market-history`, accept `--legacy-static`
+to select the previous source explicitly. Market history uses native Argus only.
+`--argus-static` also selects the default Argus source; do
 not combine the options. Python application functions use Argus by default
 and accept `argus_static=False` to select the legacy source.
 
@@ -524,7 +525,12 @@ updates require corporation ID, character ID, and credential name. Inspect
 `record_count` is available only for newly stored data. An optional
 synchronous callback receives the update before the count is read.
 
-For explicitly selected history types, the same resource context supports
+The following Python history examples still target the legacy history database.
+They do not describe the updated `fetch market-history` command. The new
+application workflow is `application.market_history.fetch_history`, using
+`HistoryService`, `EsiSource`, and a caller-owned native static snapshot.
+
+For explicitly selected legacy history types, the same resource context supports
 regional bulk updates:
 
 ```python
@@ -776,13 +782,17 @@ messages without hiding errors.
 uv run eve-argus fetch market-history --region-id 10000002 --type-id 34
 ```
 
-Fetches history into the configured market-history database. Supply at least one
+Fetches history into `market-history-new-db.sqlite` in the application directory.
+The database starts empty on first use. The legacy history database is not changed;
+reports that still use it remain stale until their own migration.
+
+Supply at least one
 region with `--region-id`, `--from`, `--hubs`, or a combination, and exactly one
 type-selection mode:
 
 | Mode                 | Candidate types                                                                                    | Market-group filters |
 | -------------------- | -------------------------------------------------------------------------------------------------- | -------------------- |
-| Repeated `--type-id` | Explicit IDs, including unpublished, nonmarket, and unknown types                                  | Not allowed          |
+| Repeated `--type-id` | Explicit published, market-listed static type IDs                                                | Not allowed          |
 | `--from <file.json>` | The file's `type_ids`; each must be a published, market-listed static type                         | Not allowed          |
 | `--active`           | Published, market-listed active types discovered independently for each region                     | Allowed              |
 | `--market-types`     | Published types listed in static market groups                                                     | Allowed              |
@@ -803,10 +813,10 @@ uv run eve-argus fetch market-history \
 uv run eve-argus fetch market-history \
   --hubs --active --include 4 --exclude 187
 
-# Published market-listed types, with configurable execution limits
+# Published market-listed types, with plain progress
 uv run eve-argus fetch market-history \
   --hubs --market-types --include 4 --include 9 --exclude 187 \
-  --workers 25 --failure-limit 10 --progress plain
+  --progress plain
 
 # Industry-related types from the static blueprints dataset
 uv run eve-argus fetch market-history \
@@ -839,18 +849,18 @@ invalid IDs are usage errors (exit status 2) reported before any requests; ID
 errors list unknown, unpublished, and nonmarket IDs separately.
 Market-order file regions are validated against the current local static release
 before fetching; incompatible static data produces an error instead of fetching.
-Explicit `--region-id` and `--hubs` selections do not require static data.
-Market-history selection and failure labels use one current local static release.
-Its required static inputs are read before requests begin, without holding the
-static lifecycle lock during ESI calls. An incompatible schema or a stale derived
-market-group cache stops applicable selections with an error.
+For market orders, explicit `--region-id` and `--hubs` selections do not require
+static data. Market history always requires native Argus static data.
+Selection, failure labels, and service validation use one open snapshot of the
+current local static release. There is no legacy static fallback.
+An incompatible schema stops the command with an error.
 
 Industry selection requires a populated static blueprints dataset. It collects
 each blueprint's own type ID, materials, and products from copying, invention,
 manufacturing, reactions, material research, and time research. Skill-only IDs
 are not included. IDs are deduplicated across blueprints and activities before
-filtering, and the resulting selection is fetched for every selected region using
-the same regional execution limits as the other modes. Missing blueprint data is
+filtering, and the resulting selection is fetched for every selected region.
+Missing blueprint data is
 an explicit error before any history requests.
 
 Scrapmetal selection requires populated static types, market groups, and fixed
@@ -864,8 +874,9 @@ error, while an empty eligible intersection is a successful no-op.
 ### Selection and filters
 
 Regions are validated against the static map-regions dataset before network
-requests. The original explicit single-pair invocation still permits regions
-missing from static data; failures label them `Unknown region`.
+requests, including explicit single-pair requests. Explicit and file-supplied
+types must be known, published, and market-listed. Invalid supplied IDs are
+usage errors (exit status 2) before network requests.
 
 `--include` and `--exclude` may be repeated with `--active`, `--market-types`,
 `--industry-types`, and `--scrapmetal`, but not `--type-id` or `--from`. Includes form a union of market-group
@@ -881,8 +892,8 @@ require published types with known market membership. Types with no
 `market_group_id` and IDs missing from the static types dataset are excluded,
 even without include/exclude filters. Unknown active/industry IDs produce a
 warning, even with `--quiet`; routine output counts excluded unpublished types
-and nonmarket/unknown types separately. Explicit `--type-id` requests remain
-unrestricted.
+and nonmarket/unknown types separately. These generated-mode exclusions are not
+update failures.
 
 Market selection requires populated static market groups and types. Active
 selection uses ESI's paginated regional market-types endpoint, not every type
@@ -898,71 +909,64 @@ being treated as members of group 2.
 
 ### Execution, limits, and output
 
-Regions run sequentially using a shared ESI client and resource lifecycle. Each
-region finishes or aborts, and pending-task cleanup completes, before the next
-region begins discovery or history updates.
+Regions run sequentially using a shared ESI client and resource lifecycle.
+Cleanup completes before the next region begins discovery or history updates.
+Eve Link manages concurrency, request pacing, eligible GET retries, and
+rate-limit cooldowns through its application settings. Argus no longer accepts
+`--workers`, `--failure-limit`, `--stale-after-days`, `-s`, or `--legacy-static`
+for this command. `--argus-static` remains an explicit selection of the only
+supported source.
 
 | Option                         | Default                                       | Behavior                                                                               |
 | ------------------------------ | --------------------------------------------- | -------------------------------------------------------------------------------------- |
-| `--workers`                    | `MARKET_HISTORY_WORKER_COUNT` (currently 100) | Positive integer; maximum concurrent updates using continuously refilled workers       |
-| `--failure-limit`              | `MARKET_HISTORY_FAILURE_LIMIT` (currently 50) | Positive integer; independent failure budget for each region                           |
-| `--stale-after-days N`, `-s N` | `6`                                           | Nonnegative integer; only update pairs whose latest response is older than N days; 0 disables the age filter |
 | `--progress auto\|live\|plain` | `auto`                                        | Live progress on interactive terminals by default; plain completion messages otherwise |
 | `--quiet`                      | Off                                           | Hide routine output and progress, but retain warnings, failures, and abort notices     |
 
-Defaults resolve from the shared runner's constants. Every implemented selection
-mode uses a separate failure budget per region, including explicit IDs and market
-types. Failed updates, including logged updater exceptions, consume that budget;
-cached skips and cancellation do not. At the limit, pending tasks are cancelled
-and awaited, and no new pairs for that region start. In-flight updates can
-finish during cancellation, so the failure count can exceed the limit. Already
-committed writes remain stored; requests already sent cannot be retracted.
+Ordinary request failures do not abort a region after a fixed failure count.
+Eve Link returns failures for requests affected by active cooldowns without
+sending them. Invocation-level failures retain completed update outcomes and
+report unresolved pairs.
 
-Discovery failures and regional aborts do not stop later regions. Any discovery
-or history-update failure causes a nonzero exit status after all regions finish.
-User interruption stops the whole command after cleanup.
+Discovery and batch failures do not stop later regions. Discovery failures,
+invalid service outcomes, update failures, or batch errors cause exit status 1
+after all regions finish. Reporting failures and user interruption stop the
+whole command after cleanup. Committed updates remain stored.
 
-Live progress shows completed/total pairs, elapsed time, updated/skipped/failed
-counts, and the latest type ID. The transient display clears on completion, abort,
-or interruption. Plain output reports completion at the selected worker-count
-interval. Regional and overall summaries reconcile updated, skipped, failed,
-cancelled, and not-started pairs; overall totals separately count discovery-failed
-regions, whose unknown pair counts are not included. Cancelled/unstarted pairs
-are never shown as successfully completed. Explicit single-pair runs also retain
-freshness and expiry details.
+Live progress separates Eve Link fetch telemetry from stored update outcomes.
+Fetch telemetry includes completed requests, failures, cache hits, cancellations,
+elapsed time, rate-limit waits, and available page counts. A completed request
+does not mean Argus stored it, and a transport cache hit is not an Argus
+freshness skip. Source progress is sampled every 0.25 seconds; plain output is
+throttled to about five seconds, plus regional and overall summaries.
+
+Summaries reconcile `selected`, `updated`, `fresh`, `invalid`, `failed`, and
+`unresolved` pairs. Discovery-failed regions are counted separately because
+their pair counts are unknown. Individual errors remain immediate and visible
+with `--quiet`. The transient display clears on completion or interruption.
 
 ### Storage and failure details
 
-Unexpired stored responses skip fetching; Argus expiry overrides ESI expiry, and
-missing expiry triggers a refresh. Existing ESI caching and rate limiting apply.
+ESI expiry alone determines freshness. An unexpired last successful response
+skips fetching unless the latest attempt failed, in which case the pair can be
+retried. There is no received-age filter or Argus expiry override.
+The ESI source uses a compatibility date pinned in code; the configurable
+legacy compatibility date does not apply to this command.
 
-Use `--stale-after-days 3` to additionally skip selected region/type pairs whose
-latest response `received_at` is no more than three days old. Days are rolling
-24-hour periods, not calendar dates; a response exactly N days old is skipped.
-The check uses response metadata even for empty histories and counts recent
-pairs as skipped in progress and summaries. Pairs without a stored response
-are still fetched. Older responses must also pass the existing expiration
-check before fetching. The default is six days; `-s 3` is shorthand for
-`--stale-after-days 3`. Pass `-s 0` to disable the age filter.
-This filter applies to every type-selection mode, independently for each region.
-
-Successful updates store response metadata and daily history transactionally.
+Successful updates store response metadata, daily history, and a rolling
+10-day summary transactionally.
 Overlapping dates are replaced and older dates remain stored. Empty responses
 still record metadata. Failures are reported with a nonzero exit status.
 Use `--quiet` to suppress progress and success messages, but not update errors.
 
-All market-history fetch commands include the region and type names and IDs in
-history-update failures, using static database records. Unpublished types include
-`, Not Published`; published types have no publication label. For example:
+History-update failures include region and type names and IDs from the captured
+static release. For example:
 
 ```text
-Failed: The Forge (10000002), Compressed Arkonor Blueprint (28368), Not Published. Error Message: HTTP 404 Not Found
+Failed: The Forge (10000002), Tritanium (34). Error Message: ESI returned HTTP 503
 ```
 
-Types absent from the static dataset are labeled `Unknown type` with their ID;
-their publication status is unknown and is not labeled. For the single-pair
-command, regions absent from static data are labeled `Unknown region` with their
-ID. These labels do not change selection, expiry checks, or failure exit statuses.
+Defensive service validation failures are visible and cause exit status 1.
+Unknown user-supplied IDs instead fail static preflight with exit status 2.
 
 History database initialization adds a region/type/received-time metadata index
 to both new and existing databases without changing stored records. The first

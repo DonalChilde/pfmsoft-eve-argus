@@ -10,6 +10,14 @@ if TYPE_CHECKING:
     from pfmsoft.eve_argus.esi_source.models import FetchFailure
 
 
+class ObserverError(Exception):
+    """A synchronous progress or result observer failed."""
+
+    def __init__(self, error: Exception) -> None:
+        """Include the original error in the diagnostic."""
+        super().__init__(f"Observer failed: {error}")
+
+
 class EsiSourceError(Exception):
     """Base error for ESI source operations."""
 

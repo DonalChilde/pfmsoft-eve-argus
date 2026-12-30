@@ -8,6 +8,7 @@ from pfmsoft.eve_link import EsiFailure, EveLink
 
 from pfmsoft.eve_argus.esi import fetch as EsiFetch
 from pfmsoft.eve_argus.esi import validate as EsiValidate
+from pfmsoft.eve_argus.esi_source.source import EsiSource, ProgressReporter
 from pfmsoft.eve_argus.models.types import Language
 from pfmsoft.eve_argus.settings import EveArgusSettings
 from pfmsoft.eve_argus.static import (
@@ -22,6 +23,7 @@ from pfmsoft.eve_argus.static.market_paths import (
     DerivedMarketGroup,
     LegacyPublishedMarketType,
 )
+from pfmsoft.eve_argus.static.read_snapshot import ArgusSnapshot
 
 type SelectionType = LegacyPublishedMarketType | TypeRecord
 
@@ -62,7 +64,7 @@ class HistorySelectionRequest:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class HistoryStaticSelection:
-    """Static selection data copied from one release after its lock is released."""
+    """Static selection data copied from one captured release."""
 
     release_id: str
     request: HistorySelectionRequest
@@ -256,70 +258,87 @@ def _prepare_argus_selection(
     settings: EveArgusSettings, *, request: HistorySelectionRequest
 ) -> HistoryStaticSelection:
     with open_static_snapshot(settings) as snapshot:
-        regions: dict[int, RegionRecord] = dict(snapshot.regions())
-        _validate_regions(request, regions)
-        types: dict[int, TypeRecord] = dict(snapshot.types(published=None))
-        if request.mode is SelectionMode.VALIDATED:
-            validate_market_type_ids(request.type_ids, types=types)
-        selected_ids = set(request.type_ids)
-        excluded_ids: set[int] = set()
-        if (
-            request.mode in (SelectionMode.MARKET, SelectionMode.SCRAPMETAL)
-            or request.include
-            or request.exclude
-        ):
-            groups = snapshot.market_group_paths()
-            try:
-                selected_ids = select_market_type_ids(
-                    market_groups=groups,
-                    types=types,
-                    include=set(request.include),
-                    exclude=set(request.exclude),
-                )
-            except ValueError as error:
-                raise HistorySelectionError(str(error)) from error
-            if request.exclude:
-                excluded_ids = select_market_type_ids(
-                    market_groups=groups,
-                    types=types,
-                    include=set(request.exclude),
-                    exclude=set(),
-                )
-        unpublished_ids = {
-            type_id for type_id, record in types.items() if record.published is not True
-        }
-        market_ids = {
-            type_id
-            for type_id, record in types.items()
-            if isinstance(_market_group_id(record), int)
-        }
-        industry_ids: set[int] = set()
-        if request.mode is SelectionMode.INDUSTRY:
-            blueprints = snapshot.blueprints()
-            if not blueprints:
-                raise HistorySelectionError(
-                    "Static blueprints dataset must be populated."
-                )
-            industry_ids = _industry_type_ids(blueprints)
-        if request.mode is SelectionMode.SCRAPMETAL:
-            materials = snapshot.type_materials()
-            if not materials:
-                raise HistorySelectionError(
-                    "Static type materials dataset must be populated."
-                )
-            selected_ids &= _material_type_ids(materials)
-        return HistoryStaticSelection(
-            release_id=snapshot.release_id,
-            request=request,
-            regions=regions,
-            types=types,
-            selected_ids=selected_ids,
-            excluded_ids=excluded_ids,
-            unpublished_ids=unpublished_ids,
-            market_ids=market_ids,
-            industry_ids=industry_ids,
-            language=settings.language,
+        return _prepare_snapshot_selection(
+            snapshot, request=request, language=settings.language
         )
+
+
+def _prepare_snapshot_selection(
+    snapshot: ArgusSnapshot,
+    *,
+    request: HistorySelectionRequest,
+    language: Language | None,
+    strict: bool = False,
+) -> HistoryStaticSelection:
+    regions: dict[int, RegionRecord] = dict(snapshot.regions())
+    if strict:
+        unknown = set(request.region_ids) - regions.keys()
+        if unknown:
+            raise HistorySelectionError(f"Unknown region IDs: {sorted(unknown)}")
+    else:
+        _validate_regions(request, regions)
+    types: dict[int, TypeRecord] = dict(snapshot.types(published=None))
+    if request.mode is SelectionMode.VALIDATED or (
+        strict and request.mode is SelectionMode.EXPLICIT
+    ):
+        validate_market_type_ids(request.type_ids, types=types)
+    selected_ids = set(request.type_ids)
+    excluded_ids: set[int] = set()
+    if (
+        request.mode in (SelectionMode.MARKET, SelectionMode.SCRAPMETAL)
+        or request.include
+        or request.exclude
+    ):
+        groups = snapshot.market_group_paths()
+        try:
+            selected_ids = select_market_type_ids(
+                market_groups=groups,
+                types=types,
+                include=set(request.include),
+                exclude=set(request.exclude),
+            )
+        except ValueError as error:
+            raise HistorySelectionError(str(error)) from error
+        if request.exclude:
+            excluded_ids = select_market_type_ids(
+                market_groups=groups,
+                types=types,
+                include=set(request.exclude),
+                exclude=set(),
+            )
+    unpublished_ids = {
+        type_id for type_id, record in types.items() if record.published is not True
+    }
+    market_ids = {
+        type_id
+        for type_id, record in types.items()
+        if isinstance(_market_group_id(record), int)
+    }
+    industry_ids: set[int] = set()
+    if request.mode is SelectionMode.INDUSTRY:
+        blueprints = snapshot.blueprints()
+        if not blueprints:
+            raise HistorySelectionError("Static blueprints dataset must be populated.")
+        industry_ids = _industry_type_ids(blueprints)
+    if request.mode is SelectionMode.SCRAPMETAL:
+        materials = snapshot.type_materials()
+        if not materials:
+            raise HistorySelectionError(
+                "Static type materials dataset must be populated."
+            )
+        selected_ids &= _material_type_ids(materials)
+    return HistoryStaticSelection(
+        release_id=snapshot.release_id,
+        request=request,
+        regions=regions,
+        types=types,
+        selected_ids=selected_ids,
+        excluded_ids=excluded_ids,
+        unpublished_ids=unpublished_ids,
+        market_ids=market_ids,
+        industry_ids=industry_ids,
+        language=language,
+    )
 
 
 def prepare_history_selection(
@@ -327,13 +346,17 @@ def prepare_history_selection(
     *,
     request: HistorySelectionRequest,
     argus_static: bool = True,
+    snapshot: ArgusSnapshot | None = None,
 ) -> HistoryStaticSelection:
-    """Copy and validate selection inputs under one short-lived release lock.
+    """Copy and validate selection inputs from a captured static release.
 
-    Explicit IDs are unrestricted; validated IDs must be published and
-    market-listed. A single explicit pair may refer to an unknown region.
-    No ESI requests are made, and the static lock is released before returning.
-    The default Argus path does not acquire the legacy lock or fall back to Eve-SD.
+    With a caller-owned snapshot, all supplied IDs must be valid and types must
+    be published and market-listed. The caller keeps that snapshot open for
+    subsequent service validation. No ESI requests are made here.
+
+    Without a snapshot, legacy callers retain unrestricted explicit IDs and
+    the single-pair unknown-region exception. The default opens a short-lived
+    native snapshot; it does not fall back to Eve-SD.
 
     Raises:
         HistorySelectionError: If selection options or requested IDs are invalid.
@@ -352,6 +375,10 @@ def prepare_history_selection(
         raise HistorySelectionError(
             "Market-group filters cannot be combined with explicit type IDs."
         )
+    if snapshot is not None:
+        return _prepare_snapshot_selection(
+            snapshot, request=request, language=settings.language, strict=True
+        )
     if argus_static:
         return _prepare_argus_selection(settings, request=request)
     from pfmsoft.eve_argus.application._legacy_history_selection import (
@@ -367,12 +394,15 @@ async def resolve_history_region(
     region_id: int,
     esi_link: EveLink | None = None,
     compatibility_date: str | None = None,
+    esi: EsiSource | None = None,
+    on_progress: ProgressReporter | None = None,
 ) -> HistoryRegionSelection:
     """Resolve one region's IDs, discovering active types only when requested.
 
-    The caller owns the optional ESI client. Unknown, unpublished and nonmarket
-    active/industry candidates are excluded and reported in the result. The
-    static lock is not held during discovery.
+    The caller owns the optional ESI source or legacy client. The source uses
+    its pinned compatibility date and can report transport progress. Unknown,
+    unpublished and nonmarket active/industry candidates are excluded and
+    reported in the result.
 
     Raises:
         HistorySelectionError: If the region was not selected or active mode
@@ -383,16 +413,24 @@ async def resolve_history_region(
     if region_id not in request.region_ids:
         raise HistorySelectionError(f"Region {region_id} was not selected.")
     if request.mode is SelectionMode.ACTIVE:
-        if esi_link is None:
-            raise HistorySelectionError("Active selection requires an ESI client.")
-        candidates = set(
-            await active_type_ids(
-                esi_link,
+        if esi is not None:
+            response = await esi.market_types(
                 region_id=region_id,
-                compatibility_date=compatibility_date,
                 language=selection.language,
+                on_progress=on_progress,
             )
-        )
+            candidates = set(response.type_ids)
+        elif esi_link is None:
+            raise HistorySelectionError("Active selection requires an ESI client.")
+        else:
+            candidates = set(
+                await active_type_ids(
+                    esi_link,
+                    region_id=region_id,
+                    compatibility_date=compatibility_date,
+                    language=selection.language,
+                )
+            )
     elif request.mode is SelectionMode.INDUSTRY:
         candidates = set(selection.industry_ids)
     else:

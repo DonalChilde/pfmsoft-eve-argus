@@ -3,9 +3,10 @@
 import json
 import sqlite3
 from collections.abc import Callable
-from contextlib import closing
+from contextlib import closing, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import cast
 from unittest.mock import AsyncMock, Mock
 
@@ -17,9 +18,20 @@ from pfmsoft.eve_argus.application import market_history_selection as selection
 from pfmsoft.eve_argus.cli import app
 from pfmsoft.eve_argus.cli.fetch import market_history as command
 from pfmsoft.eve_argus.dynamic import util
-from pfmsoft.eve_argus.fetch_esi import market_history_bulk as bulk
-from pfmsoft.eve_argus.fetch_esi.market_history_bulk import MarketHistoryBulkResult
+from pfmsoft.eve_argus.market_history_new import HistoryKey, UpdateResult
 from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings, get_settings
+from pfmsoft.eve_argus.static import (
+    Blueprint_Activity,
+    Blueprint_Material,
+    Blueprint_Product,
+    BlueprintRecord,
+    Position3D,
+    RegionRecord,
+    TypeMaterials_Material,
+    TypeMaterialsRecord,
+    TypeRecord,
+)
+from pfmsoft.eve_argus.static.derived_market_groups import DerivedMarketGroup
 
 RELEASE = "20260101T000000Z"
 
@@ -34,6 +46,7 @@ class Environment:
     fetch: AsyncMock
     discovery: AsyncMock
     manager: Mock
+    source: Mock
 
 
 @pytest.fixture
@@ -159,22 +172,107 @@ def environment(
     settings.argus_dynamic_database = dynamic_path
     settings.eve_link_settings = get_settings(tmp_path).eve_link_settings
     settings.compatibility_date = None
-    resources = Mock()
-    manager = Mock()
-    manager.__aenter__ = AsyncMock(return_value=resources)
-    manager.__aexit__ = AsyncMock(return_value=False)
-    monkeypatch.setattr(command, "EveArgusResources", Mock(return_value=manager))
+    settings.market_history_new_database = tmp_path / "market-history-new.sqlite"
+    settings.market_history_database = tmp_path / "market-history-legacy.sqlite"
+
+    snapshot = Mock()
+    snapshot.release_id = "argus-release"
+    snapshot.regions.return_value = {
+        100: RegionRecord(
+            region_id=100,
+            name="Beispiel",
+            constellation_ids=(),
+            nebula_id=1,
+            position=Position3D(x=0, y=0, z=0),
+        )
+    }
+    snapshot.types.return_value = {
+        10: TypeRecord(
+            type_id=10, group_id=1, name="Ten", published=True, market_group_id=2
+        ),
+        11: TypeRecord(
+            type_id=11, group_id=1, name="Eleven", published=False, market_group_id=2
+        ),
+        12: TypeRecord(
+            type_id=12, group_id=1, name="Twelve", published=True, market_group_id=3
+        ),
+        13: TypeRecord(type_id=13, group_id=1, name="Thirteen", published=True),
+        14: TypeRecord(
+            type_id=14, group_id=1, name="Fourteen", published=False, market_group_id=3
+        ),
+    }
+    snapshot.market_type_ids.return_value = {10, 11, 12, 14}
+    snapshot.market_group_paths.return_value = {
+        1: DerivedMarketGroup(path_ids=(1,), path_names=("Root",), type_ids=()),
+        2: DerivedMarketGroup(
+            path_ids=(1, 2), path_names=("Root", "First"), type_ids=(10,)
+        ),
+        3: DerivedMarketGroup(
+            path_ids=(1, 3), path_names=("Root", "Second"), type_ids=(12,)
+        ),
+    }
+    snapshot.blueprints.return_value = {
+        10: BlueprintRecord(
+            blueprint_type_id=10,
+            max_production_limit=1,
+            activities={
+                "manufacturing": Blueprint_Activity(
+                    time=60,
+                    materials=(Blueprint_Material(type_id=11, quantity=1),),
+                    products=(Blueprint_Product(type_id=12, quantity=1),),
+                    skills=(),
+                )
+            },
+        )
+    }
+    snapshot.type_materials.return_value = {
+        10: TypeMaterialsRecord(
+            type_id=10,
+            materials=(
+                TypeMaterials_Material(material_type_id=11, quantity=1),
+                TypeMaterials_Material(material_type_id=12, quantity=1),
+            ),
+            randomized_materials=(),
+        )
+    }
+    monkeypatch.setattr(
+        command, "open_static_snapshot", Mock(return_value=nullcontext(snapshot))
+    )
+
+    link = Mock()
+    link.__aenter__ = AsyncMock(return_value=link)
+    link.__aexit__ = AsyncMock(return_value=False)
+    monkeypatch.setattr(command, "create_eve_link", AsyncMock(return_value=link))
+    source = Mock()
+    source.market_types = AsyncMock(
+        return_value=SimpleNamespace(type_ids={10, 11, 12, 13, 14, 99})
+    )
+    monkeypatch.setattr(command, "EsiSource", Mock(return_value=source))
+
+    service = Mock()
 
     async def fetch_region(
-        *_args: object, type_ids: set[int], **_kwargs: object
-    ) -> MarketHistoryBulkResult:
-        with closing(sqlite3.connect(dynamic_path, timeout=0)) as writer:
-            writer.execute("BEGIN IMMEDIATE")
-            writer.rollback()
-        return MarketHistoryBulkResult(total=len(type_ids), skipped=len(type_ids))
+        *,
+        region_id: int,
+        type_ids: set[int],
+        on_result: Callable[[UpdateResult], None],
+        on_progress: object = None,
+    ) -> None:
+        for type_id in sorted(type_ids):
+            on_result(
+                UpdateResult(
+                    key=HistoryKey(region_id=region_id, type_id=type_id),
+                    outcome="fresh",
+                )
+            )
 
     fetch = AsyncMock(side_effect=fetch_region)
-    monkeypatch.setattr(bulk, "update_market_histories", fetch)
+    service.update_region = fetch
+    monkeypatch.setattr(command, "HistoryService", Mock(return_value=service))
+
+    manager = Mock()
+    manager.__aenter__ = AsyncMock()
+    manager.__aexit__ = AsyncMock(return_value=False)
     discovery = AsyncMock(return_value={10, 11, 12, 13, 14, 99})
     monkeypatch.setattr(selection, "active_type_ids", discovery)
     return Environment(
@@ -184,6 +282,7 @@ def environment(
         fetch=fetch,
         discovery=discovery,
         manager=manager,
+        source=source,
     )
 
 
@@ -194,11 +293,6 @@ def invoke(environment: Environment, *args: str) -> Result:
         [
             "fetch",
             "market-history",
-            *(
-                []
-                if "--argus-static" in args or "--legacy-static" in args
-                else ["--legacy-static"]
-            ),
             "--region-id",
             "100",
             *args,
@@ -502,6 +596,11 @@ assert result.market_ids == {10, 11, 12, 14}
         ["fetch", "market-history", "--region-id", "100", *args],
         obj={SETTINGS_KEY: environment.settings},
     )
+    if mode == "explicit":
+        assert result.exit_code == 2
+        assert "unpublished" in result.output or "unknown" in result.output
+        environment.fetch.assert_not_awaited()
+        return
     assert result.exit_code == 0, (result.output, result.exception)
     assert "Beispiel" in result.output
     if argus_result.type_ids:
@@ -509,7 +608,7 @@ assert result.market_ids == {10, 11, 12, 14}
         assert environment.fetch.await_args is not None
         assert environment.fetch.await_args.kwargs["type_ids"] == argus_result.type_ids
     else:
-        environment.fetch.assert_not_awaited()
+        environment.fetch.assert_awaited_once()
 
 
 @pytest.mark.parametrize(
@@ -543,6 +642,11 @@ def test_argus_history_missing_catalog_never_falls_back(
     """Default CLI and Python selection never fall back to a legacy database."""
     legacy = Mock(side_effect=AssertionError("legacy used"))
     monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", legacy)
+    monkeypatch.setattr(
+        command,
+        "open_static_snapshot",
+        Mock(side_effect=FileNotFoundError("Static catalog does not exist")),
+    )
     request = selection.HistorySelectionRequest(
         region_ids=(100,), mode=selection.SelectionMode.INDUSTRY
     )
@@ -614,6 +718,7 @@ def test_python_active_selection_releases_static_lock_before_discovery(
     assert result.nonmarket_count == 2
     assert discovered == {10, 11, 12, 13, 99}
     environment.discovery.assert_awaited_once()
+    assert environment.discovery.await_args is not None
     assert environment.discovery.await_args.kwargs["compatibility_date"] == "2026-01-01"
     assert environment.discovery.await_args.kwargs["language"] == "de"
 
@@ -712,7 +817,6 @@ def test_python_active_selection_requires_selected_region_and_client(
 @pytest.mark.parametrize(
     ("args", "expected"),
     [
-        (["--type-id", "11", "--type-id", "99"], {11, 99}),
         (["--market-types"], {10, 12}),
         (["--active"], {10, 12}),
         (["--industry-types"], {10, 12}),
@@ -730,7 +834,21 @@ def test_modes_use_validated_current_release(
     result = invoke(environment, *args)
     assert result.exit_code == 0, result.output
     environment.fetch.assert_awaited_once()
+    assert environment.fetch.await_args is not None
     assert environment.fetch.await_args.kwargs["type_ids"] == expected
+
+
+def test_explicit_ids_11_99_are_rejected_by_native_validation(
+    environment: Environment,
+) -> None:
+    """Native explicit IDs reject unpublished and unknown static IDs."""
+    result = invoke(environment, "--type-id", "11", "--type-id", "99")
+    assert result.exit_code == 2
+    assert "unpublished" in result.output
+    assert "[11]" in result.output
+    assert "unknown" in result.output
+    assert "[99]" in result.output
+    environment.fetch.assert_not_awaited()
 
 
 def test_file_validation_of_unpublished_type(
@@ -756,22 +874,23 @@ def test_file_selects_published_market_types(
     result = invoke(environment, "--from", str(selection), "--quiet")
     assert result.exit_code == 0, result.output
     environment.fetch.assert_awaited_once()
+    assert environment.fetch.await_args is not None
     assert environment.fetch.await_args.kwargs["type_ids"] == {10, 12}
 
 
-def test_stale_cache_fails_before_network(environment: Environment) -> None:
-    """A release-mismatched derived cache must not influence type selection."""
+def test_native_cli_ignores_stale_legacy_cache(environment: Environment) -> None:
+    """A legacy cache mismatch must not control the native CLI selection."""
     with closing(sqlite3.connect(environment.dynamic_path)) as connection, connection:
         connection.execute("UPDATE sde_market_groups_state SET release_id = 'stale'")
     result = invoke(environment, "--market-types", "--quiet")
-    assert result.exit_code == 1
-    assert "Derived market groups are for release stale" in result.stderr
-    environment.manager.__aenter__.assert_not_awaited()
-    environment.fetch.assert_not_awaited()
+    assert result.exit_code == 0, result.output
+    environment.fetch.assert_awaited_once()
 
 
-def test_incompatible_blueprint_fails_before_network(environment: Environment) -> None:
-    """Schema errors identify the release and dataset even in quiet mode."""
+def test_incompatible_blueprint_legacy_python_validation(
+    environment: Environment,
+) -> None:
+    """Legacy Python validation reports blueprint schema corruption directly."""
     with closing(sqlite3.connect(environment.static_path)) as connection, connection:
         connection.execute(
             """
@@ -793,8 +912,13 @@ def test_incompatible_blueprint_fails_before_network(environment: Environment) -
                 RELEASE,
             ),
         )
-    result = invoke(environment, "--industry-types", "--quiet")
-    assert result.exit_code == 1
-    assert f"Cannot validate blueprints for release {RELEASE}" in result.stderr
-    environment.manager.__aenter__.assert_not_awaited()
+    request = selection.HistorySelectionRequest(
+        region_ids=(100,), mode=selection.SelectionMode.INDUSTRY
+    )
+    with pytest.raises(
+        ValueError, match=f"Cannot validate blueprints for release {RELEASE}"
+    ):
+        selection.prepare_history_selection(
+            environment.settings, request=request, argus_static=False
+        )
     environment.fetch.assert_not_awaited()

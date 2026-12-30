@@ -2,7 +2,7 @@
 
 ## Status
 
-**Package implemented in isolation; CLI cutover planned, not implemented.**
+**Package and CLI cutover implemented and validated.**
 The new package and its focused tests are in place. The original package work
 did not migrate consumers. The separate
 [CLI cutover phase](#cli-cutover-phase) below records the next migration step;
@@ -767,10 +767,9 @@ result reconciliation, per-pair failures, and cancellation cleanup.
 
 ## CLI cutover phase
 
-**Status: planning only.** This phase updates `fetch market-history` to use
-`market_history_new`. It is separate from the completed isolated-package work
-above. Do not implement it until the remaining decisions are resolved and
-implementation is requested.
+**Status: implemented and validated.** `fetch market-history` now
+uses `market_history_new`. This phase is separate from the completed
+isolated-package work above. Other consumers have not been migrated.
 
 ### Approved direction
 
@@ -1023,8 +1022,7 @@ writes. Do not count undelivered or discarded results as successful updates.
 ### Planning decisions completed
 
 The static-source decision, Eve Link failure-control review, callback contracts,
-monitoring cadence, and independent database path are recorded. Review this
-cutover phase before implementation; application code remains unchanged.
+monitoring cadence, and independent database path are implemented.
 The pre-implementation review findings are incorporated: explicit regional
 totals, observer-error boundaries, and invalid-ID exit behavior.
 
@@ -1069,3 +1067,24 @@ Verify the new database is initialized independently and the legacy file stays
 unchanged. Confirm removed options fail clearly and the supported progress modes
 still render correctly. Mock external services and run focused tests, lint,
 format, and type checks before recording this phase as implemented.
+
+### Cutover validation completed
+
+- `uv run --no-sync pytest --import-mode=importlib -q`: 1,740 tests passed.
+  The 35 warnings are from existing deprecated order-summary APIs.
+- The full suite uses importlib mode to avoid the existing duplicate
+  `test_market_history.py` module-name collision with default pytest imports.
+- After final test annotation and optional-value guard fixes, the affected CLI
+  and static-selection files were rerun: 53 tests passed.
+- Ruff lint and format checks passed for the cutover implementation and tests.
+- Type checks passed for the implementation and migrated tests.
+- Rendered `fetch market-history --help` matches the removed options and new
+  native-only, independent-storage behavior.
+- Tests verified independent storage, legacy-file preservation, progress and
+  observer cleanup, sequential regions, preflight validation, partial-failure
+  accounting, and visible errors under `--quiet`.
+- Pylance syntax-check requests timed out. Python compilation and runtime tests
+  provided syntax validation instead. No live ESI requests were used.
+
+The next cutover step is to select and migrate a legacy history consumer.
+The legacy database and other consumers remain unchanged.
