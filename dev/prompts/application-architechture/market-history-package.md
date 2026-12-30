@@ -811,6 +811,14 @@ Open one native static snapshot for selection and service validation. Refactor
 to accept that snapshot instead of independently opening and closing a
 potentially different generation. Close it after the command completes.
 
+Validate all user-supplied regions and explicit or file-supplied type IDs during
+static preflight, before network requests. Reject unknown regions and unknown,
+unpublished, or nonmarket types with a clear parameter error and exit code 2.
+Remove the legacy unknown-region exception for a single explicit pair. Keep
+service validation as a defensive check; a service-level `invalid` outcome must
+remain visible and cause exit code 1. Generated-mode exclusions remain warnings
+or informational counts under the existing selection rules, not update failures.
+
 Acquire Eve Link and `HistoryStore` with scoped resource ownership. Do not use
 the current `EveArgusResources` path, which initializes the legacy history
 schema. Add a dedicated resolved database path in
@@ -928,6 +936,21 @@ Callbacks default to `None`, preserving existing callers. They must be quick
 and nonblocking. Callback exceptions must propagate and trigger cleanup; do
 not catch them as ESI, validation, or storage failures.
 
+Define an explicit observer-error boundary. Wrap callback exceptions in a
+dedicated observer error that does not inherit from acquisition errors. Preserve
+the original exception as its cause. Keep callback execution outside broad
+acquisition catches, including the application's discovery-error handling.
+An observer error stops the entire command after cleanup; it must not be
+converted into a per-pair failure or a discovery failure followed by later
+regions. The CLI must report it visibly and exit 1.
+
+Supervise monitor failures so they promptly stop acquisition. If task groups
+are used, explicitly handle their exception groups at this boundary rather than
+allowing them to bypass the CLI's error reporting. When acquisition and reporting
+both fail, preserve the acquisition failure as the primary error and surface the
+observer failure as an additional diagnostic. Do not report through an observer
+that has already failed, including for terminal snapshots.
+
 Deliver `on_result` once for each final pair outcome. Record the outcome in the
 batch bookkeeping before notifying the observer. Emit `updated` only after
 the transaction commits. A reporting error must not change the committed
@@ -967,15 +990,47 @@ unresolved pairs as cancelled or never started without supporting evidence.
 Return nonzero on discovery, update, or batch failure. User interruption must
 stop later regions and finish resource cleanup.
 
+### Regional totals and error accounting
+
+Define application-owned, typed regional totals rather than reusing the legacy
+bulk result. Include these fields:
+
+```text
+selected, updated, fresh, invalid, failed, unresolved
+```
+
+For each region with a resolved selection, require:
+
+```text
+selected = updated + fresh + invalid + failed + unresolved
+```
+
+Aggregate these fields across resolved regions. Count discovery-failed regions
+separately; their unknown pair counts must not enter the selected-pair total.
+Keep fetch cancellation telemetry separate from these update totals.
+
+On `BatchUpdateError`, build the regional totals from its completed outcomes
+and unresolved keys. Count every pair exactly once. Report a separate regional
+batch error even when no pair remains unresolved. Do not replay per-result
+callbacks or repeat individual failure messages for outcomes already delivered.
+Retain the regional result and continue later regions after cleanup. Any batch
+error causes exit 1 even if the completed outcomes contain no failed pairs.
+
+Observer errors and user interruption stop the whole command rather than
+continuing later regions. Preserve the completed bookkeeping and committed
+writes. Do not count undelivered or discarded results as successful updates.
+
 ### Planning decisions completed
 
 The static-source decision, Eve Link failure-control review, callback contracts,
 monitoring cadence, and independent database path are recorded. Review this
 cutover phase before implementation; application code remains unchanged.
+The pre-implementation review findings are incorporated: explicit regional
+totals, observer-error boundaries, and invalid-ID exit behavior.
 
 ### Implementation order and validation
 
-1. Review the completed cutover plan and resolve any findings.
+1. Confirm the reviewed contracts below remain consistent during implementation.
 2. Add typed source progress observation and focused lifecycle tests.
 3. Add service outcome reporting without changing persistence or update gates.
 4. Add the independent database setting and shared static-snapshot lifecycle.
@@ -992,6 +1047,10 @@ Test callback ordering, prompt propagation of monitor failures, and successful
 writes remaining committed without a retry or failed attempt when reporting
 raises. Verify source sampling and plain-output throttling with a controlled
 clock, including initial and final notifications and no monitor in quiet runs.
+Test that observer exceptions resembling acquisition errors are not
+misclassified, exception groups receive visible CLI reporting, failed observers
+are not invoked again, and simultaneous acquisition/reporting failures preserve
+both diagnostics without starting later regions.
 
 Test empty successful histories, fresh skips, invalid explicit IDs, partial
 batch failures, sequential regions, and error visibility under `--quiet`.
@@ -999,6 +1058,13 @@ Verify ordinary failures do not trigger a failure-count abort, cooldown failures
 remain visible, and invocation errors retain completed outcomes while reporting
 unresolved pairs. Test cancellation without treating discarded queued results
 as committed writes.
+Test exact regional and aggregate accounting, including a batch error with
+completed results, unresolved pairs, and no duplicate callback delivery. Verify
+a batch error with no unresolved pairs still causes exit 1. Verify discovery
+failures do not inflate selected-pair totals.
+Test preflight exit 2 for invalid user IDs without any network request, including
+single explicit pairs. Test visible defensive service-level invalid outcomes
+with exit 1 and generated-mode exclusions that do not cause failure exits.
 Verify the new database is initialized independently and the legacy file stays
 unchanged. Confirm removed options fail clearly and the supported progress modes
 still render correctly. Mock external services and run focused tests, lint,
