@@ -2,12 +2,23 @@
 
 ## Status
 
-**Implementation complete.** Consumer migration remains out of scope.
+**Standalone package complete and validated; consumer integration partial.**
 
-This plan builds a working ESI source package in isolation. Do not migrate
-consuming application workflows as part of this work. After the package meets
-its completion criteria, prepare a separate plan for integrating it with
-Eve-Argus consumers.
+This child plan refines the ESI source boundary in the
+[parent architecture plan](./application-architecture.md).
+
+Completed:
+
+- Typed request builders, response conversion, raw and batch streaming, and
+  one-stop operations against the pinned `2026-11-19` compatibility date.
+- Isolated tests and explicit source errors without persistence ownership.
+- Optional progress reporting and observer-error handling added during the
+  subsequent [market-history CLI cutover](./market-history-package.md#cli-cutover-phase).
+
+Market-history fetching and active-type discovery now use this package.
+Other acquisition workflows still need separately reviewed integration plans.
+The original isolated-package phase below did not authorize those migrations;
+its stop boundary is historical, not a claim that no consumer uses the package.
 
 Read the relevant ESI sections in
 [`application-architecture.md`](./application-architecture.md) and verify the
@@ -362,7 +373,7 @@ Use typed enums where appropriate for activity, name category, job status, and
 blueprint location flag. Verify their values against the supported ESI schema;
 do not assume the old enum lists are complete.
 
-## Existing implementation
+## Legacy implementation reference
 
 The existing source code is split across:
 
@@ -383,9 +394,9 @@ market orders, market prices, universe names, corporation industry jobs,
 corporation blueprints, universe type IDs, and regional market type IDs.
 Universe name requests are batched to fit ESI's request-body limit.
 
-The current ESI source tests are mixed into broader test modules. Add focused
-tests under `tests/pfmsoft/eve_argus/esi_source/` so the new package can be
-tested without running consumer workflows.
+The original legacy ESI tests were mixed into broader test modules. The new
+package now has focused tests under `tests/pfmsoft/eve_argus/esi_source/` and
+can be tested without running consumer workflows.
 
 ## Implementation decisions
 
@@ -566,7 +577,7 @@ market-history outcome streaming, and complete universe-name aggregation.
 The package uses the pinned `2026-11-19` compatibility date and does not import
 the existing `esi` package or configure EveLink.
 
-Validation completed:
+Original isolated-package validation completed:
 
 - Focused package tests: 50 passed.
 - Full test suite: 1,800 passed, 35 warnings, and 15 setup errors. This matches
@@ -578,13 +589,19 @@ Validation completed:
 - The 125 corporation blueprint location flags match the pinned schema.
 - Response validation uses `msgspec`; Pydantic is not required by this package.
 
-## Stop boundary
+## Original stop boundary and remaining integration
 
-Stop after the package passes the preceding criteria. Do not migrate storage
-updates or consumer workflows in this plan.
+The isolated-package phase stopped after the preceding criteria. It did not
+migrate storage updates or consumer workflows.
 
-The next task is to write a separate integration plan. That plan should map
+The market-history child plan subsequently integrated fetching and active-type
+discovery, including optional progress reporting and `ObserverError`. The
+latest full regression record, after native static cutover, is 1,625 tests
+passed with 35 existing warnings; the older baseline setup errors above are
+historical, not current failures.
+
+For remaining consumers, write separately reviewed integration plans. Map
 each consumer to the new source contract, identify which existing
 `fetch_esi` responsibilities remain with storage owners, and specify the
 integration order and regression tests. Do not begin that integration until
-the separate plan is reviewed.
+the relevant plan is reviewed.

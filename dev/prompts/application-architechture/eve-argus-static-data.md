@@ -2,13 +2,38 @@
 
 ## Status
 
-**Active implementation plan.**
+**Native package and breaking static cutover complete and validated.**
 
-### Restart handoff: 2026-12-25
+This child plan refines the static-data boundary in the
+[parent architecture plan](./application-architecture.md).
 
-Start the next development session here. This plan controls the static-data
-work; the broader architecture prompt supplies context. Verify the current
-source and worktree before implementing. Do not restart completed slices.
+Completed:
+
+- Direct manifest-linked imports for all ten supported datasets, schema checks,
+  localization, immutable generations, and typed snapshots.
+- Offline initialization, import, activation, recovery, validation, and pruning.
+- Native static reads for all maintained report, export, and fetch consumers.
+- Removal of legacy lifecycle commands, selectors, adapters, snapshots,
+  derived-data cache ownership, and static-only dynamic-database coordination.
+
+The latest integrated validation passed 1,625 maintained tests with 35 existing
+deprecation warnings. See [breaking cutover implementation](#breaking-cutover-implementation)
+for the completed validation and development-database verification record.
+
+No legacy static caller migration remains in this plan. Remaining legacy
+market-history readers and reports require a separate history migration, not
+another static cutover.
+
+Current CLI imports and schema checks require explicit `--download`; import
+also requires `--offline`. Native Python `ReleaseSource` implementations remain
+supported. Do not restore Eve-SD database source paths or compatibility APIs.
+
+### Historical restart handoff: 2026-12-25
+
+The handoff and progress entries below record earlier migration stages.
+The completion status above and the breaking-cutover record supersede their
+legacy defaults, pending tasks, and transitional interfaces. Verify current
+source before new work; do not restart completed slices.
 
 Recent completed steps include:
 
@@ -330,9 +355,10 @@ static package; do not preserve them as a compatibility path.
   [`static/metadata.py`](../../../src/pfmsoft/eve_argus/static/metadata.py) and
   [`static/read_snapshot.py`](../../../src/pfmsoft/eve_argus/static/read_snapshot.py):
   complete records, supported schemas and SQL-backed reads.
-- [`static/source.py`](../../../src/pfmsoft/eve_argus/static/source.py) and
+- [`static/release_source.py`](../../../src/pfmsoft/eve_argus/static/release_source.py),
+  [`static/download.py`](../../../src/pfmsoft/eve_argus/static/download.py), and
   [`static/preflight.py`](../../../src/pfmsoft/eve_argus/static/preflight.py):
-  pinned raw source reads and advisory schema checks.
+  native source contracts, pinned manifest downloads, and advisory schema checks.
 - [`cli/export/types.py`](../../../src/pfmsoft/eve_argus/cli/export/types.py) and
   [`cli/export/market_groups.py`](../../../src/pfmsoft/eve_argus/cli/export/market_groups.py):
   completed opt-in export migration patterns.
@@ -460,7 +486,7 @@ directly when needed.
 This handoff requests continued development, not another investigation of that
 completion issue.
 
-### Implementation progress
+### Historical implementation progress
 
 **2026-12-25: explicit generation pruning implemented.** The offline
 `static prune --generation GENERATION_ID --offline` command and Python
@@ -1709,35 +1735,36 @@ The snapshot must not expose SQLite connections or Eve-SD database objects.
 
 ## Lifecycle API
 
-### Proposed CLI commands
+### Implemented CLI commands
 
-Proposed commands may remain stubs until their implementation phase.
-Do not block earlier package work on final command options or output formats.
+The native CLI provides `init`, `import`, `generations`, `state`,
+`import-reports`, `activate`, `recover`, `prune`, `validate`, `supported`, and
+`check-schema`. They are implemented, not stubs.
 
-If a stub is registered in the CLI, it must report "not implemented" and exit
-with a nonzero status. It must not change data, claim success or return a
-successful compatibility result.
+`import` and `check-schema` require `--download` and do not accept a legacy
+database `--from` or retained-source `--release`. Mutating maintenance commands
+require `--offline`; restart database users afterwards. To roll back, activate
+a retained, validated generation with `static activate`.
 
-Implement each command when its underlying operation is ready. A stub does
-not satisfy the final completion criteria.
+Legacy `create`, `sync`, `releases`, `rollback`, and `reset` commands and both
+static-source selectors have been removed.
 
 ### Operations
 
-Move static lifecycle behavior behind the Eve-Argus static package.
-
-Define explicit operations for:
+The Eve-Argus static package exposes operations for:
 
 - initialize;
-- create;
-- sync;
-- list releases;
-- rollback;
-- reset;
+- import and publish a generation;
+- list retained generations and import reports;
+- activate or roll back to a validated retained generation;
+- recover interrupted imports;
+- prune an inactive generation;
 - check source schema compatibility without importing;
 - validate;
-- derive;
-- publish;
 - inspect active state.
+
+Static derivation and publication occur within import, not through separate
+public `derive` or `publish` commands.
 
 Keep CLI progress, terminal output and exit status in the CLI.
 
@@ -1756,7 +1783,6 @@ The implementation must explicitly cover:
 - active Eve-Argus static database;
 - snapshot connection;
 - lifecycle lock;
-- cache handle;
 - offline maintenance ownership and serialization;
 - partial publication;
 - process shutdown.
@@ -1766,13 +1792,14 @@ Use explicit context managers for entered resources.
 Do not use process-global database connections.
 Do not assume one long-lived connection across CLI processes.
 
-## Migration from current code
+## Completed migration from legacy code
 
-The remaining transitional legacy implementation reads generated Eve-SD
-records directly. It also stores derived market-group identity in the Argus
-dynamic database. The active static-data path downloads SDE files directly.
+The retired implementation read generated Eve-SD records and stored derived
+market-group identity in the Argus dynamic database. Native static data now
+comes from direct manifest-linked downloads. Those legacy reads, adapters,
+and dynamic-state ownership have been removed.
 
-The implementation must replace these relationships in bounded phases:
+The completed migration followed these bounded phases:
 
 1. add the Eve-Argus static database path and lifecycle;
 2. add Eve-Argus static record models;
@@ -1787,33 +1814,34 @@ The implementation must replace these relationships in bounded phases:
 Remove Eve-SD compatibility shims and adapters as part of the breaking
 refactor. Do not retain them as temporary bridges or permanent behavior.
 
-## Caller migration
+## Completed caller migration
 
-### Remove dynamic-database coupling
+### Dynamic-database coupling removed
 
-The current static snapshot exposes `dynamic_connection` because derived
-market-group identity lives in the dynamic database. Some report collectors
-also use that connection to read market and corporation data.
+The retired static snapshot exposed `dynamic_connection` because derived
+market-group identity lived in the dynamic database. Native `ArgusSnapshot`
+does not expose or own a dynamic connection. Report collectors own their
+separate market and corporation data connections.
 
 The new static snapshot must not own or expose a dynamic database connection.
 Static-derived data belongs in the Eve-Argus static database, and offline
 maintenance removes the need to lock the dynamic database for static reads.
 
-During caller migration:
+The completed caller migration:
 
-- identify operations that use `snapshot.dynamic_connection`;
-- use existing dynamic-resource helpers to open their required dynamic data;
-- make those operations own and close their dynamic resources separately;
-- preserve existing dynamic-data transaction and report-consistency behavior;
-- remove the old static-to-dynamic lock and identity dependency only after
+- identified operations that used `snapshot.dynamic_connection`;
+- used existing dynamic-resource helpers to open their required dynamic data;
+- made those operations own and close their dynamic resources separately;
+- preserved existing dynamic-data transaction and report-consistency behavior;
+- removed the old static-to-dynamic lock and identity dependency after
   affected callers and tests have migrated.
 
 Do not redesign dynamic storage as part of this work. This is a dependent
 caller change, not an additional prerequisite for designing the static package.
 
-### Affected callers
+### Migrated callers
 
-Current callers include:
+Completed native static migrations include:
 
 - market-history selection;
 - region and system selection;
@@ -1825,7 +1853,7 @@ Current callers include:
 - export commands;
 - planetary interaction.
 
-Update these callers to use the static snapshot API.
+These callers now use the native static snapshot API.
 
 They must not import:
 

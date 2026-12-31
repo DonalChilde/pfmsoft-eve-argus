@@ -3,12 +3,28 @@
 ## Status
 
 **Package and CLI cutover implemented and validated.**
-The new package and its focused tests are in place. The original package work
-did not migrate consumers. The separate
-[CLI cutover phase](#cli-cutover-phase) below records the next migration step;
-other consumers remain outside that phase.
 
-Validation completed:
+This child plan refines the history boundary in the
+[parent architecture plan](./application-architecture.md).
+
+Completed:
+
+- Independent `market_history_new` storage, freshness, revisions, and
+  transactional rolling 10-day summaries using the maintained snippet.
+- `fetch market-history` integration with `EsiSource`, native static validation,
+  progress reporting, and the independent new history database.
+- Removal of legacy static selection from this workflow.
+
+Remaining: migrate legacy history readers and reports. They still read the old
+history database, which is not updated by the new fetch command. Do not delete
+or silently reuse it. Rename the temporary package, setting, and database path
+only through an explicit later transition.
+
+The [CLI cutover phase](#cli-cutover-phase) records the completed first consumer
+migration, not a pending implementation step. The original isolated-package
+scope below is historical where that later phase supersedes it.
+
+Original isolated-package validation completed:
 
 - 371 focused tests passed for the new package, ESI source, static source,
   summary snippet, and legacy history queries.
@@ -38,7 +54,7 @@ for persisting, reading, updating, and summarizing regional daily market
 history. It must own its SQLite lifecycle and data contracts. It must not own
 selection workflows, reports, CLI behavior, or presentation.
 
-## Scope
+## Original isolated-package scope
 
 The package owns:
 
@@ -72,7 +88,7 @@ code. Use a separate database path during isolated development so the new
 schema cannot affect legacy readers or writers. Data migration and consumer
 cutover belong to a later plan.
 
-## Current implementation
+## Legacy implementation reference
 
 The existing package is
 [`src/pfmsoft/eve_argus/market_history`](../../../src/pfmsoft/eve_argus/market_history).
@@ -636,9 +652,9 @@ recording the attempt itself, report that failure explicitly; do not claim the
 attempt was persisted. Do not claim atomicity across different pairs in a
 batch.
 
-## Implementation phases
+## Completed isolated-package phases
 
-### Phase 1: settle contracts
+### Phase 1: settle contracts — complete
 
 - Confirm the package API and module ownership under
   `pfmsoft.eve_argus.market_history_new`.
@@ -686,7 +702,7 @@ summary-window date rule. It does not prove that the newest day is available
 at 11:00 UTC; the observed `Last-Modified` was after 11:00. Boundary tests
 must verify the chosen rule before, at, and after downtime.
 
-### Phase 2: add typed storage
+### Phase 2: add typed storage — complete
 
 - Add a package-owned store that opens and closes its independent database
   from an explicit path.
@@ -701,7 +717,7 @@ rejection of foreign databases. Tests may supply fixture summaries; do not add
 a placeholder calculation to production. Place new tests under
 `tests/pfmsoft/eve_argus/market_history_new/`; keep legacy tests in place.
 
-### Phase 3: add summary integration
+### Phase 3: add summary integration — complete
 
 - Adapt typed stored records to the maintained snippet.
 - Verify parity for representative date windows, missing days, zero volume,
@@ -714,7 +730,7 @@ a placeholder calculation to production. Place new tests under
 history rows and maintained snippet, and updates atomically with its source
 data.
 
-### Phase 4: add ESI update operations
+### Phase 4: add ESI update operations — complete
 
 - Inject `EsiSource`; do not depend on the legacy `esi` package in new code.
 - Implement freshness-aware single-pair updates and a finite per-region
@@ -733,7 +749,7 @@ data.
 skips, successful writes, empty responses, numeric validation, error details,
 result reconciliation, per-pair failures, and cancellation cleanup.
 
-### Phase 5: verify isolation
+### Phase 5: verify isolation — complete
 
 - Run focused package tests, existing market-history tests, Ruff, formatting,
   and type checks.
@@ -744,7 +760,7 @@ result reconciliation, per-pair failures, and cancellation cleanup.
 - Record consumer integration work for a separate plan; do not perform it
   here.
 
-## Completion criteria
+## Original isolated-package completion criteria
 
 - `pfmsoft.eve_argus.market_history_new` has a documented, typed internal
   entry surface. Its temporary name can change during legacy cleanup.
@@ -781,8 +797,9 @@ isolated-package work above. Other consumers have not been migrated.
 - Use the new service's static validation for all pairs, including explicit
   IDs. Regions must exist and types must be published market types.
 - Remove `--legacy-static` from `fetch market-history`. Use native Argus static
-  data only; do not fall back to the legacy static source. Other commands'
-  static-source options remain outside this phase.
+  data only; do not fall back to the legacy static source. The subsequent
+  [static cutover](./eve-argus-static-data.md#status) also removed `--argus-static`
+  and the remaining commands' static-source selectors.
 - Use ESI expiry only. Remove `--stale-after-days` and `-s`; do not reintroduce
   the received-age gate or Argus-specific expiration overrides.
 - Delegate request concurrency, retries, rate-limit protections, and job cleanup
@@ -1087,4 +1104,10 @@ format, and type checks before recording this phase as implemented.
   provided syntax validation instead. No live ESI requests were used.
 
 The next cutover step is to select and migrate a legacy history consumer.
-The legacy database and other consumers remain unchanged.
+The legacy history database remains untouched. Other history readers remain
+unmigrated, although their static inputs now use native Argus records after
+the separate static cutover.
+
+The latest integrated regression record after that static cutover is 1,625
+tests passed with 35 existing order-summary deprecation warnings. The 1,740-test
+record above belongs to the earlier history CLI cutover.
