@@ -8,14 +8,8 @@ from typing import Annotated
 
 import msgspec
 import typer
-from pfmsoft.eve_sd import SdeClient
-from pfmsoft.eve_sd.errors import SdeError
 
-from pfmsoft.eve_argus.cli.helpers import (
-    LegacyStaticOption,
-    get_eve_argus_settings_from_context,
-    use_argus_static,
-)
+from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
 from pfmsoft.eve_argus.static import (
     SUPPORTED_DATASETS,
     SUPPORTED_SDE_BUILD_NUMBER,
@@ -32,7 +26,6 @@ from pfmsoft.eve_argus.static import (
     list_generations,
     list_import_report_summaries,
     list_import_reports,
-    open_release_source,
     open_static_snapshot,
     prune_generation,
     recover_imports,
@@ -42,7 +35,7 @@ from pfmsoft.eve_argus.static import (
 
 app = typer.Typer(
     no_args_is_help=True,
-    help="Manage legacy Eve-SD data and Argus-owned static generations.",
+    help="Manage Argus-owned static generations.",
 )
 
 IndentOption = Annotated[
@@ -50,12 +43,6 @@ IndentOption = Annotated[
     typer.Option(
         "--indent",
         help="JSON indentation; 0 for one line, negative for compact output.",
-    ),
-]
-SourceOption = Annotated[
-    Path | None,
-    typer.Option(
-        "--from", file_okay=False, help="Previously downloaded release directory."
     ),
 ]
 DEFAULT_INDENT = 2
@@ -66,21 +53,7 @@ OfflineOption = Annotated[
         help="Confirm all database users are stopped; restart applications afterwards.",
     ),
 ]
-SourceDatabaseOption = Annotated[
-    Path | None,
-    typer.Option(
-        "--from",
-        dir_okay=False,
-        exists=True,
-        help="Existing Eve-SD database; defaults to the embedded source database.",
-    ),
-]
-SourceReleaseOption = Annotated[
-    str | None,
-    typer.Option("--release", help="Retained source release; defaults to current."),
-]
 _STATIC_ERRORS = (
-    SdeError,
     OSError,
     sqlite3.Error,
     ValueError,
@@ -122,193 +95,23 @@ def _encode_path(value: object) -> str:
     raise TypeError(f"Unsupported static CLI output type: {type(value).__name__}")
 
 
-@contextmanager
-def release_source(
-    tenant: str, *, directory: Path | None
-) -> Generator[Path | SdeClient]:
-    """Provide a local release or an owned download client."""
-    if directory is not None:
-        typer.echo(
-            "Warning: The download's tenant cannot be verified. "
-            f"Ensure it matches the target tenant {tenant!r}.",
-            err=True,
-        )
-        yield directory
-    else:
-        with SdeClient(tenant=tenant) as client:
-            yield client
-
-
-def _require_source(*, download: bool, source: Path | None) -> None:
-    if download == (source is not None):
-        raise ValueError("Choose exactly one source: --download or --from PATH.")
+def _require_download(download: bool) -> None:
+    if not download:
+        raise ValueError("Pass --download to use the official release manifest.")
 
 
 @app.command()
 def init(
     ctx: typer.Context,
-    tenant: Annotated[
-        str | None,
-        typer.Option(
-            "--tenant", help="Legacy init tenant; defaults to eve-sd settings."
-        ),
-    ] = None,
-    argus_static: Annotated[
-        bool,
-        typer.Option(
-            "--argus-static",
-            help="Initialize an empty Argus catalog (default); requires --offline.",
-        ),
-    ] = False,
-    legacy_static: LegacyStaticOption = False,
     offline: OfflineOption = False,
     indent: IndentOption = DEFAULT_INDENT,
 ) -> None:
-    """Initialize the Argus catalog, or explicitly select the legacy database."""
-    argus_static = use_argus_static(
-        argus_static=argus_static, legacy_static=legacy_static
-    )
+    """Initialize an empty Argus catalog offline; restart applications afterwards."""
     with report_errors():
-        if argus_static:
-            if tenant is not None:
-                raise ValueError(
-                    "--tenant applies only to legacy init; configure the application "
-                    "tenant before importing an Argus generation."
-                )
-            _require_offline(offline)
-            result = {
-                "catalog": initialize_storage(get_eve_argus_settings_from_context(ctx))
-            }
-        else:
-            if offline:
-                raise ValueError("--offline cannot be combined with --legacy-static.")
-            from pfmsoft.eve_argus.application.static import initialize_static
-
-            settings = get_eve_argus_settings_from_context(ctx)
-            if tenant is None:
-                tenant = settings.eve_link_settings.eve_sd_settings.default_tenant
-            result = initialize_static(settings, tenant=tenant)
-        write_json(result, indent=indent)
-
-
-@app.command()
-def releases(ctx: typer.Context, indent: IndentOption = DEFAULT_INDENT) -> None:
-    """List legacy Eve-SD releases, newest first.
-
-    This opens legacy lifecycle coordination and can initialize dynamic data.
-    For Argus-owned generations, use `static generations` instead.
-    """
-    with report_errors():
-        from pfmsoft.eve_argus.application.static import list_static_releases
-
-        result = list_static_releases(get_eve_argus_settings_from_context(ctx))
-        write_json(result, indent=indent)
-
-
-@app.command()
-def create(
-    ctx: typer.Context,
-    tenant: Annotated[
-        str | None,
-        typer.Option("--tenant", help="Tenant; defaults to eve-sd settings."),
-    ] = None,
-    download: Annotated[
-        bool, typer.Option("--download", help="Download the latest release.")
-    ] = False,
-    source: SourceOption = None,
-    indent: IndentOption = DEFAULT_INDENT,
-) -> None:
-    """Create and seed the legacy Eve-SD database and rebuild its cache.
-
-    To create an Argus-owned generation, use `static import` with an existing
-    Eve-SD source database instead.
-    """
-    if tenant is None:
-        tenant = get_eve_argus_settings_from_context(
-            ctx
-        ).eve_link_settings.eve_sd_settings.default_tenant
-    with report_errors():
-        _require_source(download=download, source=source)
-        from pfmsoft.eve_argus.application.static import create_static
-
-        result = create_static(
-            get_eve_argus_settings_from_context(ctx),
-            tenant=tenant,
-            source=lambda current_tenant: release_source(
-                current_tenant, directory=source
-            ),
-            progress=show_download_progress,
-        )
-        write_json(result, indent=indent)
-
-
-@app.command()
-def sync(
-    ctx: typer.Context,
-    source: SourceOption = None,
-    indent: IndentOption = DEFAULT_INDENT,
-) -> None:
-    """Synchronize the legacy Eve-SD database and rebuild its cache.
-
-    This does not update Argus-owned generations. Use `static import` with an
-    existing updated Eve-SD source to create a new generation.
-    """
-    with report_errors():
-        from pfmsoft.eve_argus.application.static import sync_static
-
-        result = sync_static(
-            get_eve_argus_settings_from_context(ctx),
-            source=lambda tenant: release_source(tenant, directory=source),
-            progress=show_download_progress,
-        )
-        write_json(result, indent=indent)
-
-
-@app.command()
-def rollback(
-    ctx: typer.Context,
-    release: Annotated[
-        str, typer.Option("--release", help="Earlier retained release to activate.")
-    ],
-    indent: IndentOption = DEFAULT_INDENT,
-) -> None:
-    """Activate a retained legacy Eve-SD release and rebuild its cache.
-
-    This does not change Argus-owned generations. Use `static activate` for
-    those generations instead.
-    """
-    with report_errors():
-        from pfmsoft.eve_argus.application.static import rollback_static
-
-        result = rollback_static(
-            get_eve_argus_settings_from_context(ctx), release=release
-        )
-        write_json(result, indent=indent)
-
-
-@app.command()
-def reset(
-    ctx: typer.Context,
-    download: Annotated[
-        bool, typer.Option("--download", help="Download the latest release.")
-    ] = False,
-    source: SourceOption = None,
-    indent: IndentOption = DEFAULT_INDENT,
-) -> None:
-    """Replace the legacy Eve-SD database from a complete release.
-
-    This replaces the legacy database and rebuilds its cache; it does not
-    replace Argus-owned generations. Use `static import` to add a generation.
-    """
-    with report_errors():
-        _require_source(download=download, source=source)
-        from pfmsoft.eve_argus.application.static import reset_static
-
-        result = reset_static(
-            get_eve_argus_settings_from_context(ctx),
-            source=lambda tenant: release_source(tenant, directory=source),
-            progress=show_download_progress,
-        )
+        _require_offline(offline)
+        result = {
+            "catalog": initialize_storage(get_eve_argus_settings_from_context(ctx))
+        }
         write_json(result, indent=indent)
 
 
@@ -327,8 +130,6 @@ def _require_offline(offline: bool) -> None:
 @app.command("import")
 def import_static(
     ctx: typer.Context,
-    source: SourceDatabaseOption = None,
-    release: SourceReleaseOption = None,
     download: Annotated[
         bool,
         typer.Option(
@@ -343,25 +144,17 @@ def import_static(
 
     Retain older generations and complete import reports. Supported report,
     export and fetch commands read this generation by default.
-    --download uses the configured tenant and never changes the legacy source.
+    Requires --download. The configured tenant selects the official release
+    manifest. Unsupported schemas leave the current generation usable.
     """
     with report_errors():
         _require_offline(offline)
-        if download and (source is not None or release is not None):
-            raise ValueError("--download cannot be combined with --from or --release.")
+        _require_download(download)
         settings = get_eve_argus_settings_from_context(ctx)
-        if download:
-            tenant = settings.eve_link_settings.eve_sd_settings.default_tenant
-            selected = download_release_source(
-                tenant=tenant, progress=show_download_progress
-            )
-        else:
-            database = (
-                settings.eve_link_settings.eve_sd_settings.sde_database_file
-                if source is None
-                else source
-            )
-            selected = open_release_source(database, release=release)
+        tenant = settings.eve_link_settings.eve_sd_settings.default_tenant
+        selected = download_release_source(
+            tenant=tenant, progress=show_download_progress
+        )
         result = import_from_source(settings, source=selected)
         write_json(result, indent=indent)
 
@@ -506,8 +299,6 @@ def supported(indent: IndentOption = DEFAULT_INDENT) -> None:
 @app.command("check-schema")
 def check_schema(
     ctx: typer.Context,
-    source: SourceDatabaseOption = None,
-    release: SourceReleaseOption = None,
     download: Annotated[
         bool,
         typer.Option(
@@ -526,30 +317,20 @@ def check_schema(
 ) -> None:
     """Check a pinned source's schemas without importing or initializing Argus storage.
 
-    For an existing source, scan the official changelog first. Compare all
-    supported schemas when its coverage is missing or incomplete, or when the
-    candidate is older. --download checks all schemas without dataset downloads.
+    Requires --download. Check all required schemas from the official release
+    manifest without downloading datasets.
     Output an advisory JSON report; exit nonzero for a confirmed difference.
     With --against-active, return baseline and active results in separate JSON
     objects. Active differences do not by themselves prevent import. Import
     still compares its actual source with the baseline before publication.
     """
     with report_errors():
-        if download and (source is not None or release is not None):
-            raise ValueError("--download cannot be combined with --from or --release.")
+        _require_download(download)
         settings = get_eve_argus_settings_from_context(ctx)
-        if download:
-            tenant = settings.eve_link_settings.eve_sd_settings.default_tenant
-            source_context = download_release_source(tenant=tenant)
-        else:
-            database = (
-                settings.eve_link_settings.eve_sd_settings.sde_database_file
-                if source is None
-                else source
-            )
-            source_context = open_release_source(database, release=release)
+        tenant = settings.eve_link_settings.eve_sd_settings.default_tenant
+        source_context = download_release_source(tenant=tenant)
         with source_context as selected:
-            report = check_source_schema(selected, use_changelog=not download)
+            report = check_source_schema(selected, use_changelog=False)
             if against_active:
                 with open_static_snapshot(settings) as snapshot:
                     active_comparison = check_active_schema(selected, snapshot=snapshot)

@@ -8,18 +8,13 @@ from typing import Annotated
 
 import typer
 from jinja2 import TemplateError
-from pfmsoft.eve_sd.errors import SdeError
 from rich.console import Console
 
 from pfmsoft.eve_argus.application.corporation_jobs import (
     collect_prepared_corporation_jobs,
     prepare_corporation_jobs,
 )
-from pfmsoft.eve_argus.cli.helpers import (
-    LegacyStaticOption,
-    get_eve_argus_settings_from_context,
-    use_argus_static,
-)
+from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
 from pfmsoft.eve_argus.dynamic.models import CorporationIndustryJobsResponse
 from pfmsoft.eve_argus.eve_argus import EveArgusResources
 from pfmsoft.eve_argus.helpers.file_safe_string import file_safe_string
@@ -56,19 +51,8 @@ def corporation_jobs(
         bool,
         typer.Option("--quiet", help="Suppress progress, but not errors or warnings."),
     ] = False,
-    argus_static: Annotated[
-        bool,
-        typer.Option(
-            "--argus-static",
-            help="Read the active Argus generation; never fall back to Eve-SD.",
-        ),
-    ] = False,
-    legacy_static: LegacyStaticOption = False,
 ) -> None:
     """Report stored corporation jobs without refreshing the source snapshot."""
-    argus_static = use_argus_static(
-        argus_static=argus_static, legacy_static=legacy_static
-    )
     settings = get_eve_argus_settings_from_context(ctx)
     resolved_id = settings.corporation_id if corporation_id is None else corporation_id
     if resolved_id is None or resolved_id <= 0:
@@ -86,13 +70,11 @@ def corporation_jobs(
                 overwrite=overwrite,
                 messenger=messenger,
                 warnings=warnings,
-                argus_static=argus_static,
             )
         )
     except (
         OSError,
         sqlite3.Error,
-        SdeError,
         ValueError,
         LookupError,
         RuntimeError,
@@ -111,7 +93,6 @@ async def _generate_reports(
     overwrite: bool,
     messenger: Console,
     warnings: Console,
-    argus_static: bool,
 ) -> None:
     """Load the latest scoped snapshot, collect once, and write all three formats."""
     if destination.exists() and not destination.is_dir():
@@ -139,7 +120,6 @@ async def _generate_reports(
         settings,
         corporation_id=corporation_id,
         on_selected=preflight,
-        argus_static=argus_static,
     )
     async with EveArgusResources(settings) as resources:
         report = await collect_prepared_corporation_jobs(

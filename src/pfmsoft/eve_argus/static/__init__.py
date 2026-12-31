@@ -70,10 +70,6 @@ from pfmsoft.eve_argus.static.release_source import (
     SourceProgressCallback,
 )
 from pfmsoft.eve_argus.static.settings import StaticSettings
-from pfmsoft.eve_argus.static.source import (
-    open_release_source,
-    temporary_release_source,
-)
 from pfmsoft.eve_argus.static.validation import (
     GenerationValidation,
     validate_generation,
@@ -135,12 +131,10 @@ __all__ = [
     "list_generations",
     "list_import_reports",
     "list_import_report_summaries",
-    "open_release_source",
     "open_static_snapshot",
     "prune_generation",
     "recover_imports",
     "rollback_release",
     "select_release",
-    "temporary_release_source",
     "validate_generation",
 ]

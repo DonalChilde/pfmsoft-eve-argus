@@ -25,14 +25,11 @@ def collect_planetary_operations(
     settings: EveArgusSettings,
     *,
     generated_at: Instant | None = None,
-    argus_static: bool = True,
 ) -> PiOperationsReport:
     """Collect a release-pinned PI report without refreshing or writing data.
 
     Opens and closes its own read-only order/history connections and static
-    snapshot. The legacy snapshot holds the dynamic database's static lifecycle
-    write lock during collection. The default Argus snapshot does not take that
-    lock or fall back to Eve-SD. Missing history produces empty history rows;
+    snapshot. Missing history produces empty history rows;
     missing regional orders are an error. The optional timestamp controls report
     generation and freshness checks.
 
@@ -74,24 +71,14 @@ def collect_planetary_operations(
             region_id=response.region_id,
             records=books,
         )
-        if argus_static:
-            argus = stack.enter_context(open_static_snapshot(settings))
-            types = argus.types(published=None)
-            group_ids = {
-                record.market_group_id
-                for record in types.values()
-                if record.market_group_id is not None
-            }
-            groups = argus.market_group_paths(group_ids=group_ids) if group_ids else {}
-            release_id = argus.release_id
-        else:
-            from pfmsoft.eve_argus.application._legacy_types import legacy_types
-            from pfmsoft.eve_argus.static.snapshot import open_snapshot
-
-            legacy = stack.enter_context(open_snapshot(settings))
-            types = legacy_types(legacy)
-            groups = legacy.market_group_paths()
-            release_id = legacy.release_id
+        argus = stack.enter_context(open_static_snapshot(settings))
+        types = argus.types(published=None)
+        group_ids = {
+            record.market_group_id
+            for record in types.values()
+            if record.market_group_id is not None
+        }
+        groups = argus.market_group_paths(group_ids=group_ids) if group_ids else {}
         jita, forge = (
             collect_price_summaries(
                 summaries=calculate_dataset_summaries(orders, system_id=system_id),
@@ -100,7 +87,7 @@ def collect_planetary_operations(
                 system_name=system_name,
                 types=types,
                 market_groups=groups,
-                static_release_id=release_id,
+                static_release_id=argus.release_id,
                 generated_at=timestamp,
             )
             for system_id, system_name in (
@@ -139,7 +126,7 @@ def collect_planetary_operations(
                 summaries=history_inputs,
                 types=types,
                 market_groups=groups,
-                static_release_id=release_id,
+                static_release_id=argus.release_id,
                 generated_at=timestamp,
             ),
         )

@@ -9,7 +9,6 @@ from typing import Annotated
 
 import typer
 from jinja2 import TemplateError
-from pfmsoft.eve_sd.errors import SdeError
 from rich.console import Console
 
 from pfmsoft.eve_argus.application.industry import (
@@ -18,11 +17,7 @@ from pfmsoft.eve_argus.application.industry import (
     IndustryReading,
     collect_industry_report,
 )
-from pfmsoft.eve_argus.cli.helpers import (
-    LegacyStaticOption,
-    get_eve_argus_settings_from_context,
-    use_argus_static,
-)
+from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
 from pfmsoft.eve_argus.helpers.file_safe_string import file_safe_string
 from pfmsoft.eve_argus.reports.industry_render import write_reports
 
@@ -124,19 +119,8 @@ def industry(
     quiet: Annotated[
         bool, typer.Option("--quiet", help="Suppress progress, not warnings or errors.")
     ] = False,
-    argus_static: Annotated[
-        bool,
-        typer.Option(
-            "--argus-static",
-            help="Read the active Argus generation; never fall back to Eve-SD.",
-        ),
-    ] = False,
-    legacy_static: LegacyStaticOption = False,
 ) -> None:
     """Estimate BPC-based production and sale outcomes without fetching data."""
-    argus_static = use_argus_static(
-        argus_static=argus_static, legacy_static=legacy_static
-    )
     if sum((owned, not_owned, sample, bool(type_id))) > 1:
         raise typer.BadParameter(
             "Choose only one of --owned, --not-owned, --sample, or --type-id."
@@ -194,7 +178,6 @@ def industry(
             system_id=system_id,
             generated_at=generated_at,
             on_event=report_progress,
-            argus_static=argus_static,
             options=IndustryOptions(
                 product_ids=tuple(type_id or ()),
                 selection="owned" if owned else "not-owned" if not_owned else "sample",
@@ -235,7 +218,6 @@ def industry(
         sqlite3.Error,
         ValueError,
         TemplateError,
-        SdeError,
         LookupError,
         RuntimeError,
     ) as error:

@@ -60,14 +60,11 @@ def collect_hub_trade_reports(
     options: HubTradesOptions,
     generated_at: Instant | None = None,
     on_event: Callable[[HubTradesEvent], None] | None = None,
-    argus_static: bool = True,
 ) -> tuple[HubTradesReport, ...]:
     """Collect one report per configured source hub without fetching or writing.
 
-    The operation opens and closes a release-pinned snapshot. The legacy path
-    holds the dynamic database's static lifecycle write lock while reading types
-    and orders. The Argus path does not take that lock or fall back to Eve-SD.
-    Matching runs after input snapshots close. Optional synchronous events expose
+    The operation keeps a release-pinned snapshot open through matching and
+    synchronous events. Optional events expose
     selected sources before loading order books, reads, and matching. Callback
     errors propagate; the caller owns no database resources.
 
@@ -77,22 +74,11 @@ def collect_hub_trade_reports(
     """
     timestamp = generated_at if generated_at is not None else Instant.now()
     with ExitStack() as stack:
-        if argus_static:
-            dynamic = stack.enter_context(
-                db_connection_manager(settings.argus_dynamic_database, read_only=True)
-            )
-            argus = stack.enter_context(open_static_snapshot(settings))
-            legacy = None
-            market_groups = argus.market_group_paths()
-            release_id = argus.release_id
-        else:
-            from pfmsoft.eve_argus.static.snapshot import open_snapshot
-
-            legacy = stack.enter_context(open_snapshot(settings))
-            argus = None
-            dynamic = legacy.dynamic_connection
-            market_groups = legacy.market_group_paths()
-            release_id = legacy.release_id
+        dynamic = stack.enter_context(
+            db_connection_manager(settings.argus_dynamic_database, read_only=True)
+        )
+        argus = stack.enter_context(open_static_snapshot(settings))
+        market_groups = argus.market_group_paths()
         try:
             validate_market_group_ids(
                 market_groups,
@@ -105,13 +91,7 @@ def collect_hub_trade_reports(
             on_event(
                 HubTradesPrepared(snapshots=tuple(snapshots), generated_at=timestamp)
             )
-        if argus is not None:
-            types = argus.types(published=None)
-        else:
-            from pfmsoft.eve_argus.application._legacy_types import legacy_types
-
-            assert legacy is not None
-            types = legacy_types(legacy)
+        types = argus.types(published=None)
         books: list[HubStationBooks] = []
         for snapshot in snapshots:
             if on_event is not None:
@@ -126,19 +106,19 @@ def collect_hub_trade_reports(
                     ),
                 )
             )
-    reports: list[HubTradesReport] = []
-    for source in books:
-        if on_event is not None:
-            on_event(HubTradesMatching(hub=source.hub))
-        reports.append(
-            collect_hub_trades(
-                source=source,
-                destinations=[item for item in books if item is not source],
-                types=types,
-                market_groups=market_groups,
-                options=options,
-                static_release_id=release_id,
-                generated_at=timestamp,
+        reports: list[HubTradesReport] = []
+        for source in books:
+            if on_event is not None:
+                on_event(HubTradesMatching(hub=source.hub))
+            reports.append(
+                collect_hub_trades(
+                    source=source,
+                    destinations=[item for item in books if item is not source],
+                    types=types,
+                    market_groups=market_groups,
+                    options=options,
+                    static_release_id=argus.release_id,
+                    generated_at=timestamp,
+                )
             )
-        )
-    return tuple(reports)
+        return tuple(reports)

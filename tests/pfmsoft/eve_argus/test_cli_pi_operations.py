@@ -13,7 +13,6 @@ from typer.testing import CliRunner
 from pfmsoft.eve_argus.application import planetary_operations as operation
 from pfmsoft.eve_argus.cli import app
 from pfmsoft.eve_argus.dynamic.models import MarketOrderRecord, MarketOrdersResponse
-from pfmsoft.eve_argus.eve_sde_msgspec.models import Localized, TypesRecord
 from pfmsoft.eve_argus.pi.catalog import load_catalog
 from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings
 from pfmsoft.eve_argus.static import TypeRecord
@@ -89,22 +88,17 @@ def test_standalone_report_uses_latest_orders_and_keeps_scope_separate(
     monkeypatch.setattr(operation.dynamic_read, "market_orders_filtered", filtered)
     snapshot = Mock()
     snapshot.release_id = "20260101T000000Z"
-    snapshot.records.return_value = [
-        (
-            type_id,
-            TypesRecord(typeID=type_id, groupID=1, name=Localized(en=material.name)),
-        )
+    snapshot.types.return_value = {
+        type_id: TypeRecord(type_id=type_id, group_id=1, name=material.name)
         for type_id, material in catalog.items()
-    ]
+    }
     snapshot.market_groups.return_value = {}
     snapshot.market_group_paths.return_value = {}
 
     def static_context(_settings: EveArgusSettings) -> nullcontext[Mock]:
         return nullcontext(snapshot)
 
-    monkeypatch.setattr(
-        "pfmsoft.eve_argus.static.snapshot.open_snapshot", static_context
-    )
+    monkeypatch.setattr(operation, "open_static_snapshot", static_context)
 
     output = tmp_path / "operations.html"
     collector = Mock(wraps=operation.collect_price_summaries)
@@ -114,7 +108,6 @@ def test_standalone_report_uses_latest_orders_and_keeps_scope_separate(
     arguments = [
         "reports",
         "planetary-operations",
-        "--legacy-static",
         "--to",
         str(output),
         "--quiet",
@@ -123,7 +116,6 @@ def test_standalone_report_uses_latest_orders_and_keeps_scope_separate(
     context = {SETTINGS_KEY: settings}
     result = runner.invoke(app, arguments, obj=context)
     assert result.exit_code == 0, (result.output, result.exception)
-    snapshot.market_group_paths.assert_called_once()
     assert collector.call_count
     assert all(
         isinstance(record, TypeRecord)
@@ -237,7 +229,6 @@ def test_missing_orders_does_not_create_output(
         [
             "reports",
             "planetary-operations",
-            "--legacy-static",
             "--to",
             str(output),
             "--quiet",

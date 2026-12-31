@@ -43,6 +43,29 @@ from pfmsoft.eve_argus.reports.industry_render import (
 from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "corporation-jobs",
+        "corporation-blueprints",
+        "industry",
+        "scrapmetal",
+        "station-trades",
+        "hub-trades",
+        "price-summaries",
+        "planetary-operations",
+        "history-summary",
+    ],
+)
+def test_report_commands_do_not_advertise_static_selectors(command: str) -> None:
+    """Report commands select native static data without source flags."""
+    result = CliRunner().invoke(app, ["reports", command, "--help"])
+
+    assert result.exit_code == 0, result.output
+    assert "--legacy-static" not in result.output
+    assert "--argus-static" not in result.output
+
+
 @pytest.fixture
 def inputs() -> Inputs:
     """Provide one fictional owned BPO and its purchased input."""

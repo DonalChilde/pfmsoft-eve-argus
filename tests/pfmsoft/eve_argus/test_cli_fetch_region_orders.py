@@ -2,8 +2,8 @@
 
 import asyncio
 import json
-from collections.abc import Callable, Generator
-from contextlib import contextmanager, nullcontext
+from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, call
@@ -15,7 +15,6 @@ from pfmsoft.eve_argus.application import market_orders as operation
 from pfmsoft.eve_argus.cli import app
 from pfmsoft.eve_argus.cli.fetch import region_orders as command
 from pfmsoft.eve_argus.dynamic.models import MarketOrdersResponse
-from pfmsoft.eve_argus.eve_sde_msgspec import converters
 from pfmsoft.eve_argus.fetch_esi.update import UpdateResult, UpdateStatus
 from pfmsoft.eve_argus.models.market_hubs import MARKET_HUBS
 from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings
@@ -201,11 +200,6 @@ def test_fetch_selected_regions(
         [
             "fetch",
             "market-orders",
-            *(
-                []
-                if "--argus-static" in arguments or "--legacy-static" in arguments
-                else ["--legacy-static"]
-            ),
             *arguments,
         ],
         obj={SETTINGS_KEY: environment.settings},
@@ -242,7 +236,6 @@ def test_fetch_cached_orders(environment: CommandEnvironment, *, quiet: bool) ->
         [
             "fetch",
             "market-orders",
-            "--legacy-static",
             "--region-id",
             "42",
             *(["--quiet"] if quiet else []),
@@ -267,7 +260,7 @@ def test_fetch_requires_selection(environment: CommandEnvironment) -> None:
     """Missing selection fails before acquiring resources."""
     result = CliRunner().invoke(
         app,
-        ["fetch", "market-orders", "--legacy-static"],
+        ["fetch", "market-orders"],
         obj={SETTINGS_KEY: environment.settings},
     )
 
@@ -307,7 +300,6 @@ def test_fetch_failure_stops_regions(
         [
             "fetch",
             "market-orders",
-            "--legacy-static",
             "--region-id",
             "42",
             "--region-id",
@@ -332,7 +324,7 @@ def test_fetch_missing_response_reports_error_when_quiet(
     environment.updater.return_value = UpdateResult(status=status, previous_state=None)
     result = CliRunner().invoke(
         app,
-        ["fetch", "market-orders", "--legacy-static", "--region-id", "42", "--quiet"],
+        ["fetch", "market-orders", "--region-id", "42", "--quiet"],
         obj={SETTINGS_KEY: environment.settings},
     )
 
@@ -372,7 +364,7 @@ region_orders._fetch_region_orders = AsyncMock()
 result = CliRunner().invoke(
     app,
     ["fetch", "market-orders", "--region-id", "43", "--from", sys.argv[1],
-     "--argus-static", "--quiet"],
+     "--quiet"],
     obj={SETTINGS_KEY: get_settings(Path(sys.argv[1]).parent)},
 )
 assert result.exit_code == 0, (result.output, result.exception)
@@ -380,38 +372,6 @@ snapshot.regions.assert_called_once()
 assert region_orders._fetch_region_orders.await_args.kwargs["region_ids"] == [43, 42]
 """,
         str(path),
-    )
-
-
-def test_legacy_region_ids_are_read_under_the_snapshot_lock(
-    environment: CommandEnvironment, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Keep legacy reads pinned and release the snapshot before returning IDs."""
-    from pfmsoft.eve_argus.application._legacy_regions import load_legacy_region_ids
-
-    snapshot = Mock()
-    locked = False
-
-    def records(*args: object, **kwargs: object) -> list[tuple[int, Mock]]:
-        assert locked
-        return [(1, Mock(regionID=42)), (2, Mock(regionID=43))]
-
-    snapshot.records.side_effect = records
-
-    @contextmanager
-    def open_legacy(_settings: EveArgusSettings) -> Generator[Mock]:
-        nonlocal locked
-        locked = True
-        try:
-            yield snapshot
-        finally:
-            locked = False
-
-    monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", open_legacy)
-    assert load_legacy_region_ids(environment.settings) == {42, 43}
-    assert not locked
-    snapshot.records.assert_called_once_with(
-        "mapRegions", converter=converters.mapRegions
     )
 
 
@@ -423,12 +383,9 @@ def test_from_file_regions_follow_explicit_and_precede_hubs(
     """File regions are validated and fetched between explicit and hub regions."""
     hub_ids = [hub.region_id for hub in MARKET_HUBS]
     snapshot = Mock()
-    snapshot.records.return_value = [
-        (region_id, Mock(regionID=region_id)) for region_id in [42, 43, 44, *hub_ids]
-    ]
+    snapshot.regions.return_value = {42, 43, 44, *hub_ids}
     monkeypatch.setattr(
-        "pfmsoft.eve_argus.static.snapshot.open_snapshot",
-        Mock(return_value=nullcontext(snapshot)),
+        command, "open_static_snapshot", Mock(return_value=nullcontext(snapshot))
     )
     path = _selection_file(tmp_path, {"region_ids": [44, 42, 43]})
     result = CliRunner().invoke(
@@ -436,7 +393,6 @@ def test_from_file_regions_follow_explicit_and_precede_hubs(
         [
             "fetch",
             "market-orders",
-            "--legacy-static",
             "--region-id",
             "42",
             "--from",
@@ -450,9 +406,7 @@ def test_from_file_regions_follow_explicit_and_precede_hubs(
     assert [
         item.kwargs["region_id"] for item in environment.updater.await_args_list
     ] == list(dict.fromkeys([42, 44, 43, *hub_ids]))
-    snapshot.records.assert_called_once_with(
-        "mapRegions", converter=converters.mapRegions
-    )
+    snapshot.regions.assert_called_once()
 
 
 def test_from_file_alone(
@@ -462,15 +416,14 @@ def test_from_file_alone(
 ) -> None:
     """A selection file satisfies the region requirement; type_ids are ignored."""
     snapshot = Mock()
-    snapshot.records.return_value = [(42, Mock(regionID=42))]
+    snapshot.regions.return_value = {42}
     monkeypatch.setattr(
-        "pfmsoft.eve_argus.static.snapshot.open_snapshot",
-        Mock(return_value=nullcontext(snapshot)),
+        command, "open_static_snapshot", Mock(return_value=nullcontext(snapshot))
     )
     path = _selection_file(tmp_path, {"region_ids": [42], "type_ids": [1]})
     result = CliRunner().invoke(
         app,
-        ["fetch", "market-orders", "--legacy-static", "--from", str(path)],
+        ["fetch", "market-orders", "--from", str(path)],
         obj={SETTINGS_KEY: environment.settings},
     )
 
@@ -487,15 +440,14 @@ def test_from_file_unknown_regions_fail_before_fetching(
 ) -> None:
     """File regions missing from the static database stop the command."""
     snapshot = Mock()
-    snapshot.records.return_value = [(42, Mock(regionID=42))]
+    snapshot.regions.return_value = {42}
     monkeypatch.setattr(
-        "pfmsoft.eve_argus.static.snapshot.open_snapshot",
-        Mock(return_value=nullcontext(snapshot)),
+        command, "open_static_snapshot", Mock(return_value=nullcontext(snapshot))
     )
     path = _selection_file(tmp_path, {"region_ids": [42, 7]})
     result = CliRunner().invoke(
         app,
-        ["fetch", "market-orders", "--legacy-static", "--from", str(path)],
+        ["fetch", "market-orders", "--from", str(path)],
         obj={SETTINGS_KEY: environment.settings},
     )
 
@@ -504,89 +456,6 @@ def test_from_file_unknown_regions_fail_before_fetching(
     assert "[7]" in result.output
     environment.factory.assert_not_called()
     environment.updater.assert_not_awaited()
-
-
-@pytest.mark.parametrize(
-    ("selected_id", "expected_exit"),
-    [(42, 0), (43, 2)],
-)
-def test_from_file_argus_regions_use_active_generation(
-    environment: CommandEnvironment,
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    selected_id: int,
-    expected_exit: int,
-) -> None:
-    """Validate regions against Argus before starting network work."""
-    from pfmsoft.eve_argus.settings import get_settings
-    from pfmsoft.eve_argus.static import import_release
-    from pfmsoft.eve_argus.static.metadata import supported_schemas
-    from pfmsoft.eve_argus.static.source import SdeReleaseSource
-
-    environment.settings = get_settings(tmp_path)
-    source = Mock(spec=SdeReleaseSource)
-    source.release_id = "argus-release"
-    source.build_number = 1
-    source.tenant = "tranquility"
-    source.schema.side_effect = supported_schemas().__getitem__
-    source.records.side_effect = {
-        "categories": [],
-        "groups": [],
-        "metaGroups": [],
-        "marketGroups": [],
-        "types": [],
-        "mapRegions": [
-            {
-                "regionID": 42,
-                "name": {"en": "Example"},
-                "constellationIDs": [],
-                "nebulaID": 1,
-                "position": {"x": 0, "y": 0, "z": 0},
-            }
-        ],
-        "mapSolarSystems": [],
-        "industryActivities": [],
-        "typeMaterials": [],
-        "blueprints": [],
-    }.__getitem__
-    import_release(environment.settings, source=source)
-    legacy = Mock(side_effect=AssertionError("Legacy source must not be opened"))
-    monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", legacy)
-    path = _selection_file(tmp_path, {"region_ids": [selected_id]})
-    result = CliRunner().invoke(
-        app,
-        ["fetch", "market-orders", "--from", str(path), "--argus-static", "--quiet"],
-        obj={SETTINGS_KEY: environment.settings},
-    )
-
-    assert result.exit_code == expected_exit, (result.output, result.exception)
-    if expected_exit == 0:
-        environment.updater.assert_awaited_once()
-    else:
-        assert "Unknown region IDs" in result.output
-        environment.factory.assert_not_called()
-    legacy.assert_not_called()
-
-
-def test_from_file_missing_argus_never_falls_back(
-    environment: CommandEnvironment, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """A missing Argus catalog fails visibly before accessing fetch resources."""
-    from pfmsoft.eve_argus.settings import get_settings
-
-    environment.settings = get_settings(tmp_path)
-    legacy = Mock(side_effect=AssertionError("Legacy source must not be opened"))
-    monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", legacy)
-    path = _selection_file(tmp_path, {"region_ids": [42]})
-    result = CliRunner().invoke(
-        app,
-        ["fetch", "market-orders", "--from", str(path), "--quiet"],
-        obj={SETTINGS_KEY: environment.settings},
-    )
-    assert result.exit_code == 1
-    assert "Static catalog" in result.output
-    environment.factory.assert_not_called()
-    legacy.assert_not_called()
 
 
 def test_from_file_old_argus_generation_reports_missing_regions(
@@ -598,18 +467,15 @@ def test_from_file_old_argus_generation_reports_missing_regions(
     monkeypatch.setattr(
         command, "open_static_snapshot", Mock(return_value=nullcontext(snapshot))
     )
-    legacy = Mock(side_effect=AssertionError("Legacy source must not be opened"))
-    monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", legacy)
     path = _selection_file(tmp_path, {"region_ids": [42]})
     result = CliRunner().invoke(
         app,
-        ["fetch", "market-orders", "--from", str(path), "--argus-static", "--quiet"],
+        ["fetch", "market-orders", "--from", str(path), "--quiet"],
         obj={SETTINGS_KEY: environment.settings},
     )
     assert result.exit_code == 1
     assert "mapRegions requires a new import" in result.output
     environment.factory.assert_not_called()
-    legacy.assert_not_called()
 
 
 def test_from_file_incompatible_static_data_is_reported(
@@ -617,17 +483,16 @@ def test_from_file_incompatible_static_data_is_reported(
 ) -> None:
     """Static conversion failures remain visible even with quiet enabled."""
     snapshot = Mock()
-    snapshot.records.side_effect = ValueError(
+    snapshot.regions.side_effect = ValueError(
         "Cannot validate mapRegions for release broken. Roll back."
     )
     monkeypatch.setattr(
-        "pfmsoft.eve_argus.static.snapshot.open_snapshot",
-        Mock(return_value=nullcontext(snapshot)),
+        command, "open_static_snapshot", Mock(return_value=nullcontext(snapshot))
     )
     path = _selection_file(tmp_path, {"region_ids": [42]})
     result = CliRunner().invoke(
         app,
-        ["fetch", "market-orders", "--legacy-static", "--from", str(path), "--quiet"],
+        ["fetch", "market-orders", "--from", str(path), "--quiet"],
         obj={SETTINGS_KEY: environment.settings},
     )
 
@@ -647,7 +512,7 @@ def test_from_file_malformed_fails_before_resources(
     path.write_text(content if isinstance(content, str) else json.dumps(content))
     result = CliRunner().invoke(
         app,
-        ["fetch", "market-orders", "--legacy-static", "--from", str(path)],
+        ["fetch", "market-orders", "--from", str(path)],
         obj={SETTINGS_KEY: environment.settings},
     )
 
@@ -665,7 +530,6 @@ def test_from_missing_file_fails(
         [
             "fetch",
             "market-orders",
-            "--legacy-static",
             "--from",
             str(tmp_path / "missing.json"),
         ],
@@ -673,4 +537,20 @@ def test_from_missing_file_fails(
     )
 
     assert result.exit_code == 2, result.output
+    environment.factory.assert_not_called()
+
+
+@pytest.mark.parametrize("option", ["--legacy-static", "--argus-static"])
+def test_removed_static_selection_options_are_rejected(
+    environment: CommandEnvironment, option: str
+) -> None:
+    """The unified fetch command no longer exposes source selectors."""
+    result = CliRunner().invoke(
+        app,
+        ["fetch", "market-orders", option, "--region-id", "42"],
+        obj={SETTINGS_KEY: environment.settings},
+    )
+
+    assert result.exit_code == 2
+    assert "No such option" in result.output
     environment.factory.assert_not_called()

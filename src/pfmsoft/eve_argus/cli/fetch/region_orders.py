@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
-from pfmsoft.eve_sd.errors import SdeError
 from rich.console import Console
 
 from pfmsoft.eve_argus.application.market_orders import (
@@ -23,9 +22,7 @@ from pfmsoft.eve_argus.cli.fetch._selection_file import (
     validate_region_ids,
 )
 from pfmsoft.eve_argus.cli.helpers import (
-    LegacyStaticOption,
     get_eve_argus_settings_from_context,
-    use_argus_static,
 )
 from pfmsoft.eve_argus.eve_argus import EveArgusResources
 from pfmsoft.eve_argus.fetch_esi.update import UpdateStatus
@@ -58,14 +55,6 @@ def fetch_market_orders(
     hubs: Annotated[
         bool, typer.Option("--hubs", help="Append all defined market hub regions.")
     ] = False,
-    argus_static: Annotated[
-        bool,
-        typer.Option(
-            "--argus-static",
-            help="Validate file regions against the active Argus generation.",
-        ),
-    ] = False,
-    legacy_static: LegacyStaticOption = False,
     quiet: Annotated[
         bool,
         typer.Option(
@@ -81,9 +70,6 @@ def fetch_market_orders(
     then hub regions. File regions must exist in the static database. Duplicate
     regions are fetched only once. A failed update stops further processing.
     """
-    argus_static = use_argus_static(
-        argus_static=argus_static, legacy_static=legacy_static
-    )
     region_ids = list(region_id or ())
     file_region_ids: tuple[int, ...] = ()
     if from_file is not None:
@@ -103,19 +89,11 @@ def fetch_market_orders(
     settings = get_eve_argus_settings_from_context(ctx)
     if file_region_ids:
         try:
-            if argus_static:
-                with open_static_snapshot(settings) as snapshot:
-                    regions = set(snapshot.regions())
-            else:
-                from pfmsoft.eve_argus.application._legacy_regions import (
-                    load_legacy_region_ids,
-                )
-
-                regions = load_legacy_region_ids(settings)
+            with open_static_snapshot(settings) as snapshot:
+                regions = set(snapshot.regions())
         except (
             OSError,
             sqlite3.Error,
-            SdeError,
             ValueError,
             LookupError,
             RuntimeError,

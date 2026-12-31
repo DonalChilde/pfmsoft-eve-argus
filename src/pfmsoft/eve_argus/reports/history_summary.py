@@ -16,11 +16,7 @@ from pfmsoft.eve_argus.market_history.models import (
     MarketHistoryRecord,
 )
 from pfmsoft.eve_argus.static import MarketGroupPath, TypeRecord
-from pfmsoft.eve_argus.static.market_paths import (
-    DerivedMarketGroup,
-    LegacyNamedMarketType,
-    resolve_market_path,
-)
+from pfmsoft.eve_argus.static.market_paths import resolve_market_path
 
 
 @dataclass(slots=True, kw_only=True, frozen=True)
@@ -90,8 +86,8 @@ def _collect_row(
     *,
     source: HistorySummaryInput,
     region_id: int,
-    types: Mapping[int, LegacyNamedMarketType | TypeRecord],
-    market_groups: Mapping[int, DerivedMarketGroup | MarketGroupPath],
+    types: Mapping[int, TypeRecord],
+    market_groups: Mapping[int, MarketGroupPath],
     generated_at: Instant,
 ) -> HistorySummaryRow:
     """Build one row, preserving latest provenance when its window is empty."""
@@ -141,11 +137,7 @@ def _collect_row(
     type_record = types[source.type_id]
     return HistorySummaryRow(
         type_id=source.type_id,
-        type_name=(
-            type_record.name
-            if isinstance(type_record, TypeRecord)
-            else type_record.name.en
-        ),
+        type_name=type_record.name,
         market_group_id=group_id,
         market_group_name=group_name,
         market_path_ids=path_ids,
@@ -172,14 +164,12 @@ def collect_history_summary_report(
     period_days: int,
     start_date: str | None,
     summaries: tuple[HistorySummaryInput, ...],
-    types: Mapping[int, LegacyNamedMarketType | TypeRecord],
-    market_groups: Mapping[int, DerivedMarketGroup | MarketGroupPath],
+    types: Mapping[int, TypeRecord],
+    market_groups: Mapping[int, MarketGroupPath],
     static_release_id: str,
     generated_at: Instant,
 ) -> HistorySummaryReport:
     """Collect a deterministically ordered, statically enriched regional report.
-
-    Market groups may be native static paths or legacy derived groups.
 
     Raises:
         ValueError: If report options, provenance, or static references are invalid.

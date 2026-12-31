@@ -17,7 +17,7 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from decimal import Decimal
-from typing import Literal, Protocol
+from typing import Literal
 
 from whenever import Instant
 
@@ -37,25 +37,6 @@ from pfmsoft.eve_argus.reports.station_trades import (
     validate_order_snapshot,
 )
 from pfmsoft.eve_argus.static import MarketGroupPath, TypeRecord
-from pfmsoft.eve_argus.static.market_paths import (
-    DerivedMarketGroup,
-    LegacyPublishedMarketType,
-)
-
-
-class LegacyHubMarketType(LegacyPublishedMarketType, Protocol):
-    """Legacy market type with volume fields for hauling calculations."""
-
-    @property
-    def packagedVolume(self) -> object:
-        """Packaged volume, or an unset value."""
-        ...
-
-    @property
-    def volume(self) -> object:
-        """Volume, or an unset value."""
-        ...
-
 
 SCHEMA_VERSION: Literal[2] = 2
 MAX_SNAPSHOT_SPREAD_SECONDS = 30 * 60
@@ -264,17 +245,13 @@ class HubTradesReport:
         )
 
 
-def unit_volume_m3(record: LegacyHubMarketType | TypeRecord) -> Decimal | None:
+def unit_volume_m3(record: TypeRecord) -> Decimal | None:
     """Return hauled m³ per unit, preferring packaged volume.
 
     Returns:
         The packaged volume, else the volume, or None when neither is positive.
     """
-    packaged = (
-        record.packaged_volume
-        if isinstance(record, TypeRecord)
-        else record.packagedVolume
-    )
+    packaged = record.packaged_volume
     for value in (packaged, record.volume):
         if isinstance(value, (int, float)) and value > 0:
             return Decimal(str(value))
@@ -593,7 +570,7 @@ def _report_warnings(
 def _route_row(
     *,
     destination: SnapshotProvenance,
-    type_record: LegacyHubMarketType | TypeRecord,
+    type_record: TypeRecord,
     path: tuple[int, tuple[int, ...], tuple[str, ...]],
     sells: tuple[MarketOrderRecord, ...],
     buys: tuple[MarketOrderRecord, ...],
@@ -624,12 +601,8 @@ def _route_row(
     return HubTradeRow(
         destination_station_id=destination.hub.station_id,
         destination_system_name=destination.hub.system_name,
-        type_id=type_record.type_id
-        if isinstance(type_record, TypeRecord)
-        else type_record.typeID,
-        type_name=type_record.name
-        if isinstance(type_record, TypeRecord)
-        else type_record.name.en,
+        type_id=type_record.type_id,
+        type_name=type_record.name,
         market_group_id=group_id,
         market_path_names=names,
         status=status,
@@ -654,8 +627,8 @@ def collect_hub_trades(
     *,
     source: HubStationBooks,
     destinations: Sequence[HubStationBooks],
-    types: Mapping[int, LegacyHubMarketType | TypeRecord],
-    market_groups: Mapping[int, DerivedMarketGroup | MarketGroupPath],
+    types: Mapping[int, TypeRecord],
+    market_groups: Mapping[int, MarketGroupPath],
     options: HubTradesOptions,
     static_release_id: str,
     generated_at: Instant,
@@ -666,7 +639,7 @@ def collect_hub_trades(
         source: The source hub's station books, whose sell orders are bought.
         destinations: Other hubs' station books, whose buy orders are sold into.
         types: Static types, including unpublished types.
-        market_groups: Native static paths or legacy derived market groups.
+        market_groups: Native market-group paths.
         options: Cost settings and market-group filters.
         static_release_id: Release from which the static inputs were read.
         generated_at: Report generation time.

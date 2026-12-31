@@ -113,37 +113,24 @@ def collect_scrapmetal_reports(
     options: ScrapmetalOptions,
     generated_at: Instant | None = None,
     on_event: Callable[[ScrapmetalEvent], None] | None = None,
-    argus_static: bool = True,
 ) -> ScrapmetalResult:
     """Collect deals and price points without fetching or writing files.
 
     All hubs require stored regional orders. Missing history produces reports
     without history context and is identified in the result and events. This
     operation owns its static snapshot and optional read-only history connection.
-    The legacy path holds the static lifecycle lock during collection and events.
-    The Argus path does not take that lock or fall back to Eve-SD. Preparation
-    occurs before reading order books. Callback errors propagate and owned
-    resources are closed.
+    Preparation occurs before reading order books. Callback errors propagate
+    and owned resources are closed.
 
     Raises:
         ValueError: If required orders or static/report data are invalid.
     """
     timestamp = generated_at if generated_at is not None else Instant.now()
     with ExitStack() as stack:
-        if argus_static:
-            dynamic = stack.enter_context(
-                db_connection_manager(settings.argus_dynamic_database, read_only=True)
-            )
-            argus = stack.enter_context(open_static_snapshot(settings))
-            legacy = None
-            release_id = argus.release_id
-        else:
-            from pfmsoft.eve_argus.static.snapshot import open_snapshot
-
-            legacy = stack.enter_context(open_snapshot(settings))
-            argus = None
-            dynamic = legacy.dynamic_connection
-            release_id = legacy.release_id
+        dynamic = stack.enter_context(
+            db_connection_manager(settings.argus_dynamic_database, read_only=True)
+        )
+        argus = stack.enter_context(open_static_snapshot(settings))
         snapshots = select_hub_snapshots(dynamic)
         if on_event is not None:
             on_event(
@@ -159,27 +146,16 @@ def collect_scrapmetal_reports(
             on_event(
                 ScrapmetalHistoryUnavailable(path=settings.market_history_database)
             )
-        if argus is not None:
-            types = argus.types(published=None)
-            type_materials = argus.type_materials()
-            group_ids = {
-                record.market_group_id
-                for record in types.values()
-                if record.market_group_id is not None
-            }
-            market_groups = (
-                argus.market_group_paths(group_ids=group_ids) if group_ids else {}
-            )
-        else:
-            from pfmsoft.eve_argus.application._legacy_materials import (
-                legacy_type_materials,
-            )
-            from pfmsoft.eve_argus.application._legacy_types import legacy_types
-
-            assert legacy is not None
-            types = legacy_types(legacy)
-            type_materials = legacy_type_materials(legacy)
-            market_groups = legacy.market_group_paths()
+        types = argus.types(published=None)
+        type_materials = argus.type_materials()
+        group_ids = {
+            record.market_group_id
+            for record in types.values()
+            if record.market_group_id is not None
+        }
+        market_groups = (
+            argus.market_group_paths(group_ids=group_ids) if group_ids else {}
+        )
         deals: list[ScrapmetalHubReport] = []
         price_inputs: list[HubPriceInputs] = []
         for snapshot in snapshots:
@@ -203,7 +179,7 @@ def collect_scrapmetal_reports(
                 market_groups=market_groups,
                 history=lookup,
                 options=options,
-                static_release_id=release_id,
+                static_release_id=argus.release_id,
                 generated_at=timestamp,
             )
             deals.append(report)
@@ -222,7 +198,7 @@ def collect_scrapmetal_reports(
             type_materials=type_materials,
             market_groups=market_groups,
             yield_percent=options.yield_percent,
-            static_release_id=release_id,
+            static_release_id=argus.release_id,
             generated_at=timestamp,
         )
         return ScrapmetalResult(

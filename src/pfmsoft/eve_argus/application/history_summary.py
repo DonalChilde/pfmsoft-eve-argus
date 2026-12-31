@@ -88,15 +88,12 @@ def collect_history_summaries(
     start_date: str | None = None,
     generated_at: Instant | None = None,
     on_event: Callable[[HistorySummaryEvent], None] | None = None,
-    argus_static: bool = True,
 ) -> tuple[HistorySummaryReport, ...]:
     """Collect ordered regional reports without writing files or producing output.
 
     Opens and closes its own read-only history connection and a release-pinned
     static snapshot. Duplicate regions are processed once in input order.
     Events are delivered synchronously during collection, if requested.
-    The default Argus snapshot never falls back to Eve-SD and does not take
-    the legacy dynamic-database lifecycle lock.
 
     Raises:
         ValueError: If report options or static records are invalid.
@@ -124,43 +121,23 @@ def collect_history_summaries(
         history = stack.enter_context(
             db_connection_manager(settings.market_history_database, read_only=True)
         )
-        if argus_static:
-            argus = stack.enter_context(open_static_snapshot(settings))
-            legacy = None
-            regions = {key: record.name for key, record in argus.regions().items()}
-            release_id = argus.release_id
-        else:
-            from pfmsoft.eve_argus.application._legacy_regions import (
-                legacy_region_names,
-            )
-            from pfmsoft.eve_argus.static.snapshot import open_snapshot
-
-            legacy = stack.enter_context(open_snapshot(settings))
-            argus = None
-            regions = legacy_region_names(legacy)
-            release_id = legacy.release_id
+        argus = stack.enter_context(open_static_snapshot(settings))
+        regions = {key: record.name for key, record in argus.regions().items()}
         selected = tuple(dict.fromkeys(region_ids))
         for region_id in selected:
             if region_id <= 0 or region_id not in regions:
                 raise InvalidHistoryRegionError(
                     f"Unknown or invalid region ID {region_id}."
                 )
-        if argus is not None:
-            types = argus.types(published=None)
-            group_ids = {
-                record.market_group_id
-                for record in types.values()
-                if record.market_group_id is not None
-            }
-            market_groups = (
-                argus.market_group_paths(group_ids=group_ids) if group_ids else {}
-            )
-        else:
-            from pfmsoft.eve_argus.application._legacy_types import legacy_types
-
-            assert legacy is not None
-            types = legacy_types(legacy)
-            market_groups = legacy.market_group_paths()
+        types = argus.types(published=None)
+        group_ids = {
+            record.market_group_id
+            for record in types.values()
+            if record.market_group_id is not None
+        }
+        market_groups = (
+            argus.market_group_paths(group_ids=group_ids) if group_ids else {}
+        )
         reports: list[HistorySummaryReport] = []
         for region_id in selected:
             region_name = regions[region_id]
@@ -192,7 +169,7 @@ def collect_history_summaries(
                     ),
                     types=types,
                     market_groups=market_groups,
-                    static_release_id=release_id,
+                    static_release_id=argus.release_id,
                     generated_at=timestamp,
                 )
             )

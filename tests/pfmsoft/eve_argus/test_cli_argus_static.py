@@ -12,8 +12,6 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 import pytest
-from pfmsoft.eve_sd import SdeDatabase
-from pfmsoft.eve_sd.errors import DatasetNotFoundError
 from typer.testing import CliRunner
 
 from pfmsoft.eve_argus.cli import app
@@ -21,12 +19,15 @@ from pfmsoft.eve_argus.settings import SETTINGS_KEY, get_settings
 from pfmsoft.eve_argus.static import SourceProgress
 from pfmsoft.eve_argus.static.metadata import SUPPORTED_DATASETS, supported_schemas
 from pfmsoft.eve_argus.static.models import LANGUAGES
+from pfmsoft.eve_argus.static.release_source import (
+    ReleaseSource,
+    SourceDatasetNotFoundError,
+)
 from pfmsoft.eve_argus.static.settings import StaticSettings
-from pfmsoft.eve_argus.static.source import SdeReleaseSource
 
 
 def _source(*, name: str = "Mineral") -> Mock:
-    source = Mock(spec=SdeReleaseSource)
+    source = Mock(spec=ReleaseSource)
     source.release_id = "20261217T111834Z"
     source.build_number = 3857798
     source.tenant = "tranquility"
@@ -196,11 +197,11 @@ def _mock_downloads(
 def test_static_source_options_are_available_across_commands(
     command: tuple[str, str],
 ) -> None:
-    """Every migrating command lets users explicitly select either source."""
+    """Maintained commands have no transitional static source selectors."""
     result = CliRunner().invoke(app, [*command, "--help"])
     assert result.exit_code == 0, result.output
-    assert "--argus-static" in result.output
-    assert "--legacy-static" in result.output
+    assert "--argus-static" not in result.output
+    assert "--legacy-static" not in result.output
 
 
 @pytest.mark.parametrize(
@@ -231,75 +232,12 @@ def test_static_source_options_are_available_across_commands(
 def test_static_source_options_reject_conflicts(
     command: tuple[str, ...], flags: tuple[str, str], tmp_path: Path
 ) -> None:
-    """Reject contradictory source choices before touching either database."""
+    """Reject removed source selectors before touching any database."""
     settings = get_settings(tmp_path / "application")
     result = CliRunner().invoke(app, [*command, *flags], obj={SETTINGS_KEY: settings})
     assert result.exit_code == 2
-    assert "--argus-static cannot be combined with --legacy-static" in result.output
+    assert "No such option" in result.output
     assert not settings.application_directory.exists()
-
-
-def test_real_source_upgrade_preserves_active_generation_on_schema_mismatch(
-    tmp_path: Path,
-) -> None:
-    """Import local Eve-SD releases and keep the old generation after rejection."""
-    settings = get_settings(tmp_path / "application")
-    source_db = tmp_path / "source.sqlite"
-    first_release = _local_release(
-        tmp_path, release="20261217T111834Z", build=3857798, name="Original"
-    )
-    with SdeDatabase.create(source_db, tenant="tranquility", source=first_release):
-        pass
-    runner = CliRunner()
-    context = {SETTINGS_KEY: settings}
-    args = ["static", "import", "--from", str(source_db), "--offline"]
-    check_args = ["static", "check-schema", "--from", str(source_db)]
-    check = runner.invoke(app, check_args, obj=context)
-    assert check.exit_code == 0, (check.output, check.exception)
-    first = runner.invoke(app, args, obj=context)
-    assert first.exit_code == 0, (first.output, first.exception)
-    generation = json.loads(first.stdout)
-    generation_id = generation["generation_id"]
-    from pfmsoft.eve_argus.static import open_static_snapshot
-
-    with open_static_snapshot(settings) as snapshot:
-        generation_path = snapshot.database
-    original = generation_path.read_bytes()
-
-    incompatible = _local_release(
-        tmp_path,
-        release="20261218T111834Z",
-        build=3857799,
-        name="Unsupported",
-        incompatible=True,
-    )
-    with SdeDatabase.open(source_db) as database:
-        database.sync(incompatible)
-    check = runner.invoke(app, check_args, obj=context)
-    assert check.exit_code == 1
-    assert json.loads(check.stdout)["comparison"]["changed"] == ["types"]
-    rejected = runner.invoke(app, args, obj=context)
-    assert rejected.exit_code == 1
-    assert "types" in rejected.stderr
-    assert "update Eve Argus" in rejected.stderr
-    with open_static_snapshot(settings) as snapshot:
-        assert snapshot.generation_id == generation_id
-        assert snapshot.type(34).name == "Original"
-    assert generation_path.read_bytes() == original
-
-    compatible = _local_release(
-        tmp_path, release="20261219T111834Z", build=3857800, name="Updated"
-    )
-    with SdeDatabase.open(source_db) as database:
-        database.sync(compatible)
-    updated = runner.invoke(app, args, obj=context)
-    assert updated.exit_code == 0, (updated.output, updated.exception)
-    assert json.loads(updated.stdout)["generation_id"] != generation_id
-    assert generation_path.read_bytes() == original
-    with open_static_snapshot(settings) as snapshot:
-        assert snapshot.type(34).name == "Updated"
-    assert not settings.eve_link_settings.eve_sd_settings.sde_database_file.exists()
-    assert not settings.argus_dynamic_database.exists()
 
 
 def test_direct_download_checks_schemas_before_downloading_datasets(
@@ -325,7 +263,7 @@ def test_direct_download_checks_schemas_before_downloading_datasets(
     )
     requests = _mock_downloads(monkeypatch, (first, incompatible))
     monkeypatch.setattr(
-        "pfmsoft.eve_argus.static.source.SdeDatabase.create",
+        "pfmsoft.eve_sd.SdeDatabase.create",
         Mock(side_effect=AssertionError("Eve-SD database created")),
     )
     runner = CliRunner()
@@ -1052,39 +990,6 @@ def test_download_import_reports_activation_if_source_cleanup_fails(
     assert result.stdout == ""
 
 
-def test_existing_source_import_reports_activation_if_cleanup_fails(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Report the active generation if closing an existing source fails."""
-    from collections.abc import Generator
-
-    from pfmsoft.eve_argus.static import active_generation
-
-    @contextmanager
-    def failed_cleanup(
-        _database: Path, *, release: str | None
-    ) -> Generator[SdeReleaseSource]:
-        yield _source()
-        raise OSError("source close failed")
-
-    settings = get_settings(tmp_path / "application")
-    source_path = tmp_path / "source.sqlite"
-    source_path.touch()
-    monkeypatch.setattr(
-        "pfmsoft.eve_argus.cli.static.open_release_source", failed_cleanup
-    )
-    result = CliRunner().invoke(
-        app,
-        ["static", "import", "--from", str(source_path), "--offline"],
-        obj={SETTINGS_KEY: settings},
-    )
-    assert result.exit_code == 1
-    assert active_generation(settings).generation_id in result.stderr
-    assert "active" in result.stderr.lower()
-    assert "source close failed" in result.stderr
-    assert result.stdout == ""
-
-
 def test_download_import_reports_import_and_cleanup_failures(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1175,7 +1080,7 @@ def test_download_import_rejects_ambiguous_options(
     result = CliRunner().invoke(
         app, ["static", "import", *options], obj={SETTINGS_KEY: settings}
     )
-    assert result.exit_code == 1
+    assert result.exit_code == (1 if error == "--offline" else 2)
     assert error in result.stderr
     download.assert_not_called()
     assert not StaticSettings.from_application(settings).root.exists()
@@ -1202,7 +1107,7 @@ supported = runner.invoke(app, ["static", "supported"], obj={SETTINGS_KEY: setti
 assert supported.exit_code == 0, (supported.output, supported.exception)
 assert "types" in json.loads(supported.stdout)["datasets"]
 initialized = runner.invoke(
-    app, ["static", "init", "--argus-static", "--offline"],
+    app, ["static", "init", "--offline"],
     obj={SETTINGS_KEY: settings},
 )
 assert initialized.exit_code == 0, (initialized.output, initialized.exception)
@@ -1212,9 +1117,8 @@ assert Path(json.loads(initialized.stdout)["catalog"]).exists()
     )
 
 
-@pytest.mark.parametrize("explicit", [False, True])
 def test_initialize_argus_storage_offline_without_replacing_catalog(
-    tmp_path: Path, explicit: bool
+    tmp_path: Path,
 ) -> None:
     """Create an empty Argus catalog and refuse to replace it on a second init."""
     settings = get_settings(tmp_path)
@@ -1224,7 +1128,6 @@ def test_initialize_argus_storage_offline_without_replacing_catalog(
         "static",
         "init",
         "--offline",
-        *(["--argus-static"] if explicit else []),
     ]
     result = runner.invoke(app, args, obj={SETTINGS_KEY: settings})
     assert result.exit_code == 0, result.output
@@ -1255,35 +1158,10 @@ def test_initialize_help_describes_argus_offline_option(tmp_path: Path) -> None:
         app, ["static", "init", "--help"], obj={SETTINGS_KEY: settings}
     )
     assert result.exit_code == 0
-    assert "--argus-static" in result.stdout
+    assert "--argus-static" not in result.stdout
     assert "--offline" in result.stdout
-    assert "Legacy init tenant" in result.stdout
+    assert "--tenant" not in result.stdout
     assert not StaticSettings.from_application(settings).root.exists()
-
-
-@pytest.mark.parametrize(
-    ("command", "replacement"),
-    [
-        ("create", "import"),
-        ("sync", "import"),
-        ("reset", "import"),
-        ("rollback", "activate"),
-        ("releases", "generations"),
-    ],
-)
-def test_legacy_lifecycle_help_identifies_store_and_native_command(
-    tmp_path: Path, command: str, replacement: str
-) -> None:
-    """Distinguish legacy lifecycle operations from Argus generations."""
-    settings = get_settings(tmp_path)
-    result = CliRunner().invoke(
-        app, ["static", command, "--help"], obj={SETTINGS_KEY: settings}
-    )
-    assert result.exit_code == 0
-    assert "legacy" in result.stdout.lower()
-    assert replacement in result.stdout
-    assert not StaticSettings.from_application(settings).root.exists()
-    assert not settings.argus_dynamic_database.exists()
 
 
 def test_import_help_identifies_default_native_readers(tmp_path: Path) -> None:
@@ -1295,7 +1173,7 @@ def test_import_help_identifies_default_native_readers(tmp_path: Path) -> None:
     assert result.exit_code == 0
     assert "by default" in result.stdout
     assert "--download" in result.stdout
-    assert "legacy" in result.stdout.lower()
+    assert "official release" in result.stdout.lower()
     assert not StaticSettings.from_application(settings).root.exists()
 
 
@@ -1303,8 +1181,8 @@ def test_import_help_identifies_default_native_readers(tmp_path: Path) -> None:
     "options,expected",
     [
         ([], "--offline"),
-        (["--argus-static"], "--offline"),
-        (["--argus-static", "--offline", "--tenant", "tranquility"], "--tenant"),
+        (["--argus-static"], "--argus-static"),
+        (["--offline", "--tenant", "tranquility"], "--tenant"),
         (["--legacy-static", "--offline"], "--legacy-static"),
     ],
 )
@@ -1316,7 +1194,7 @@ def test_initialize_rejects_ambiguous_options_without_side_effects(
     result = CliRunner().invoke(
         app, ["static", "init", *options], obj={SETTINGS_KEY: settings}
     )
-    assert result.exit_code == 1
+    assert result.exit_code == (1 if not options else 2)
     assert expected in result.stderr
     assert not StaticSettings.from_application(settings).root.exists()
     assert not settings.argus_dynamic_database.exists()
@@ -1329,25 +1207,28 @@ def test_import_inspect_and_activate_argus_generations(tmp_path: Path) -> None:
     context = {SETTINGS_KEY: settings}
     source_path = settings.eve_link_settings.eve_sd_settings.sde_database_file
     with patch(
-        "pfmsoft.eve_argus.cli.static.open_release_source",
+        "pfmsoft.eve_argus.cli.static.download_release_source",
         return_value=nullcontext(_source()),
     ) as opened:
         first = runner.invoke(
             app,
-            ["static", "import", "--offline", "--release", "20261217T111834Z"],
+            ["static", "import", "--download", "--offline"],
             obj=context,
         )
     assert first.exit_code == 0, first.output
     first_generation = json.loads(first.stdout)
-    opened.assert_called_once_with(source_path, release="20261217T111834Z")
+    assert opened.call_count == 1
+    assert opened.call_args.kwargs["tenant"] == "tranquility"
     assert "restart" in first.stderr.lower()
     assert not source_path.exists()
     assert not settings.argus_dynamic_database.exists()
     with patch(
-        "pfmsoft.eve_argus.cli.static.open_release_source",
+        "pfmsoft.eve_argus.cli.static.download_release_source",
         return_value=nullcontext(_source(name="Changed")),
     ):
-        second = runner.invoke(app, ["static", "import", "--offline"], obj=context)
+        second = runner.invoke(
+            app, ["static", "import", "--download", "--offline"], obj=context
+        )
     assert second.exit_code == 0, second.output
     second_generation = json.loads(second.stdout)
 
@@ -1441,7 +1322,7 @@ def test_mutation_requires_explicit_offline_confirmation(
     args = ["static", command]
     if command in ("activate", "prune"):
         args.extend(["--generation", "unknown"])
-    with patch("pfmsoft.eve_argus.cli.static.open_release_source") as source:
+    with patch("pfmsoft.eve_argus.cli.static.download_release_source") as source:
         result = CliRunner().invoke(app, args, obj={SETTINGS_KEY: settings})
     assert result.exit_code != 0
     assert result.stdout == ""
@@ -1572,7 +1453,8 @@ def test_supported_metadata_and_help_need_no_database(tmp_path: Path) -> None:
     help_result = runner.invoke(app, ["static", "import", "--help"])
     assert help_result.exit_code == 0, help_result.output
     assert "--offline" in help_result.stdout
-    assert "--from" in help_result.stdout
+    assert "--download" in help_result.stdout
+    assert "--from" not in help_result.stdout
     assert "restart" in help_result.stdout.lower()
     assert not StaticSettings.from_application(settings).root.exists()
 
@@ -1583,11 +1465,13 @@ def test_failed_import_preserves_report_and_reports_error(tmp_path: Path) -> Non
     source = _source()
     source.schema.side_effect = ValueError("Source schema is corrupt")
     with patch(
-        "pfmsoft.eve_argus.cli.static.open_release_source",
+        "pfmsoft.eve_argus.cli.static.download_release_source",
         return_value=nullcontext(source),
     ):
         result = CliRunner().invoke(
-            app, ["static", "import", "--offline"], obj={SETTINGS_KEY: settings}
+            app,
+            ["static", "import", "--download", "--offline"],
+            obj={SETTINGS_KEY: settings},
         )
     assert result.exit_code != 0
     assert result.stdout == ""
@@ -1613,11 +1497,13 @@ def test_numeric_overflow_is_reported_as_cli_error(tmp_path: Path) -> None:
 
     source.records.side_effect = oversized
     with patch(
-        "pfmsoft.eve_argus.cli.static.open_release_source",
+        "pfmsoft.eve_argus.cli.static.download_release_source",
         return_value=nullcontext(source),
     ):
         result = CliRunner().invoke(
-            app, ["static", "import", "--offline"], obj={SETTINGS_KEY: settings}
+            app,
+            ["static", "import", "--download", "--offline"],
+            obj={SETTINGS_KEY: settings},
         )
     assert result.exit_code == 1
     assert result.stdout == ""
@@ -1626,72 +1512,6 @@ def test_numeric_overflow_is_reported_as_cli_error(tmp_path: Path) -> None:
         app, ["static", "import-reports"], obj={SETTINGS_KEY: settings}
     )
     assert json.loads(reports.stdout)[0]["status"] == "failed"
-
-
-@pytest.mark.parametrize(
-    "outcome", ["no-changes", "matching", "changed", "missing-changelog"]
-)
-def test_schema_preflight_never_imports_or_initializes(
-    tmp_path: Path, outcome: str
-) -> None:
-    """Expose changelog coverage and confirmed comparisons without publication."""
-    settings = get_settings(tmp_path)
-    source = _source()
-    source.build_number += 1
-    history = [{"afterBuildNumber": 2960198, "date": "2025-09-16", "tables": []}]
-    if outcome in {"matching", "changed"}:
-        history.append(
-            {
-                "afterBuildNumber": 3857798,
-                "date": "2026-12-25",
-                "tables": [{"table": "types", "fields": [{"field": "name"}]}],
-            }
-        )
-    source.records.side_effect = None
-    source.records.return_value = history
-    if outcome == "missing-changelog":
-        source.records.side_effect = DatasetNotFoundError("_schemaChangelog")
-    if outcome == "changed":
-        schemas = supported_schemas()
-        schemas["types"]["new-field"] = {}
-        source.schema.side_effect = schemas.__getitem__
-    with (
-        patch(
-            "pfmsoft.eve_argus.cli.static.open_release_source",
-            return_value=nullcontext(source),
-        ),
-        patch("pfmsoft.eve_argus.static.importer.import_release") as imported,
-    ):
-        result = CliRunner().invoke(
-            app,
-            [
-                "static",
-                "check-schema",
-                "--release",
-                source.release_id,
-                "--indent",
-                "-1",
-            ],
-            obj={SETTINGS_KEY: settings},
-        )
-    assert result.exit_code == (1 if outcome == "changed" else 0), result.output
-    report = json.loads(result.stdout)
-    assert report["candidate_release_id"] == source.release_id
-    assert report["complete"] is True
-    assert report["comparison"]["changed"] == (
-        ["types"] if outcome == "changed" else []
-    )
-    if outcome == "missing-changelog":
-        assert report["changelog_coverage"] == "unavailable"
-        assert report["datasets_compared"] == list(SUPPORTED_DATASETS)
-    elif outcome == "no-changes":
-        assert report["datasets_compared"] == []
-        assert "no schema changes recorded" in report["recommended_action"].lower()
-    else:
-        assert report["datasets_compared"] == ["types"]
-    source.records.assert_called_once_with("_schemaChangelog")
-    imported.assert_not_called()
-    assert not StaticSettings.from_application(settings).root.exists()
 
 
 @pytest.mark.parametrize("incompatible", [False, True])
@@ -1748,8 +1568,8 @@ def test_download_schema_preflight_rejects_other_sources(
         ],
         obj={SETTINGS_KEY: settings},
     )
-    assert result.exit_code == 1
-    assert "--download" in result.stderr
+    assert result.exit_code == 2
+    assert option in result.stderr
     download.assert_not_called()
     assert not StaticSettings.from_application(settings).root.exists()
 
@@ -1809,25 +1629,25 @@ def test_schema_preflight_can_compare_active_generation(
 
     def schema(dataset: str) -> dict[str, object]:
         if dataset not in schemas:
-            raise DatasetNotFoundError(dataset)
+            raise SourceDatasetNotFoundError(dataset)
         return schemas[dataset]
 
     source.schema.side_effect = schema
     with (
         patch(
-            "pfmsoft.eve_argus.cli.static.open_release_source",
+            "pfmsoft.eve_argus.cli.static.download_release_source",
             return_value=nullcontext(source),
         ),
         patch("pfmsoft.eve_argus.static.importer.import_release") as imported,
     ):
         result = CliRunner().invoke(
             app,
-            ["static", "check-schema", "--against-active"],
+            ["static", "check-schema", "--download", "--against-active"],
             obj={SETTINGS_KEY: settings},
         )
     assert result.exit_code == (0 if outcome == "matching" else 1), result.output
     report = json.loads(result.stdout)
-    assert report["baseline"]["datasets_compared"] == []
+    assert report["baseline"]["datasets_compared"] == list(SUPPORTED_DATASETS)
     assert report["active"]["generation_id"] == active.generation_id
     assert report["active"]["release_id"] == active.source_release_id
     assert report["active"]["comparison"]["changed"] == (
@@ -1836,8 +1656,8 @@ def test_schema_preflight_can_compare_active_generation(
     assert report["active"]["comparison"]["missing"] == (
         ["types"] if outcome == "missing" else []
     )
-    assert source.schema.call_count == len(SUPPORTED_DATASETS)
-    source.records.assert_called_once_with("_schemaChangelog")
+    assert source.schema.call_count == 2 * len(SUPPORTED_DATASETS)
+    source.records.assert_not_called()
     imported.assert_not_called()
     from pfmsoft.eve_argus.static import active_generation
 
@@ -1868,13 +1688,17 @@ def test_active_schema_difference_is_diagnostic_not_an_import_blocker(
     runner = CliRunner()
     context = {SETTINGS_KEY: settings}
     with patch(
-        "pfmsoft.eve_argus.cli.static.open_release_source",
+        "pfmsoft.eve_argus.cli.static.download_release_source",
         return_value=nullcontext(source),
     ):
         comparison = runner.invoke(
-            app, ["static", "check-schema", "--against-active"], obj=context
+            app,
+            ["static", "check-schema", "--download", "--against-active"],
+            obj=context,
         )
-        imported = runner.invoke(app, ["static", "import", "--offline"], obj=context)
+        imported = runner.invoke(
+            app, ["static", "import", "--download", "--offline"], obj=context
+        )
     assert comparison.exit_code == 1
     result = json.loads(comparison.stdout)
     assert result["active"]["generation_id"] == old.generation_id
@@ -1891,12 +1715,12 @@ def test_schema_preflight_active_requires_existing_generation(tmp_path: Path) ->
     source.records.side_effect = None
     source.records.return_value = []
     with patch(
-        "pfmsoft.eve_argus.cli.static.open_release_source",
+        "pfmsoft.eve_argus.cli.static.download_release_source",
         return_value=nullcontext(source),
     ):
         result = CliRunner().invoke(
             app,
-            ["static", "check-schema", "--against-active"],
+            ["static", "check-schema", "--download", "--against-active"],
             obj={SETTINGS_KEY: settings},
         )
     assert result.exit_code == 1
@@ -1930,12 +1754,12 @@ def test_schema_preflight_active_propagates_source_errors(tmp_path: Path) -> Non
     ]
     source.schema.side_effect = ValueError("Invalid source schema")
     with patch(
-        "pfmsoft.eve_argus.cli.static.open_release_source",
+        "pfmsoft.eve_argus.cli.static.download_release_source",
         return_value=nullcontext(source),
     ):
         result = CliRunner().invoke(
             app,
-            ["static", "check-schema", "--against-active"],
+            ["static", "check-schema", "--download", "--against-active"],
             obj={SETTINGS_KEY: settings},
         )
     assert result.exit_code == 1

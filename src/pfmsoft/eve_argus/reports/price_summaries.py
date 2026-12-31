@@ -18,11 +18,7 @@ from pfmsoft.eve_argus.dynamic.order_summary import (
     validate_summary_options,
 )
 from pfmsoft.eve_argus.static import MarketGroupPath, TypeRecord
-from pfmsoft.eve_argus.static.market_paths import (
-    DerivedMarketGroup,
-    LegacyNamedMarketType,
-    resolve_market_path,
-)
+from pfmsoft.eve_argus.static.market_paths import resolve_market_path
 
 
 @dataclass(slots=True, kw_only=True, frozen=True)
@@ -111,8 +107,8 @@ def collect_price_summaries(
     response: MarketOrdersResponse,
     region_name: str,
     system_name: str | None,
-    types: Mapping[int, LegacyNamedMarketType | TypeRecord],
-    market_groups: Mapping[int, DerivedMarketGroup | MarketGroupPath],
+    types: Mapping[int, TypeRecord],
+    market_groups: Mapping[int, MarketGroupPath],
     static_release_id: str,
     generated_at: Instant,
     filter_factor: Decimal = FILTER_FACTOR_DEFAULT,
@@ -121,7 +117,6 @@ def collect_price_summaries(
 
     Types without either buy or sell summaries are omitted. Argus expiry takes
     precedence over source expiry when determining freshness.
-    Market groups may be native static paths or legacy derived groups.
 
     Raises:
         ValueError: If scope, provenance, summary identity, or static references
@@ -155,11 +150,7 @@ def collect_price_summaries(
         rows.append(
             PriceSummaryRow(
                 type_id=type_id,
-                type_name=(
-                    type_record.name
-                    if isinstance(type_record, TypeRecord)
-                    else type_record.name.en
-                ),
+                type_name=type_record.name,
                 market_group_id=group_id,
                 market_group_name=group_name,
                 market_path_ids=path_ids,

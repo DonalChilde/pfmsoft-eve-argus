@@ -88,33 +88,24 @@ database, not a separate cache. An unknown group or invalid path raises an error
 IDs for every market group. Groups without published types have empty sets. Pass
 `language` to select which group translations to validate.
 
-`open_release_source(database, release=None)` in
-`pfmsoft.eve_argus.static.source` reads raw records from an existing Eve-SD
-database in bounded pages. It pins every schema and record read to one release
-and owns the source connection. Its release ID, build number and tenant cannot
-be changed. It performs no download or release switch.
 `download_release_source(tenant=...)` reads one official manifest and downloads
 only the requested supported schemas and datasets into temporary files. It
 pins an immutable release identity and streams JSONL records without creating
 an Eve-SD database. Schema reads return independent copies of the downloaded
 schema. Use it with `import_from_source()` to validate all required schemas
 before data downloads.
-`temporary_release_source(tenant=..., source=...)` prepares an isolated source
-from a caller-owned Eve-SD client or local release directory. It closes the
-source and removes its temporary database when its context exits. The caller
-must close the client. A hard interruption may leave temporary files behind.
-Both source download APIs accept a progress callback that receives the public
+The download API accepts a progress callback that receives the public
 `SourceProgress` event (`dataset`, `asset_type`, `completed` and `total`).
-The event has the same shape for manifest downloads and Eve-SD-backed sources.
+Custom native sources can use the same event shape.
 
 The Python offline import API is `import_release(settings, source=source)` in
-`pfmsoft.eve_argus.static.importer`. Use an owned `open_release_source()` context
-for the source. The application must be stopped during import and restarted
+`pfmsoft.eve_argus.static.importer`. Supply a native `ReleaseSource`.
+The application must be stopped during import and restarted
 afterwards. Import stages and verifies a release database before registering
 it, completing its report and selecting it in one catalog transaction.
 Custom `ReleaseSource` implementations can raise `SourceDatasetNotFoundError`
-when a schema or dataset is absent. Existing Eve-SD missing-dataset errors
-remain supported. The downloaded source raises this error for datasets outside
+when a schema or dataset is absent. Eve-SD source adapters and exception
+compatibility have been removed. The downloaded source raises this error for datasets outside
 its supported subset, including the schema changelog. Default Python preflight
 then compares all supported schemas without downloading dataset records.
 Alternatively, pass a source context to
@@ -133,16 +124,11 @@ Use the explicit Argus-owned commands during offline maintenance:
 
 ```bash
 uv run eve-argus static supported
-uv run eve-argus static check-schema
 uv run eve-argus static check-schema --download
-uv run eve-argus static check-schema --against-active
+uv run eve-argus static check-schema --download --against-active
 uv run eve-argus static init --offline
 # Download required files and import the latest release:
 uv run eve-argus static import --download --offline
-# Or import from the configured Eve-SD database:
-uv run eve-argus static import --offline
-# Or import a retained release from another existing Eve-SD database:
-uv run eve-argus static import --from /path/to/source.sqlite --release RELEASE_ID --offline
 uv run eve-argus static generations
 uv run eve-argus static state
 uv run eve-argus static import-reports
@@ -158,11 +144,11 @@ uv run eve-argus static prune --generation GENERATION_ID --offline
 `--offline` confirms that all database users are stopped. Restart them after
 initialization, import, activation, recovery or pruning. Argus initialization
 creates an empty catalog without replacing an existing one; import also
-initializes a missing catalog automatically. `init` uses Argus storage by default;
-use `--legacy-static` to initialize the legacy database instead. Configure the
+initializes a missing catalog automatically. `init` uses only Argus storage. Configure the
 application tenant and import a generation before using the default readers.
 There is no automatic migration or fallback to the legacy database. These commands
-do not synchronize or mutate an existing Eve-SD source database. `--download`
+do not open, create or mutate an Eve-SD source database. Both `import` and
+`check-schema` require explicit `--download` consent. `--download`
 fetches one manifest for the configured tenant and checks all required schemas
 before downloading the required JSONL datasets. It removes temporary files after
 success or a handled failure. Downloads shorter than the declared HTTP content
@@ -194,12 +180,13 @@ printing individual diagnostics. Python callers can use
 `--summary` to inspect individual diagnostics.
 
 Imports, activation and snapshot reads require the tenant configured by the
-embedded Eve-SD `default_tenant`. Configure that tenant before importing another
+Eve Link settings tree's `eve_sd_settings.default_tenant`. This is vendor-owned
+configuration, not an Argus legacy database connection. Configure it before importing another
 cluster's source; mismatches fail explicitly and failed imports retain reports.
 For a broken record relationship, the import error identifies the affected
 table, SQLite rowid, parent table and foreign-key index. An incompatible schema
 error identifies the candidate and supported release and build numbers; it
-asks you to update Eve Argus or choose a compatible Eve-SD release. An
+asks you to update Eve Argus or choose a compatible SDE release. An
 unsupported source is not imported. You can continue using the active
 generation while it remains compatible with your installed app.
 Optional source fields may be absent, but explicit null values are rejected
@@ -210,11 +197,9 @@ store, even when the source has no records for that dataset. Out-of-range
 numeric values fail the import and retain a failed report.
 These conversion checks are not full JSON Schema validation.
 
-`static check-schema` reads candidate metadata, the official `_schemaChangelog`,
-and required schemas from an existing Eve-SD database. It accepts the same
-`--from` and `--release` options as import. Alternatively, use `--download` to
-compare all required schemas from the latest remote manifest without reading
-the changelog or downloading any dataset files. Neither mode publishes an Argus
+`static check-schema --download` compares all required schemas from the latest
+remote manifest without reading the changelog or downloading any dataset files.
+It does not publish an Argus
 database. Add `--against-active` to also
 compare all candidate schemas with the active generation. This requires an
 existing active generation and returns separate `baseline` and `active` JSON
@@ -223,38 +208,23 @@ An active-only difference is diagnostic; it does not prevent an import that
 matches the packaged baseline.
 
 The advisory JSON report identifies changelog coverage and actual comparisons.
-The remote mode reports changelog coverage as `not-checked`.
+The CLI reports changelog coverage as `not-checked`.
+For custom native Python sources with changelog support,
 Missing, incomplete or out-of-range history causes a full supported-schema
 comparison. No relevant entries means "no schema changes recorded", not that
 all schemas were compared. A confirmed difference returns a nonzero exit.
 Import always checks its actual source against the packaged baseline again.
 Schema comparison distinguishes JSON Booleans from numbers, including in
 nested values.
-When an app update changes a supported schema, download a compatible Eve-SD
-release and import it. Use `--download` to acquire the latest release, or use
-an existing Eve-SD database. A successful import retains the old Argus
+When an app update changes a supported schema, download a compatible SDE
+release and import it. Use `--download` to acquire the latest release.
+A successful import retains the old Argus
 generation. A failed import keeps the previous generation selected.
 If source cleanup fails after publication, the command identifies the
 generation it activated rather than claiming the import was rolled back.
 If import and cleanup both fail, it reports both errors.
 If that generation is incompatible with the current app, its records remain
 unavailable until a compatible import succeeds.
-
-To prepare a source without changing the legacy database, create a separate
-Eve-SD database. Choose a new file in an existing directory and use the tenant
-configured for Eve Argus:
-
-```bash
-uv run eve-sd db create --db /path/to/separate-source.sqlite --tenant tranquility --download
-uv run eve-argus static check-schema --from /path/to/separate-source.sqlite
-uv run eve-argus static import --from /path/to/separate-source.sqlite --offline
-```
-
-For a later release, update that separate source with
-`uv run eve-sd db sync --db /path/to/separate-source.sqlite`, then repeat the
-check and import. Stop all Eve Argus processes before the offline import. Do not
-use this direct sync command on the legacy source: its lifecycle also coordinates
-legacy derived data.
 
 Static record reads and activation reject retained schemas that differ from or
 are missing from the current packaged baseline. Schema comparison remains
@@ -293,9 +263,11 @@ Dataset records use the `Record` suffix. Nested blueprint models use
 `TypeMaterials_RandomizedMaterial`. Update imports that used their previous
 `Record`-suffixed names.
 
-**Migration in progress:** the old `static create`, `sync`, `rollback`, `reset`
-and `releases` commands still manage the legacy Eve-SD-backed workflow.
-Market-group and type exports use the Argus generation by default:
+**Breaking cutover completed:** `static create`, `sync`, `rollback`, `reset`
+and `releases` have been removed. The `--argus-static` and `--legacy-static`
+selectors, Python `argus_static` parameters and Eve-SD database source paths
+have also been removed. Use native lifecycle commands and records.
+Market-group and type exports use the Argus generation:
 
 ```bash
 uv run eve-argus export market-groups --to ./dev/tmp/market-groups
@@ -307,12 +279,9 @@ uv run eve-argus export types --language de --to ./dev/tmp/types-de
 These paths preserve the existing export fields and use imported translations
 and stored market paths. Market-group export includes direct published-type
 memberships. Omit `--language` to use the application setting. Missing Argus
-storage or datasets are errors, not requests to fall back to Eve-SD. Export,
-report and fetch commands, except `fetch market-history`, accept `--legacy-static`
-to select the previous source explicitly. Market history uses native Argus only.
-`--argus-static` also selects the default Argus source; do
-not combine the options. Python application functions use Argus by default
-and accept `argus_static=False` to select the legacy source.
+storage or datasets are errors, not requests to fall back to Eve-SD.
+Export, report and fetch commands and Python applications use native Argus
+static data only.
 
 Price summaries, history summaries, planetary operations, hub trades, station
 trades, scrapmetal and industry reports also use Argus by default:
@@ -337,8 +306,9 @@ Market-history selection uses Argus for all modes:
 uv run eve-argus fetch market-history --hubs --industry-types
 ```
 
-It uses one Argus generation, never falls back to Eve-SD and releases the
-snapshot before ESI requests. Discovery and history requests use the language
+It uses one Argus generation and never falls back to Eve-SD. The fetch command
+keeps its native snapshot open through service validation and ESI requests.
+Discovery and history requests use the language
 captured with the selection. Industry mode requires blueprints; scrapmetal mode
 requires type materials. Older generations missing these datasets must be
 reimported.
@@ -359,88 +329,19 @@ market-price, industry-index and corporation snapshot fetches.
 See the [static implementation plan](dev/prompts/application-architechture/eve-argus-static-data.md)
 for the current boundary and next steps.
 
-## Existing static database access
+## Legacy static retirement
 
-Argus uses eve-sd through eve-link. The generated msgspec package in
-[`eve_sde_msgspec`](src/pfmsoft/eve_argus/eve_sde_msgspec) represents
-SDE release `20261217T111834Z`. The legacy lifecycle commands manage
-the configured eve-sd database, rebuild a release-keyed market-group cache,
-and record its identity in the dynamic database. This cache is not used by the
-Argus-owned static path. With `--legacy-static`, market-group and type
-exports, market-order and market-history selection, and the price, history, planetary
-operations, station trades, hub trades, scrapmetal, corporation-blueprints,
-corporation-jobs, and industry reports use this Eve-SD database.
+Eve Argus no longer owns an Eve-SD static database, generated-model adapters,
+derived-data cache or dynamic-database static lock. The direct `util eve-sd`
+command has been removed. Eve Link still manages its own settings tree,
+including the configured tenant; its transitive packages are not Argus static
+storage dependencies.
 
-```bash
-uv run eve-argus static create --download
-# Or create from a complete, previously downloaded release:
-uv run eve-argus static create --from /path/to/release
-# Alternatively initialize an empty database, then populate it:
-uv run eve-argus static init --legacy-static
-uv run eve-argus static sync --from /path/to/release
-uv run eve-argus static sync
-uv run eve-argus static releases
-uv run eve-argus static rollback --release RELEASE_ID
-uv run eve-argus static reset --from /path/to/release
-uv run eve-argus static reset --download
-```
-
-Create and init refuse to overwrite a database. Reset replaces it with a
-freshly populated database and discards its retained release history. Local
-release files do not identify their tenant; supply files for the database's
-tenant. Use only Argus commands to modify the legacy static database. The
-standalone eve-sd CLI can still download release files separately.
-
-Argus static CLI commands serialize through the dynamic database. Close other
-programs and database connections before resetting, including read-only SQLite
-connections: a reader need not create a sidecar file. Reset also refuses existing
-SQLite sidecars.
-The new `open_snapshot` access boundary pins the current release under that
-same lock, validates requested records, and rejects a derived cache from
-another release. Consumers must finish using it before the context closes; any
-dynamic writes made in the context must use its connection without committing
-or rolling back it independently.
-If a sync or rollback changes the current release but rebuilding fails, the
-command reports the active release; correct the issue or explicitly roll back
-to a compatible retained release. A reset validates its staged market-group data before replacement, including
-when the release ID is unchanged. A failure after replacement may require the
-same manual recovery. Embedded `eve-sd` database changes do not rebuild the
-Argus-derived cache; run `eve-argus static sync` before using reports that
-require it.
-
-Python callers can use the coordinated lifecycle operations without CLI output:
-
-```python
-from contextlib import nullcontext
-from pathlib import Path
-from pfmsoft.eve_argus.application.static import sync_static
-
-result = sync_static(
-    settings, source=lambda tenant: nullcontext(Path("/path/to/release"))
-)
-```
-
-`initialize_static`, `create_static`, `list_static_releases`, `rollback_static`,
-and `reset_static` are also available. Source factories receive the database
-tenant and return a context manager for a local path or an `SdeClient`;
-callers must ensure local releases match that tenant. The operations hold the
-same lifecycle lock and report partial publication failures as the CLI does.
-
-To update the generated models, use a populated eve-sd database:
-
-```bash
-uv run eve-sd db models --db /path/to/sde.sqlite --to /path/to/output \
-  --format msgspec --exercise
-```
-
-Copy the resulting `eve_sde_msgspec` package into
-`src/pfmsoft/eve_argus/`, run `uv run ruff check --fix` and
-`uv run ruff format` on that package, and run the relevant converter and
-application tests. Review changes affecting datasets Argus uses. Model updates
-require corresponding Argus code/test updates and a new Argus point version.
-Older releases with incompatible schemas are not supported after a model
-update. Invalid record loads fail with guidance to update to the latest SDE
-release, rather than falling back to another model or changing data automatically.
+An existing native generation needs no migration. Verify it with `static state`
+and `static validate --generation GENERATION_ID`. Stop database users before
+removing an old Eve-SD static file and its verified SQLite sidecars. Do not delete
+dynamic data or either market-history database: legacy history readers have not
+yet been migrated.
 
 Historical proof scripts may still refer to the retired static SQL store and
 are not supported against the release database. The default pytest suite runs
@@ -482,9 +383,9 @@ reports = collect_regional_price_summaries(
 Duplicate scopes are removed; reports are grouped by region in first-seen
 order. Each includes its source timestamps, stale status, and static release ID.
 Every selected region must have stored orders. The collector opens and closes
-its own read-only order connection and release-pinned static snapshot, holding
-the dynamic database's static lifecycle write lock during collection and
-optional synchronous callbacks. A preparation event exposes all selected
+its own read-only order connection and release-pinned native static snapshot.
+The snapshot stays open during collection and optional synchronous callbacks;
+it does not lock the dynamic database. A preparation event exposes all selected
 sources before order books are read, allowing callers to preflight outputs.
 
 For market orders, open `EveArgusResources` and call `fetch_market_orders()`
@@ -620,8 +521,8 @@ report = collect_planetary_operations(settings)
 ```
 
 The collector opens and closes its own read-only order/history connections and
-release-pinned static snapshot. The snapshot holds the dynamic database's
-static lifecycle write lock during collection. It requires stored The Forge
+release-pinned native static snapshot. The snapshot stays open during collection,
+without holding a dynamic-database static lock. It requires stored The Forge
 orders; missing history produces empty history rows. An optional `generated_at`
 controls freshness checks.
 
@@ -913,9 +814,8 @@ Regions run sequentially using a shared ESI client and resource lifecycle.
 Cleanup completes before the next region begins discovery or history updates.
 Eve Link manages concurrency, request pacing, eligible GET retries, and
 rate-limit cooldowns through its application settings. Argus no longer accepts
-`--workers`, `--failure-limit`, `--stale-after-days`, `-s`, or `--legacy-static`
-for this command. `--argus-static` remains an explicit selection of the only
-supported source.
+`--workers`, `--failure-limit`, `--stale-after-days`, `-s`, `--legacy-static`,
+or `--argus-static` for this command.
 
 | Option                         | Default                                       | Behavior                                                                               |
 | ------------------------------ | --------------------------------------------- | -------------------------------------------------------------------------------------- |
@@ -1000,7 +900,6 @@ uv run eve-argus fetch market-orders --region-id 10000002
 uv run eve-argus fetch market-orders --hubs
 uv run eve-argus fetch market-orders --region-id 10000002 --region-id 10000043 --hubs
 uv run eve-argus fetch market-orders --from ./selection.json
-uv run eve-argus fetch market-orders --from ./selection.json --legacy-static
 ```
 
 Provide at least one `--region-id`, a `--from` [selection file](#selection-files),
@@ -1008,8 +907,7 @@ or `--hubs` to select all configured hub regions. Explicit regions are processed
 first, then file regions, then hub regions, with duplicates removed in first-seen
 order. File regions must exist in the static map-regions dataset. The active
 Argus generation validates them by default; missing Argus data is an error.
-Use `--legacy-static` to validate them against Eve-SD instead. This choice only
-affects file-region validation. Each selected region's full order book is fetched, not just the
+Each selected region's full order book is fetched, not just the
 orders within the hub system. Current cached responses
 are reused; a failed update stops the command with a nonzero exit status.
 Each region reports its stored order count (buy and sell orders combined) for
@@ -1189,7 +1087,7 @@ result = collect_scrapmetal_reports(settings, options=ScrapmetalOptions())
 
 The result includes ordered hub deals, cross-hub price points, and a
 `history_available` flag. The collector owns its release-pinned snapshot and
-optional read-only history connection. It holds the static lifecycle lock
+optional read-only history connection. Its native snapshot stays open
 during collection and optional synchronous preflight and progress events.
 Callback errors propagate.
 
@@ -1251,7 +1149,7 @@ result = collect_station_trade_reports(settings, options=StationTradesOptions())
 
 The result contains ordered reports and a `history_available` flag. The
 collector owns its release-pinned snapshot and optional read-only history
-connection, and holds the static lifecycle lock during collection. Optional
+connection. Its native snapshot stays open during collection. Optional
 synchronous events support preflight and progress; callback errors propagate.
 
 ## Hub-to-hub trades reports
@@ -1311,10 +1209,9 @@ reports = collect_hub_trade_reports(settings, options=HubTradesOptions())
 ```
 
 The collector requires stored orders for every hub and returns one report per
-source. It owns its release-pinned snapshot and releases the dynamic database's
-static lifecycle lock before matching trades. Optional synchronous events
-provide source preflight and progress; preparation and reading events run
-while the lock is held.
+source. It owns its release-pinned native snapshot and closes it before
+matching trades. Optional synchronous events provide source preflight and
+progress; preparation and reading events run while the snapshot is open.
 
 ## Corporation blueprints report
 
@@ -1381,9 +1278,8 @@ report = await collect_prepared_corporation_blueprints(prepared, esi_link=link)
 
 Preparation owns and releases its static snapshot; an optional `on_selected`
 callback allows preflight before inventory is read. Name lookup uses the
-caller-owned link after the static lifecycle lock is released.
-By default, `prepared.market_groups` contains native `MarketGroupPath` values.
-With `argus_static=False`, it contains legacy derived-group values.
+caller-owned link after the native static snapshot closes.
+`prepared.market_groups` contains native `MarketGroupPath` values only.
 
 ## Industry production report
 
@@ -1407,8 +1303,7 @@ heuristic is not proof that a BPO can be purchased; its purchase and research co
 are excluded. The industry report skips unpublished blueprint recipes entirely,
 including their manufacturing, invention, and reaction activities.
 
-Initialize static data with `eve-argus static create --download` (or
-`eve-argus static create --from <sde-directory>`) and
+Initialize static data with `eve-argus static import --download --offline` and
 populate snapshots separately using `fetch corporation-blueprints`, `fetch
 markets-prices`, `fetch industry-systems`, `fetch market-orders --hubs`, and
 `fetch market-history --hubs --industry-types`. A missing required snapshot fails;
@@ -1652,8 +1547,7 @@ report = await collect_prepared_corporation_jobs(prepared, esi_link=link)
 
 The optional `on_selected` callback allows preflight before jobs are read.
 Preparation releases its static snapshot before name lookup begins.
-By default, `prepared.market_groups` contains native `MarketGroupPath` values.
-With `argus_static=False`, it contains legacy derived-group values.
+`prepared.market_groups` contains native `MarketGroupPath` values only.
 
 The destination directory is created when necessary. All three files use the stem
 `corporation-jobs-<corporation_id>-<file_safe_received_at>`, where `received_at` is

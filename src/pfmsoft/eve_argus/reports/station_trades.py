@@ -37,11 +37,7 @@ from pfmsoft.eve_argus.market_history.history_summary import (
 from pfmsoft.eve_argus.market_history.models import MarketHistoryRecord
 from pfmsoft.eve_argus.models.market_hubs import MarketHub
 from pfmsoft.eve_argus.static import MarketGroupPath, TypeRecord
-from pfmsoft.eve_argus.static.market_paths import (
-    DerivedMarketGroup,
-    LegacyPublishedMarketType,
-    resolve_market_path,
-)
+from pfmsoft.eve_argus.static.market_paths import resolve_market_path
 
 SCHEMA_VERSION: Literal[2] = 2
 HISTORY_DAYS = 10
@@ -507,7 +503,7 @@ def calculate_history_metrics(
 
 
 def validate_market_group_ids(
-    market_groups: Mapping[int, DerivedMarketGroup | MarketGroupPath],
+    market_groups: Mapping[int, MarketGroupPath],
     group_ids: Iterable[int],
 ) -> None:
     """Check that every filter ID is a known market group.
@@ -623,8 +619,8 @@ def _deviation(price: Decimal | None, average: Decimal | None) -> Decimal | None
 def station_market_path(
     *,
     type_id: int,
-    types: Mapping[int, LegacyPublishedMarketType | TypeRecord],
-    market_groups: Mapping[int, DerivedMarketGroup | MarketGroupPath],
+    types: Mapping[int, TypeRecord],
+    market_groups: Mapping[int, MarketGroupPath],
 ) -> tuple[int, tuple[int, ...], tuple[str, ...]] | None:
     """Validate static identity and return the type's market-group path.
 
@@ -636,11 +632,7 @@ def station_market_path(
         ValueError: If the type or its market group is missing or inconsistent.
     """
     record = types.get(type_id)
-    if (
-        record is None
-        or (record.type_id if isinstance(record, TypeRecord) else record.typeID)
-        != type_id
-    ):
+    if record is None or record.type_id != type_id:
         raise ValueError(
             f"Missing static type {type_id}; verify the current static release."
         )
@@ -761,8 +753,8 @@ def collect_station_trades(
     hub: MarketHub,
     response: MarketOrdersResponse,
     orders: MarketOrdersDataset,
-    types: Mapping[int, LegacyPublishedMarketType | TypeRecord],
-    market_groups: Mapping[int, DerivedMarketGroup | MarketGroupPath],
+    types: Mapping[int, TypeRecord],
+    market_groups: Mapping[int, MarketGroupPath],
     history: RegionalHistory | None,
     options: StationTradesOptions,
     static_release_id: str,
@@ -775,7 +767,7 @@ def collect_station_trades(
         response: The selected regional order response.
         orders: Orders read for that response.
         types: Static types, including unpublished types.
-        market_groups: Native static paths or legacy derived market groups.
+        market_groups: Native market-group paths.
         history: The region's history window and records lookup, or None when
             the history database is unavailable.
         options: Fee, participation, and market-group filter settings.
@@ -858,11 +850,7 @@ def collect_station_trades(
         rows.append(
             StationTradeRow(
                 type_id=type_id,
-                type_name=(
-                    type_record.name
-                    if isinstance(type_record, TypeRecord)
-                    else type_record.name.en
-                ),
+                type_name=type_record.name,
                 market_group_id=group_id,
                 market_path_names=names,
                 status=status,

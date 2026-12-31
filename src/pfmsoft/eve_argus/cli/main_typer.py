@@ -7,7 +7,6 @@ from typing import Annotated
 import typer
 from pfmsoft.eve_auth_manager.settings import SETTINGS_KEY as AUTH_MANAGER_SETTINGS_KEY
 from pfmsoft.eve_link.settings import SETTINGS_KEY as EVE_LINK_SETTINGS_KEY
-from pfmsoft.eve_sd.settings import SETTINGS_KEY as EVE_SD_SETTINGS_KEY
 from rich.console import Console
 
 from pfmsoft.eve_argus import __app_name__, __version__
@@ -69,7 +68,6 @@ def default_options(
     ctx.obj = {
         SETTINGS_KEY: settings,
         EVE_LINK_SETTINGS_KEY: settings.eve_link_settings,
-        EVE_SD_SETTINGS_KEY: settings.eve_link_settings.eve_sd_settings,
         AUTH_MANAGER_SETTINGS_KEY: settings.eve_link_settings.eve_auth_settings,
     }
     logger.info("Starting %s v%s", __app_name__, __version__)

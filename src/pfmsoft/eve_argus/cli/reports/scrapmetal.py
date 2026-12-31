@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
-from pfmsoft.eve_sd.errors import SdeError
 from rich.console import Console
 from whenever import Instant
 
@@ -22,11 +21,7 @@ from pfmsoft.eve_argus.application.scrapmetal import (
     ScrapmetalStarted,
     collect_scrapmetal_reports,
 )
-from pfmsoft.eve_argus.cli.helpers import (
-    LegacyStaticOption,
-    get_eve_argus_settings_from_context,
-    use_argus_static,
-)
+from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
 from pfmsoft.eve_argus.helpers.file_safe_string import file_safe_string
 from pfmsoft.eve_argus.reports.scrapmetal import (
     HISTORY_STALE_DAYS,
@@ -67,14 +62,6 @@ def scrapmetal(
         bool,
         typer.Option("--quiet", help="Suppress progress, not errors or data warnings."),
     ] = False,
-    argus_static: Annotated[
-        bool,
-        typer.Option(
-            "--argus-static",
-            help="Read the active Argus generation; never fall back to Eve-SD.",
-        ),
-    ] = False,
-    legacy_static: LegacyStaticOption = False,
     yield_percent: Annotated[
         float, _percent_option("Reprocessing yield percent.")
     ] = 55.0,
@@ -104,9 +91,6 @@ def scrapmetal(
     Writes per-hub deal reports (Markdown, CSV, JSON) and one price-point list
     (CSV, JSON) from the latest stored orders and history, without fetching data.
     """
-    argus_static = use_argus_static(
-        argus_static=argus_static, legacy_static=legacy_static
-    )
     settings = get_eve_argus_settings_from_context(ctx)
     errors = Console(stderr=True)
     try:
@@ -126,12 +110,10 @@ def scrapmetal(
             options=options,
             messenger=Console(stderr=True, quiet=quiet),
             errors=errors,
-            argus_static=argus_static,
         )
     except (
         OSError,
         sqlite3.Error,
-        SdeError,
         ValueError,
         LookupError,
         RuntimeError,
@@ -231,7 +213,6 @@ def _generate_reports(
     options: ScrapmetalOptions,
     messenger: Console,
     errors: Console,
-    argus_static: bool,
 ) -> None:
     """Preflight every hub, render all outputs, then write without refreshing data."""
     if destination.exists() and not destination.is_dir():
@@ -296,7 +277,6 @@ def _generate_reports(
         options=options,
         generated_at=generated_at,
         on_event=report_progress,
-        argus_static=argus_static,
     )
     if result.history_available:
         for source in result.price_points.hubs:

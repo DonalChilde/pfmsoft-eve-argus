@@ -2,6 +2,7 @@
 
 import csv
 import json
+import os
 import sqlite3
 from collections.abc import Callable
 from contextlib import closing
@@ -52,8 +53,6 @@ get_type_hints(hub.collect_hub_trades)
 get_type_hints(blueprints.collect_corporation_blueprints_report)
 get_type_hints(jobs.collect_corporation_jobs_report)
 get_type_hints(scrapmetal.collect_scrapmetal_deals)
-scrapmetal.StaticType.__value__
-scrapmetal.StaticMaterials.__value__
 """
     run_without_legacy_static(script)
 
@@ -199,6 +198,7 @@ def environment(
     settings.application_directory = tmp_path
     settings.eve_link_settings = get_settings(tmp_path).eve_link_settings
     settings.argus_dynamic_database = dynamic_path
+    settings.language = "en"
     return ReportEnvironment(
         settings=cast(EveArgusSettings, settings),
         history_path=history_path,
@@ -213,11 +213,6 @@ def invoke(environment: ReportEnvironment, destination: Path, *args: str) -> Res
         [
             "reports",
             "history-summary",
-            *(
-                []
-                if "--argus-static" in args or "--legacy-static" in args
-                else ["--legacy-static"]
-            ),
             "--to",
             str(destination),
             *args,
@@ -229,11 +224,10 @@ def invoke(environment: ReportEnvironment, destination: Path, *args: str) -> Res
 @pytest.fixture
 def argus_environment(environment: ReportEnvironment) -> ReportEnvironment:
     """Prepare an Argus generation equivalent to the legacy report fixture."""
-    from pfmsoft.eve_argus.static import import_release
+    from pfmsoft.eve_argus.static import ReleaseSource, import_release
     from pfmsoft.eve_argus.static.metadata import supported_schemas
-    from pfmsoft.eve_argus.static.source import SdeReleaseSource
 
-    source = Mock(spec=SdeReleaseSource)
+    source = Mock(spec=ReleaseSource)
     source.release_id = "argus-release"
     source.build_number = 1
     source.tenant = "tranquility"
@@ -297,7 +291,12 @@ settings = Mock(spec=EveArgusSettings, language="de")
 settings.application_directory = Path(sys.argv[1])
 settings.market_history_database = Path(sys.argv[2])
 settings.eve_link_settings = get_settings(settings.application_directory).eve_link_settings
-reports = collect_history_summaries(settings, region_ids=(int(sys.argv[3]),), argus_static=True)
+reports = collect_history_summaries(
+    settings,
+    region_ids=[int(sys.argv[3])],
+    period_days=3,
+    start_date="2026-10-20",
+)
 assert reports[0].region_name == "Region DE"
 assert reports[0].static_release_id == "argus-release"
 assert next(row for row in reports[0].records if row.type_id == 34).type_name == "Tritanium DE"
@@ -316,8 +315,6 @@ def test_argus_history_summary_localizes_without_legacy_snapshot(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Keep report fields and localized paths without falling back to Eve-SD."""
-    legacy = Mock(side_effect=AssertionError("Legacy source must not be opened"))
-    monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", legacy)
     destination = tmp_path / "argus-history"
     result = CliRunner().invoke(
         app,
@@ -345,28 +342,34 @@ def test_argus_history_summary_localizes_without_legacy_snapshot(
     assert mineral["type_name"] == "Tritanium DE"
     assert mineral["market_group_name"] == "Mineralien"
     assert mineral["market_path_names"] == ["Mineralien"]
-    legacy.assert_not_called()
 
 
 def test_argus_history_missing_catalog_never_falls_back(
-    environment: ReportEnvironment, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    environment: ReportEnvironment, tmp_path: Path
 ) -> None:
-    """A missing Argus catalog cannot trigger a legacy read or output."""
-    legacy = Mock(side_effect=AssertionError("Legacy source must not be opened"))
-    monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", legacy)
+    """A missing Argus catalog cannot trigger a fallback read or output."""
+    missing_root = tmp_path / "missing-app"
+    settings = Mock(spec=EveArgusSettings)
+    settings.market_history_database = environment.history_path
+    settings.application_directory = missing_root
+    settings.eve_link_settings = get_settings(missing_root).eve_link_settings
+    settings.language = "en"
+    missing_environment = ReportEnvironment(
+        settings=cast(EveArgusSettings, settings),
+        history_path=environment.history_path,
+        static_path=missing_root / "missing-static.sqlite",
+    )
     destination = tmp_path / "missing-argus"
     result = invoke(
-        environment,
+        missing_environment,
         destination,
-        "--argus-static",
         "--region-id",
         str(REGION_ID),
         "--quiet",
     )
     assert result.exit_code == 1
-    assert "Static catalog" in result.output
+    assert "catalog" in result.output.lower()
     assert not destination.exists()
-    legacy.assert_not_called()
 
 
 def test_argus_history_matches_legacy_and_does_not_hold_dynamic_lock(
@@ -391,7 +394,6 @@ def test_argus_history_matches_legacy_and_does_not_hold_dynamic_lock(
         period_days=3,
         start_date="2026-10-20",
         generated_at=generated_at,
-        argus_static=False,
     )
     assert collector.call_count
     assert all(
@@ -522,7 +524,6 @@ def test_history_summary_api_returns_reports_without_writing_files(
         start_date="2026-10-20",
         generated_at=generated_at,
         on_event=events.append,
-        argus_static=False,
     )
 
     assert [report.region_id for report in reports] == [
@@ -556,7 +557,6 @@ def test_history_summary_api_rejects_unknown_region(
             environment.settings,
             region_ids=(REGION_ID, 999),
             on_event=events.append,
-            argus_static=False,
         )
     assert events == []
 
@@ -588,7 +588,6 @@ def test_history_summary_api_rejects_invalid_options(
             period_days=period_days,
             start_date=start_date,
             generated_at=Instant.parse_iso("2026-11-02T18:00:00Z"),
-            argus_static=False,
         )
 
 
@@ -663,24 +662,6 @@ def test_history_summary_formats_keep_window_and_market_path(
     assert file_safe_string(report["generated_at"]) in json_path.name
 
 
-def test_history_summary_rejects_stale_derived_data(
-    environment: ReportEnvironment, tmp_path: Path
-) -> None:
-    """Never render a report using paths from another release."""
-    with closing(sqlite3.connect(environment.settings.argus_dynamic_database)) as db:
-        with db:
-            db.execute("UPDATE sde_market_groups_state SET release_id = 'old-release'")
-    destination = tmp_path / "stale-cache"
-
-    result = invoke(environment, destination, "--region-id", str(REGION_ID), "--quiet")
-
-    assert result.exit_code == 1
-    assert "old-release" in result.stderr
-    assert "20260101T000000Z" in result.stderr
-    assert "eve-argus static sync" in result.stderr
-    assert not destination.exists()
-
-
 def test_history_summary_reports_incompatible_region_schema(
     tmp_path: Path,
     make_report_sde: Callable[
@@ -701,15 +682,30 @@ def test_history_summary_reports_incompatible_region_schema(
             "types": ("typeID", []),
             "mapRegions": (
                 "regionID",
-                [{"regionID": REGION_ID, "name": {"en": 123}}],
+                [
+                    {
+                        "regionID": REGION_ID,
+                        "name": {"en": REGION_NAME},
+                        "constellationIDs": [],
+                        "nebulaID": 1,
+                        "position": {"x": 0, "y": 0, "z": 0},
+                    }
+                ],
             ),
         },
     )
+    static_path.chmod(os.stat(static_path).st_mode | 0o200)
+    with sqlite3.connect(static_path) as static:
+        static.execute(
+            "DELETE FROM region_translations WHERE region_id = ? AND language = 'en'",
+            (REGION_ID,),
+        )
     settings = Mock(spec=EveArgusSettings)
     settings.market_history_database = history_path
     settings.application_directory = tmp_path
     settings.eve_link_settings = get_settings(tmp_path).eve_link_settings
     settings.argus_dynamic_database = dynamic_path
+    settings.language = "en"
     environment = ReportEnvironment(
         settings=cast(EveArgusSettings, settings),
         history_path=history_path,
@@ -720,9 +716,7 @@ def test_history_summary_reports_incompatible_region_schema(
     result = invoke(environment, destination, "--region-id", str(REGION_ID), "--quiet")
 
     assert result.exit_code == 1
-    assert "mapRegions" in result.stderr
-    assert "20260101T000000Z" in result.stderr
-    assert "Update to the latest SDE release" in result.stderr
+    assert f"Missing static name translation for region_id {REGION_ID}" in result.stderr
     assert not destination.exists()
 
 
@@ -794,7 +788,6 @@ def test_history_summary_validation_and_overwrite(
         [
             "reports",
             "history-summary",
-            "--legacy-static",
             "--to",
             str(tmp_path / "none"),
         ],

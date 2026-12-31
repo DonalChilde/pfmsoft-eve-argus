@@ -10,6 +10,7 @@ from datetime import date
 from decimal import Decimal
 from io import StringIO
 from pathlib import Path
+from typing import Any, cast
 from unittest.mock import Mock
 
 import pytest
@@ -19,8 +20,6 @@ from whenever import Instant
 from pfmsoft.eve_argus.cli import app
 from pfmsoft.eve_argus.dynamic import models
 from pfmsoft.eve_argus.dynamic import util as dynamic_util
-from pfmsoft.eve_argus.eve_sde_msgspec import converters
-from pfmsoft.eve_argus.eve_sde_msgspec.models import TypesRecord
 from pfmsoft.eve_argus.helpers.file_safe_string import file_safe_string
 from pfmsoft.eve_argus.helpers.markdown import format_markdown
 from pfmsoft.eve_argus.market_history import util as history_util
@@ -48,10 +47,7 @@ from pfmsoft.eve_argus.reports.station_trades_render import (
     render_station_trades_markdown,
 )
 from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings, get_settings
-from pfmsoft.eve_argus.static.derived_market_groups import (
-    DerivedMarketGroup,
-    derive_market_groups,
-)
+from pfmsoft.eve_argus.static import MarketGroupPath, TypeRecord
 
 RECEIVED = "2026-10-18T10:00:00Z"
 GENERATED = Instant.parse_iso("2026-10-18T12:00:00Z")
@@ -119,21 +115,50 @@ def static_datasets() -> dict[str, tuple[str, list[dict[str, object]]]]:
 
 @dataclass(slots=True, kw_only=True, frozen=True)
 class Static:
-    """Generated static records and their derived market paths."""
+    """Native static records and their market paths."""
 
-    types: dict[int, TypesRecord]
-    market_groups: dict[int, DerivedMarketGroup]
+    types: dict[int, TypeRecord]
+    market_groups: dict[int, MarketGroupPath]
 
 
 @pytest.fixture
 def static() -> Static:
-    """Validate the test records using the generated converters."""
-    datasets = static_datasets()
-    types = [converters.types(row) for row in datasets["types"][1]]
-    groups = [converters.marketGroups(row) for row in datasets["marketGroups"][1]]
+    """Build native types and root-to-leaf market-group paths."""
+    types = {
+        type_id: TypeRecord(
+            type_id=type_id,
+            group_id=1,
+            name=name,
+            published=bool(published),
+            volume=1.0,
+            market_group_id=market_group_id,
+        )
+        for type_id, market_group_id, name, published in TYPES
+    }
+    source_groups = {
+        group_id: (name, parent)
+        for group_id, name, parent in [
+            (1031, "Raw Materials", None),
+            (18, "Minerals", 1031),
+            (9, "Ship Equipment", None),
+            (10, "Weapons", 9),
+            (11, "Lasers | Beams", 10),
+        ]
+    }
+    market_groups: dict[int, MarketGroupPath] = {}
+    for group_id in source_groups:
+        ids: list[int] = []
+        names: list[str] = []
+        current: int | None = group_id
+        while current is not None:
+            name, parent = source_groups[current]
+            ids.append(current)
+            names.append(name)
+            current = parent
+        market_groups[group_id] = (tuple(reversed(ids)), tuple(reversed(names)))
     return Static(
-        types={record.typeID: record for record in types},
-        market_groups=derive_market_groups(groups=groups, types=types),
+        types=types,
+        market_groups=market_groups,
     )
 
 
@@ -396,10 +421,10 @@ def test_fees_can_make_a_positive_spread_unprofitable() -> None:
         {"sale_broker_fee_percent": Decimal(101)},
     ],
 )
-def test_invalid_options(changes: dict[str, Decimal]) -> None:
+def test_invalid_options(changes: dict[str, object]) -> None:
     """Fee rates are 0-100 and participation is greater than 0 and at most 100."""
     with pytest.raises(ValueError):
-        StationTradesOptions(**changes)  # type: ignore[arg-type]
+        StationTradesOptions(**cast(Any, changes))
 
 
 def test_history_window_and_metrics() -> None:
@@ -697,6 +722,7 @@ def environment(
     settings.eve_link_settings = get_settings(tmp_path).eve_link_settings
     settings.argus_dynamic_database = dynamic_path
     settings.market_history_database = tmp_path / "history.sqlite"
+    settings.language = "en"
     monkeypatch.setattr(
         "pfmsoft.eve_argus.cli.reports.station_trades.Instant",
         Mock(now=Mock(return_value=GENERATED)),
@@ -803,11 +829,6 @@ def invoke(env: Environment, destination: Path, *args: str) -> Result:
         [
             "reports",
             "station-trades",
-            *(
-                []
-                if "--argus-static" in args or "--legacy-static" in args
-                else ["--legacy-static"]
-            ),
             "--to",
             str(destination),
             *args,
@@ -846,7 +867,6 @@ def test_station_trades_api_collects_reports_with_optional_history(
         options=ZERO_FEES,
         generated_at=GENERATED,
         on_event=events.append,
-        argus_static=False,
     )
 
     assert result.history_available is with_history
@@ -886,9 +906,8 @@ def test_argus_station_trades_match_legacy_without_write_lock(
         StationTradesStarted,
         collect_station_trade_reports,
     )
-    from pfmsoft.eve_argus.static import TypeRecord, import_release
+    from pfmsoft.eve_argus.static import ReleaseSource, TypeRecord, import_release
     from pfmsoft.eve_argus.static.metadata import supported_schemas
-    from pfmsoft.eve_argus.static.source import SdeReleaseSource
 
     save_orders(environment)
     if with_history:
@@ -900,7 +919,6 @@ def test_argus_station_trades_match_legacy_without_write_lock(
         environment.settings,
         options=options,
         generated_at=GENERATED,
-        argus_static=False,
     )
     assert collector.call_count
     assert all(
@@ -921,7 +939,7 @@ def test_argus_station_trades_match_legacy_without_write_lock(
             names = item["name"]
             assert isinstance(names, dict)
             names["de"] = f"DE {names['en']}"
-    source = Mock(spec=SdeReleaseSource)
+    source = Mock(spec=ReleaseSource)
     source.release_id = "argus-release"
     source.build_number = 1
     source.tenant = "tranquility"
@@ -956,7 +974,7 @@ settings.argus_dynamic_database = Path(sys.argv[2])
 settings.market_history_database = Path(sys.argv[3])
 settings.eve_link_settings = get_settings(settings.application_directory).eve_link_settings
 result = collect_station_trade_reports(
-    settings, options=StationTradesOptions(include_market_group_ids=(9,)), argus_static=True
+    settings, options=StationTradesOptions()
 )
 assert all(report.static_release_id == "argus-release" for report in result.reports)
 assert any(row.type_name == "Laser" for row in result.reports[0].records)
@@ -965,8 +983,6 @@ assert any(row.type_name == "Laser" for row in result.reports[0].records)
         str(environment.dynamic_path),
         str(environment.history_path),
     )
-    legacy_open = Mock(side_effect=AssertionError("Legacy source must not be opened"))
-    monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", legacy_open)
 
     def event_callback(event: StationTradesEvent) -> None:
         if isinstance(event, StationTradesStarted):
@@ -999,22 +1015,29 @@ assert any(row.type_name == "Laser" for row in result.reports[0].records)
     assert any(row["type_name"] == "DE Laser" for row in payload["records"])
     if not with_history:
         assert "history database not found" in cli.output
-    legacy_open.assert_not_called()
 
 
 def test_cli_missing_argus_station_trades_never_falls_back(
-    environment: Environment, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    environment: Environment, tmp_path: Path
 ) -> None:
     """Report a missing catalog even when quiet and do not write files."""
     save_orders(environment)
-    legacy = Mock(side_effect=AssertionError("Legacy source must not be opened"))
-    monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", legacy)
+    missing_root = tmp_path / "missing-app"
+    settings = Mock(spec=EveArgusSettings, language="en")
+    settings.application_directory = missing_root
+    settings.argus_dynamic_database = environment.dynamic_path
+    settings.market_history_database = environment.history_path
+    settings.eve_link_settings = get_settings(missing_root).eve_link_settings
+    missing_environment = Environment(
+        settings=settings,
+        dynamic_path=environment.dynamic_path,
+        history_path=environment.history_path,
+    )
     output = tmp_path / "missing-stations"
-    result = invoke(environment, output, "--argus-static", "--quiet")
+    result = invoke(missing_environment, output, "--quiet")
     assert result.exit_code == 1
-    assert "Static catalog" in result.output
+    assert "catalog" in result.output.lower()
     assert not output.exists()
-    legacy.assert_not_called()
 
 
 def test_station_trades_preflight_failure_skips_books_and_releases_lock(
@@ -1041,7 +1064,6 @@ def test_station_trades_preflight_failure_skips_books_and_releases_lock(
             environment.settings,
             options=ZERO_FEES,
             on_event=preflight,
-            argus_static=False,
         )
     read_orders.assert_not_called()
     with closing(sqlite3.connect(environment.dynamic_path, timeout=0)) as writer:
@@ -1062,7 +1084,6 @@ def test_station_trades_api_rejects_unknown_market_groups(
         collect_station_trade_reports(
             environment.settings,
             options=StationTradesOptions(include_market_group_ids=(999,)),
-            argus_static=False,
         )
 
 
@@ -1130,25 +1151,6 @@ def test_cli_writes_all_outputs_with_history(
     amarr = json.loads((destination / f"{stem(MARKET_HUBS[1])}.json").read_text())
     assert amarr["history"]["window_end_date"] is None
     assert amarr["summary"]["ranked_count"] == 0
-
-
-def test_cli_rejects_cache_from_another_release(
-    environment: Environment, tmp_path: Path
-) -> None:
-    """Do not generate reports using a stale market-group cache."""
-    save_orders(environment)
-    with closing(sqlite3.connect(environment.dynamic_path)) as connection:
-        with connection:
-            connection.execute(
-                "UPDATE sde_market_groups_state SET release_id = 'old-release'"
-            )
-    destination = tmp_path / "stale"
-    result = invoke(environment, destination, "--quiet")
-    assert result.exit_code == 1
-    assert "old-release" in result.stderr
-    assert "20260101T000000Z" in result.stderr
-    assert "eve-argus static sync" in result.stderr
-    assert not destination.exists()
 
 
 def test_cli_without_history_database_warns_and_continues(

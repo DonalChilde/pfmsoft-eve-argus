@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
-from pfmsoft.eve_sd.errors import SdeError
 from rich.console import Console
 
 from pfmsoft.eve_argus.cli.export._helpers import (
@@ -17,11 +16,7 @@ from pfmsoft.eve_argus.cli.export._helpers import (
     check_output_paths,
     write_outputs,
 )
-from pfmsoft.eve_argus.cli.helpers import (
-    LegacyStaticOption,
-    get_eve_argus_settings_from_context,
-    use_argus_static,
-)
+from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
 from pfmsoft.eve_argus.models.types import Language
 from pfmsoft.eve_argus.settings import EveArgusSettings
 from pfmsoft.eve_argus.static import (
@@ -55,14 +50,6 @@ def types(
     quiet: Annotated[
         bool, typer.Option("--quiet", help="Suppress success messages, not errors.")
     ] = False,
-    argus_static: Annotated[
-        bool,
-        typer.Option(
-            "--argus-static",
-            help="Read the active Argus-owned generation; never fall back to Eve-SD.",
-        ),
-    ] = False,
-    legacy_static: LegacyStaticOption = False,
     language: Annotated[
         Language | None,
         typer.Option(
@@ -72,9 +59,6 @@ def types(
     ] = None,
 ) -> None:
     """Export types from the configured Argus static database, offline."""
-    argus_static = use_argus_static(
-        argus_static=argus_static, legacy_static=legacy_static
-    )
     settings = get_eve_argus_settings_from_context(ctx)
     try:
         _export_types(
@@ -83,13 +67,11 @@ def types(
             include_unpublished=include_unpublished,
             overwrite=overwrite,
             messenger=Console(stderr=True, quiet=quiet),
-            argus_static=argus_static,
             language=language,
         )
     except (
         OSError,
         sqlite3.Error,
-        SdeError,
         ValueError,
         LookupError,
         RuntimeError,
@@ -106,24 +88,14 @@ def _export_types(
     include_unpublished: bool,
     overwrite: bool,
     messenger: Console,
-    argus_static: bool = True,
     language: Language | None = None,
 ) -> None:
     """Render all type rows before writing the CSV file."""
     check_destination(destination)
-    if argus_static:
-        with open_static_snapshot(settings) as snapshot:
-            release_id = snapshot.release_id
-            rows = _argus_rows(
-                snapshot, include_unpublished=include_unpublished, language=language
-            )
-    else:
-        if language is not None:
-            raise ValueError("--language is not supported with --legacy-static")
-        from pfmsoft.eve_argus.cli.export._legacy_types import legacy_rows
-
-        release_id, rows = legacy_rows(
-            settings, include_unpublished=include_unpublished
+    with open_static_snapshot(settings) as snapshot:
+        release_id = snapshot.release_id
+        rows = _argus_rows(
+            snapshot, include_unpublished=include_unpublished, language=language
         )
 
     output_path = destination / f"types-release-{release_id}.csv"

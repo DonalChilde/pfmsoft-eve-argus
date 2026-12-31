@@ -2,6 +2,7 @@
 
 import csv
 import hashlib
+import os
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -11,7 +12,6 @@ from pathlib import Path
 from typing import Literal
 from unittest.mock import Mock
 
-import msgspec
 import pytest
 from typer.testing import CliRunner
 
@@ -25,214 +25,6 @@ from tests.pfmsoft.eve_argus.reports.conftest import make_report_sde as make_rep
 ROOT = Path(__file__).resolve().parents[3]
 NOW = datetime(2026, 1, 12, tzinfo=UTC)
 Dataset = tuple[str, list[dict[str, object]]]
-
-
-def test_legacy_type_conversion_preserves_optional_fields() -> None:
-    """Keep the full source record, including false and zero values."""
-    from pfmsoft.eve_argus.application._legacy_types import legacy_type
-    from pfmsoft.eve_argus.eve_sde_msgspec.models import Localized, TypesRecord
-    from pfmsoft.eve_argus.static import TypeRecord
-
-    source = TypesRecord(
-        typeID=34,
-        groupID=1,
-        name=Localized(en="Mineral"),
-        description=Localized(en="Description"),
-        basePrice=0,
-        capacity=2.5,
-        factionID=3,
-        graphicID=4,
-        iconID=5,
-        isDynamicType=False,
-        isRepackable=True,
-        marketGroupID=6,
-        mass=7.5,
-        metaGroupID=8,
-        metaLevel=0,
-        packagedVolume=9.5,
-        portionSize=10,
-        published=False,
-        raceID=11,
-        radius=12.5,
-        shipTreeGroupID=13,
-        soundID=14,
-        techLevel=15,
-        variationParentTypeID=16,
-        volume=17.5,
-    )
-    assert legacy_type(source) == TypeRecord(
-        type_id=34,
-        group_id=1,
-        name="Mineral",
-        description="Description",
-        base_price=0,
-        capacity=2.5,
-        faction_id=3,
-        graphic_id=4,
-        icon_id=5,
-        is_dynamic_type=False,
-        is_repackable=True,
-        market_group_id=6,
-        mass=7.5,
-        meta_group_id=8,
-        meta_level=0,
-        packaged_volume=9.5,
-        portion_size=10,
-        published=False,
-        race_id=11,
-        radius=12.5,
-        ship_tree_group_id=13,
-        sound_id=14,
-        tech_level=15,
-        variation_parent_type_id=16,
-        volume=17.5,
-    )
-    assert legacy_type(
-        TypesRecord(typeID=34, groupID=1, name=Localized(en="Mineral"))
-    ) == (TypeRecord(type_id=34, group_id=1, name="Mineral"))
-
-
-def test_legacy_types_read_and_convert_snapshot_records() -> None:
-    """Convert all snapshot types to records keyed by their type IDs."""
-    from pfmsoft.eve_argus.application._legacy_types import legacy_types
-    from pfmsoft.eve_argus.eve_sde_msgspec import converters
-    from pfmsoft.eve_argus.eve_sde_msgspec.models import Localized, TypesRecord
-    from pfmsoft.eve_argus.static import TypeRecord
-    from pfmsoft.eve_argus.static.snapshot import StaticSnapshot
-
-    snapshot = Mock(spec=StaticSnapshot)
-    snapshot.records.return_value = [
-        (34, TypesRecord(typeID=34, groupID=1, name=Localized(en="Mineral"))),
-        (
-            35,
-            TypesRecord(
-                typeID=35, groupID=1, name=Localized(en="Hidden"), published=False
-            ),
-        ),
-    ]
-    assert legacy_types(snapshot) == {
-        34: TypeRecord(type_id=34, group_id=1, name="Mineral"),
-        35: TypeRecord(type_id=35, group_id=1, name="Hidden", published=False),
-    }
-    snapshot.records.assert_called_once_with("types", converter=converters.types)
-
-
-def test_legacy_types_preserve_and_validate_source_keys() -> None:
-    """Corporation reports retain source keys and reject non-integer keys."""
-    from pfmsoft.eve_argus.application._legacy_types import legacy_types_by_key
-    from pfmsoft.eve_argus.eve_sde_msgspec.models import Localized, TypesRecord
-    from pfmsoft.eve_argus.static import TypeRecord
-    from pfmsoft.eve_argus.static.snapshot import StaticSnapshot
-
-    snapshot = Mock(spec=StaticSnapshot)
-    record = TypesRecord(typeID=34, groupID=1, name=Localized(en="Mineral"))
-    snapshot.records.return_value = [(99, record)]
-    assert legacy_types_by_key(snapshot) == {
-        99: TypeRecord(type_id=34, group_id=1, name="Mineral")
-    }
-    snapshot.records.return_value = [("invalid", record)]
-    with pytest.raises(ValueError, match="Invalid static type key 'invalid'"):
-        legacy_types_by_key(snapshot)
-
-
-def test_legacy_activities_preserve_and_validate_source_keys() -> None:
-    """Corporation jobs retain activity keys and reject non-integer keys."""
-    from pfmsoft.eve_argus.application._legacy_industry_inputs import (
-        legacy_industry_activities,
-    )
-    from pfmsoft.eve_argus.eve_sde_msgspec.models import IndustryActivitiesRecord
-    from pfmsoft.eve_argus.static import IndustryActivityRecord
-    from pfmsoft.eve_argus.static.snapshot import StaticSnapshot
-
-    snapshot = Mock(spec=StaticSnapshot)
-    record = IndustryActivitiesRecord(
-        activityID=1, name="Manufacturing", description="Build items"
-    )
-    snapshot.records.return_value = [(99, record)]
-    assert legacy_industry_activities(snapshot) == {
-        99: IndustryActivityRecord(
-            activity_id=1, name="Manufacturing", description="Build items"
-        )
-    }
-    snapshot.records.return_value = [("invalid", record)]
-    with pytest.raises(ValueError, match="Invalid static industry activity key"):
-        legacy_industry_activities(snapshot)
-
-
-def test_legacy_blueprint_decoding_reports_release_on_validation_failure() -> None:
-    """Convert valid raw recipes and retain release-specific validation errors."""
-    from pfmsoft.eve_argus.application._legacy_industry_inputs import (
-        decode_legacy_blueprint,
-    )
-    from pfmsoft.eve_argus.static import BlueprintRecord
-
-    assert decode_legacy_blueprint(
-        {"blueprintTypeID": 34, "maxProductionLimit": 100, "activities": {}},
-        release_id="legacy-release",
-    ) == BlueprintRecord(blueprint_type_id=34, max_production_limit=100, activities={})
-    with pytest.raises(
-        ValueError, match="Cannot validate blueprints for release legacy-release"
-    ):
-        decode_legacy_blueprint({"blueprintTypeID": "bad"}, release_id="legacy-release")
-
-
-@pytest.mark.parametrize(
-    "invalid_dataset", [None, "types", "groups", "categories", "mapSolarSystems"]
-)
-def test_legacy_industry_static_reads_and_validates_keys(
-    invalid_dataset: str | None,
-) -> None:
-    """Keep legacy planner inputs together and reject inconsistent dataset keys."""
-    from pfmsoft.eve_argus.application._legacy_industry_inputs import (
-        read_legacy_industry_static,
-    )
-    from pfmsoft.eve_argus.eve_sde_msgspec import converters
-    from pfmsoft.eve_argus.static.snapshot import StaticSnapshot
-
-    snapshot = Mock(spec=StaticSnapshot)
-    type_record = converters.types(
-        {"typeID": 34, "groupID": 1, "name": {"en": "Material"}}
-    )
-    group = converters.groups({"groupID": 1, "categoryID": 7, "name": {"en": "Group"}})
-    category = converters.categories(
-        {"categoryID": 7, "name": {"en": "Category"}, "published": True}
-    )
-    system = converters.mapSolarSystems(
-        {
-            "solarSystemID": 999,
-            "name": {"en": "System"},
-            "constellationID": 1,
-            "regionID": 1,
-            "planetIDs": [],
-            "stargateIDs": [],
-            "position": {"x": 0, "y": 0, "z": 0},
-            "radius": 1,
-            "securityStatus": 0.1,
-        }
-    )
-    raw_blueprint: dict[str, object] = {"blueprintTypeID": 1100}
-    records: dict[str, list[tuple[int, object]]] = {
-        "types": [(34, type_record)],
-        "groups": [(1, group)],
-        "categories": [(7, category)],
-        "mapSolarSystems": [(999, system)],
-        "blueprints": [(1100, raw_blueprint)],
-    }
-    if invalid_dataset is not None:
-        _, record = records[invalid_dataset][0]
-        records[invalid_dataset] = [(-1, record)]
-    snapshot.records.side_effect = lambda name, **kwargs: records[name]
-    snapshot.market_group_paths.return_value = {}
-    if invalid_dataset is not None:
-        with pytest.raises(ValueError, match="Inconsistent static .* key -1"):
-            read_legacy_industry_static(snapshot)
-        return
-    inputs = read_legacy_industry_static(snapshot)
-    assert inputs.types[34].name == "Material"
-    assert inputs.groups[1].category_id == 7
-    assert inputs.categories[7].name == "Category"
-    assert inputs.systems == {999: "System"}
-    assert inputs.raw_blueprints == [(1100, raw_blueprint)]
 
 
 @dataclass
@@ -257,6 +49,7 @@ class DatabasePaths:
         settings.argus_dynamic_database = self.dynamic
         settings.market_history_database = self.history
         settings.corporation_id = 7
+        settings.language = "en"
         return settings
 
 
@@ -291,7 +84,6 @@ def test_pi_dependency_prices_are_opt_in_and_stop_at_p1(
             generated_at=NOW,
             product_ids=(100,),
             build_pi=enabled,
-            argus_static=False,
         )
         jita_types = {
             call.kwargs["type_id"]
@@ -381,6 +173,18 @@ def paths(
                     )
                 ],
             ),
+            "mapRegions": (
+                "regionID",
+                [
+                    {
+                        "regionID": 1,
+                        "name": {"en": "Fixture region"},
+                        "constellationIDs": [],
+                        "nebulaID": 1,
+                        "position": {"x": 0, "y": 0, "z": 0},
+                    }
+                ],
+            ),
         },
     )
     for path, module in (
@@ -449,9 +253,8 @@ def test_argus_industry_inputs_match_legacy_and_localize(
 ) -> None:
     """Keep routes and English-dependent classification while localizing output."""
     from pfmsoft.eve_argus.application import _industry_inputs as operation
-    from pfmsoft.eve_argus.static import import_release
+    from pfmsoft.eve_argus.static import ReleaseSource, import_release
     from pfmsoft.eve_argus.static.metadata import supported_schemas
-    from pfmsoft.eve_argus.static.source import SdeReleaseSource
 
     paths.datasets["marketGroups"][1].append(
         {"marketGroupID": 10, "name": {"en": "Rigs", "de": "Module"}, "hasTypes": True}
@@ -570,7 +373,6 @@ def test_argus_industry_inputs_match_legacy_and_localize(
         generated_at=NOW,
         product_ids=selected_products,
         selection=selected_mode,
-        argus_static=False,
     )
     assert resolver.call_count
     assert all(
@@ -578,7 +380,7 @@ def test_argus_industry_inputs_match_legacy_and_localize(
         for call in resolver.call_args_list
         for path in call.kwargs["market_groups"].values()
     )
-    source = Mock(spec=SdeReleaseSource)
+    source = Mock(spec=ReleaseSource)
     source.release_id = "argus-release"
     source.build_number = 1
     source.tenant = "tranquility"
@@ -621,7 +423,7 @@ settings.market_history_database = Path(sys.argv[3])
 settings.eve_link_settings = get_settings(settings.application_directory).eve_link_settings
 data, selected = read_inputs(
     settings, corporation_id=7, system_id=999, generated_at=datetime(2026, 1, 12, tzinfo=UTC),
-    product_ids=(100,), argus_static=True
+    product_ids=(100,),
 )
 assert data.static_release_id == "argus-release"
 assert data.items[200].name == "Modul"
@@ -632,10 +434,6 @@ assert selected == (100,)
             str(paths.dynamic),
             str(paths.history),
         )
-    monkeypatch.setattr(
-        "pfmsoft.eve_argus.static.snapshot.open_snapshot",
-        Mock(side_effect=AssertionError("legacy used")),
-    )
     original = dynamic_read.markets_prices_responses
 
     def unlocked(connection: sqlite3.Connection) -> object:
@@ -673,7 +471,6 @@ assert selected == (100,)
                     system_id=999,
                     generated_at=NOW,
                     product_ids=(100,),
-                    argus_static=True,
                 )
         result = CliRunner().invoke(
             app,
@@ -721,13 +518,16 @@ assert selected == (100,)
         assert not (paths.dynamic.parent / "missing").exists()
 
 
-def test_argus_industry_missing_catalog_never_falls_back(
-    paths: DatabasePaths, monkeypatch: pytest.MonkeyPatch
+def test_industry_missing_catalog_fails(
+    paths: DatabasePaths,
 ) -> None:
-    """Fail before reading legacy static data when Argus is not initialized."""
-    settings = paths.settings()
-    legacy = Mock(side_effect=AssertionError("legacy used"))
-    monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", legacy)
+    """Fail before input collection when Argus static data is not initialized."""
+    settings = Mock(spec=EveArgusSettings)
+    settings.application_directory = paths.dynamic.parent
+    settings.argus_dynamic_database = paths.dynamic
+    settings.market_history_database = paths.history
+    settings.corporation_id = 7
+    settings.language = "en"
     result = CliRunner().invoke(
         app,
         [
@@ -745,7 +545,6 @@ def test_argus_industry_missing_catalog_never_falls_back(
     )
     assert result.exit_code == 1
     assert result.output
-    legacy.assert_not_called()
     assert not (paths.dynamic.parent / "out").exists()
 
 
@@ -769,7 +568,6 @@ def test_industry_application_collects_selected_report(paths: DatabasePaths) -> 
         ),
         generated_at=NOW,
         on_event=events.append,
-        argus_static=False,
     )
     assert report.data.static_release_id == "20260101T000000Z"
     assert report.data.system_name == "Low security"
@@ -808,7 +606,6 @@ def test_industry_application_releases_snapshot_before_calculation(
             options=IndustryOptions(product_ids=(100,)),
             generated_at=NOW,
             on_event=check_lock,
-            argus_static=False,
         )
 
 
@@ -823,7 +620,6 @@ def test_snapshot_scopes_and_selected_system(paths: DatabasePaths) -> None:
         system_id=999,
         generated_at=NOW,
         product_ids=(100,),
-        argus_static=False,
     )
     assert selected == (100,)
     assert data.system_name == "Low security"
@@ -842,7 +638,6 @@ def test_snapshot_scopes_and_selected_system(paths: DatabasePaths) -> None:
         system_id=998,
         generated_at=NOW,
         product_ids=(100,),
-        argus_static=False,
     )
     assert other.indices["manufacturing"] == Decimal("0.09")
     assert [hashlib.sha256(path.read_bytes()).digest() for path in files] == before
@@ -863,6 +658,10 @@ def test_generated_type_classification_and_missing_optional_fields(
             },
         ]
     )
+    paths.datasets["metaGroups"] = (
+        "metaGroupID",
+        [{"metaGroupID": 14, "name": {"en": "Unsupported"}}],
+    )
     paths.datasets["types"][1].extend(
         [
             {
@@ -881,7 +680,6 @@ def test_generated_type_classification_and_missing_optional_fields(
                 "name": {"en": "Tech three"},
                 "published": False,
                 "metaGroupID": 14,
-                "marketGroupID": 999,
             },
         ]
     )
@@ -891,7 +689,6 @@ def test_generated_type_classification_and_missing_optional_fields(
         system_id=999,
         generated_at=NOW,
         product_ids=(100,),
-        argus_static=False,
     )
     rig = data.items[200]
     assert rig.family == "t2-ship-rig"
@@ -966,7 +763,6 @@ def test_invention_price_closure_includes_source_and_preparation_inputs(
         system_id=999,
         generated_at=NOW,
         product_ids=(200,),
-        argus_static=False,
     )
     assert selected == (200,)
     assert [call.kwargs["type_id"] for call in summary.call_args_list] == [
@@ -989,7 +785,6 @@ def test_invalid_system_and_missing_history(
             corporation_id=7,
             system_id=1,
             generated_at=NOW,
-            argus_static=False,
         )
     paths.history = tmp_path / "absent"
     data, _ = read_inputs(
@@ -998,7 +793,6 @@ def test_invalid_system_and_missing_history(
         system_id=999,
         generated_at=NOW,
         product_ids=(100,),
-        argus_static=False,
     )
     assert data.markets[60003760, 100].history_price is None
     assert any("fetch market-history" in warning for warning in data.warnings)
@@ -1023,14 +817,21 @@ def test_missing_skill_reference_is_actionable(paths: DatabasePaths) -> None:
             corporation_id=7,
             system_id=999,
             generated_at=NOW,
-            argus_static=False,
         )
 
 
 def test_unpublished_blueprints_are_skipped_before_validation(
     paths: DatabasePaths,
 ) -> None:
-    """Unpublished recipes cannot fail validation or add production activities."""
+    """Unpublished recipes do not add production activities."""
+    paths.datasets["types"][1].append(
+        {
+            "typeID": 9999,
+            "groupID": 1,
+            "name": {"en": "Other product"},
+            "published": True,
+        }
+    )
     for blueprint_id in (1200, 1300, 1400):
         paths.datasets["types"][1].append(
             {
@@ -1076,33 +877,12 @@ def test_unpublished_blueprints_are_skipped_before_validation(
         ]
     )
     settings = paths.settings()
-    with sqlite3.connect(paths.static) as db:
-        db.execute(
-            """
-            UPDATE records_int SET record_json = ?
-            WHERE record_key = 1300 AND content_id = (
-                SELECT content_id FROM release_datasets
-                WHERE release_id = ? AND dataset_name = 'blueprints'
-            )
-            """,
-            (
-                msgspec.json.encode(
-                    {
-                        "blueprintTypeID": 1300,
-                        "maxProductionLimit": "invalid",
-                        "activities": {},
-                    }
-                ),
-                "20260101T000000Z",
-            ),
-        )
     data, selected = read_inputs(
         settings,
         corporation_id=7,
         system_id=999,
         generated_at=NOW,
         product_ids=(100,),
-        argus_static=False,
     )
     assert selected == (100,)
     assert set(data.blueprints) == {1100}
@@ -1124,20 +904,19 @@ def test_published_blueprint_missing_product_still_fails(paths: DatabasePaths) -
             corporation_id=7,
             system_id=999,
             generated_at=NOW,
-            argus_static=False,
         )
 
 
-def test_snapshot_holds_lifecycle_lock_during_dynamic_reads(
+def test_snapshot_reads_allow_dynamic_writes(
     paths: DatabasePaths, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Prevent release changes while industry inputs are being copied."""
+    """A static snapshot does not hold a lifecycle lock on dynamic data."""
     original = dynamic_read.markets_prices_responses
 
     def check_lock(connection: sqlite3.Connection) -> list[MarketsPricesResponse]:
         with sqlite3.connect(paths.dynamic, timeout=0) as other:
-            with pytest.raises(sqlite3.OperationalError, match="locked"):
-                other.execute("BEGIN IMMEDIATE")
+            other.execute("BEGIN IMMEDIATE")
+            other.rollback()
         return original(connection)
 
     monkeypatch.setattr(dynamic_read, "markets_prices_responses", check_lock)
@@ -1147,51 +926,31 @@ def test_snapshot_holds_lifecycle_lock_during_dynamic_reads(
         system_id=999,
         generated_at=NOW,
         product_ids=(100,),
-        argus_static=False,
     )
     with sqlite3.connect(paths.dynamic, timeout=0) as other:
         other.execute("BEGIN IMMEDIATE")
 
 
-@pytest.mark.parametrize("damage", ["cache", "schema"])
 def test_cli_rejects_stale_or_incompatible_static_data(
-    paths: DatabasePaths, tmp_path: Path, *, damage: str
+    paths: DatabasePaths, tmp_path: Path
 ) -> None:
-    """Do not produce report files when release inputs cannot be trusted."""
+    """Do not produce report files when native release records cannot be read."""
     settings = paths.settings()
-    if damage == "cache":
-        with sqlite3.connect(paths.dynamic) as db:
-            db.execute("UPDATE sde_market_groups_state SET release_id = 'stale'")
-        expected = "Derived market groups are for release stale"
-    else:
-        with sqlite3.connect(paths.static) as db:
-            db.execute(
-                """
-                UPDATE records_int SET record_json = ?
-                WHERE record_key = 1100 AND content_id = (
-                    SELECT content_id FROM release_datasets
-                    WHERE release_id = ? AND dataset_name = 'blueprints'
-                )
-                """,
-                (
-                    msgspec.json.encode(
-                        {
-                            "blueprintTypeID": 1100,
-                            "maxProductionLimit": "invalid",
-                            "activities": {},
-                        }
-                    ),
-                    "20260101T000000Z",
-                ),
-            )
-        expected = "Cannot validate blueprints for release 20260101T000000Z"
+    paths.static.chmod(os.stat(paths.static).st_mode | 0o200)
+    with sqlite3.connect(paths.static) as db:
+        db.execute(
+            """
+            DELETE FROM type_translations
+            WHERE type_id = 100 AND language = 'en'
+            """,
+        )
+    expected = "Missing static name translation for type_id 100"
     destination = tmp_path / "out"
     result = CliRunner().invoke(
         app,
         [
             "reports",
             "industry",
-            "--legacy-static",
             "--to",
             str(destination),
             "--system-id",
@@ -1217,7 +976,6 @@ def test_real_cli_with_synthetic_snapshots(
         [
             "reports",
             "industry",
-            "--legacy-static",
             "--to",
             str(tmp_path / "out"),
             "--system-id",

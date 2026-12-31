@@ -25,7 +25,6 @@ from pfmsoft.eve_argus.static import (
     TypeMaterialsRecord,
     TypeRecord,
 )
-from pfmsoft.eve_argus.static.derived_market_groups import DerivedMarketGroup
 
 
 class Source:
@@ -122,10 +121,8 @@ def environment(
         37: TypeRecord(type_id=37, group_id=1, name="Nonmarket", published=True),
     }
     snapshot.market_group_paths.return_value = {
-        1: DerivedMarketGroup(path_ids=(1,), path_names=("Root",), type_ids=()),
-        2: DerivedMarketGroup(
-            path_ids=(1, 2), path_names=("Root", "Minerals"), type_ids=(34, 35)
-        ),
+        1: ((1,), ("Root",)),
+        2: ((1, 2), ("Root", "Minerals")),
     }
     snapshot.market_type_ids.return_value = {34, 35}
     snapshot.blueprints.return_value = {}

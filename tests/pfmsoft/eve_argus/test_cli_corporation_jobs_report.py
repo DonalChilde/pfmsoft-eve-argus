@@ -8,7 +8,7 @@ from contextlib import closing, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
-from unittest.mock import AsyncMock, Mock, call
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from jinja2 import UndefinedError
@@ -20,7 +20,6 @@ from pfmsoft.eve_argus.cli.reports import corporation_jobs as command
 from pfmsoft.eve_argus.dynamic import util, write
 from pfmsoft.eve_argus.dynamic.models import CorporationIndustryJobsDataset
 from pfmsoft.eve_argus.esi.models import GetCorporationsCorporationIdIndustryJobs
-from pfmsoft.eve_argus.eve_sde_msgspec import converters
 from pfmsoft.eve_argus.helpers.file_safe_string import file_safe_string
 from pfmsoft.eve_argus.reports.corp_industry_jobs import CorporationJobsReport
 from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings
@@ -41,13 +40,17 @@ def environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[CommandEnvironment]
     """Isolate databases/settings and substitute enrichment without live ESI calls."""
     with closing(sqlite3.connect(":memory:")) as connection:
         connection.executescript(util.load_table_definitions())
+        monkeypatch.setattr(
+            operation,
+            "db_connection_manager",
+            lambda *_args, **_kwargs: nullcontext(connection),
+        )
         settings = Mock(spec=EveArgusSettings)
         settings.corporation_id = 98000001
         settings.character_id = None
         settings.credential_id = None
         resources = Mock()
         resources.argus_dynamic_db_connection = connection
-        resources.argus_static_db_connection = Mock()
         manager = Mock()
         manager.__aenter__ = AsyncMock(return_value=resources)
         manager.__aexit__ = AsyncMock(return_value=False)
@@ -55,10 +58,12 @@ def environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[CommandEnvironment]
         snapshot = Mock()
         snapshot.dynamic_connection = connection
         snapshot.release_id = "20260101T000000Z"
-        snapshot.records.return_value = []
+        snapshot.types.return_value = {}
+        snapshot.industry_activities.return_value = {}
         snapshot.market_groups.return_value = {}
         monkeypatch.setattr(
-            "pfmsoft.eve_argus.static.snapshot.open_snapshot",
+            operation,
+            "open_static_snapshot",
             Mock(return_value=nullcontext(snapshot)),
         )
 
@@ -111,16 +116,7 @@ def invoke(environment: CommandEnvironment, *args: str) -> Result:
     """Run the registered CLI with isolated settings."""
     return CliRunner().invoke(
         app,
-        [
-            "reports",
-            "corporation-jobs",
-            *(
-                []
-                if "--argus-static" in args or "--legacy-static" in args
-                else ["--legacy-static"]
-            ),
-            *args,
-        ],
+        ["reports", "corporation-jobs", *args],
         obj={SETTINGS_KEY: environment.settings},
     )
 
@@ -131,7 +127,8 @@ def test_jobs_application_prepares_and_collects(
     """Prepare a pinned snapshot and enrich with the caller's link."""
     save_snapshot(environment)
     monkeypatch.setattr(
-        "pfmsoft.eve_argus.static.snapshot.open_snapshot",
+        operation,
+        "open_static_snapshot",
         Mock(return_value=nullcontext(environment.snapshot)),
     )
     collector = environment.collector
@@ -142,7 +139,6 @@ def test_jobs_application_prepares_and_collects(
         environment.settings,
         corporation_id=98000001,
         on_selected=selected,
-        argus_static=False,
     )
     monkeypatch.setattr(environment.settings, "language", "en")
     selected.assert_called_once()
@@ -162,7 +158,8 @@ def test_jobs_application_preflight_precedes_read(
     """Refusing the selected source prevents loading jobs."""
     save_snapshot(environment)
     monkeypatch.setattr(
-        "pfmsoft.eve_argus.static.snapshot.open_snapshot",
+        operation,
+        "open_static_snapshot",
         Mock(return_value=nullcontext(environment.snapshot)),
     )
     reader = Mock()
@@ -173,7 +170,6 @@ def test_jobs_application_preflight_precedes_read(
             environment.settings,
             corporation_id=98000001,
             on_selected=reject,
-            argus_static=False,
         )
     reader.assert_not_called()
     environment.collector.assert_not_awaited()
@@ -204,10 +200,8 @@ def test_latest_snapshot_writes_three_timestamped_files(
     assert parsed["jobs"] == []
     environment.collector.assert_awaited_once()
     assert environment.collector.call_args.kwargs["jobs"].response_metadata_id == 1
-    assert environment.snapshot.records.call_args_list == [
-        call("types", converter=converters.types),
-        call("industryActivities", converter=converters.industryActivities),
-    ]
+    environment.snapshot.types.assert_called()
+    environment.snapshot.industry_activities.assert_called()
 
 
 def test_explicit_corporation_overrides_default(

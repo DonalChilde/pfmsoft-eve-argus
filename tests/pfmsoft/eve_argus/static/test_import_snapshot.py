@@ -10,7 +10,6 @@ from unittest.mock import Mock
 from uuid import UUID, uuid4
 
 import pytest
-from pfmsoft.eve_sd.errors import DatasetNotFoundError, SdeError
 
 from pfmsoft.eve_argus.settings import EveArgusSettings, get_settings
 from pfmsoft.eve_argus.static import (
@@ -33,6 +32,7 @@ from pfmsoft.eve_argus.static.importer import import_release
 from pfmsoft.eve_argus.static.metadata import supported_schemas
 from pfmsoft.eve_argus.static.models import LANGUAGES
 from pfmsoft.eve_argus.static.read_snapshot import open_static_snapshot
+from pfmsoft.eve_argus.static.release_source import SourceDatasetNotFoundError
 from pfmsoft.eve_argus.static.settings import StaticSettings
 
 
@@ -941,7 +941,7 @@ def test_missing_source_schema_reports_release_and_preserves_active(
 
     def schema(dataset: str) -> dict[str, object]:
         if dataset == "types":
-            raise DatasetNotFoundError(dataset)
+            raise SourceDatasetNotFoundError(dataset)
         return original_schema(dataset)
 
     monkeypatch.setattr(source, "schema", schema)
@@ -1421,13 +1421,13 @@ def test_source_read_failure_retains_partial_diagnostics(
 
     def records(dataset: str) -> Iterable[Mapping[str, object]]:
         if dataset == "types":
-            raise SdeError("injected source failure")
+            raise OSError("injected source failure")
         return source.data[dataset]
 
     monkeypatch.setattr(source, "records", records)
     with (
         caplog.at_level(logging.INFO, logger="pfmsoft.eve_argus.static.importer"),
-        pytest.raises(SdeError, match="injected source failure"),
+        pytest.raises(OSError, match="injected source failure"),
     ):
         import_release(settings, source=source)
     failed = next(

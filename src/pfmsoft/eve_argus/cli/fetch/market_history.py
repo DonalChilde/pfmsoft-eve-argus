@@ -160,13 +160,6 @@ def fetch_market_history(
         bool,
         typer.Option("--quiet", help="Suppress progress messages, but not errors."),
     ] = False,
-    argus_static: Annotated[
-        bool,
-        typer.Option(
-            "--argus-static",
-            help="Read the active Argus generation; never fall back to Eve-SD.",
-        ),
-    ] = False,
 ) -> None:
     """Fetch history using exactly one type-selection mode, region by region.
 

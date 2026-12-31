@@ -2,7 +2,7 @@
 
 from collections.abc import Mapping
 
-from pfmsoft.eve_argus.eve_sde_msgspec.models import TypeMaterialsRecord
+from pfmsoft.eve_argus.static import TypeMaterialsRecord
 
 
 def types_in_type_materials(
@@ -13,7 +13,7 @@ def types_in_type_materials(
     Includes parent types with empty material lists and all component materials.
     """
     return types_with_type_material(type_materials) | {
-        material.materialTypeID
+        material.material_type_id
         for record in type_materials.values()
         for material in record.materials
     }

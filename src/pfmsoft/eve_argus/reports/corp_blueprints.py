@@ -4,7 +4,7 @@ import logging
 from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
-from typing import Literal, Protocol
+from typing import Literal
 
 from pfmsoft.eve_link import EsiFailure, EsiResult, EveLink
 from whenever import Instant
@@ -21,21 +21,7 @@ from pfmsoft.eve_argus.esi.models import (
 )
 from pfmsoft.eve_argus.models.types import Language
 from pfmsoft.eve_argus.static import MarketGroupPath, TypeRecord
-from pfmsoft.eve_argus.static.market_paths import (
-    DerivedMarketGroup,
-    LegacyPublishedMarketType,
-    resolve_market_path,
-)
-
-
-class LegacyBlueprintMarketType(LegacyPublishedMarketType, Protocol):
-    """Legacy market type with the base price used for blueprint valuations."""
-
-    @property
-    def basePrice(self) -> object:
-        """Base price, or an unset value."""
-        ...
-
+from pfmsoft.eve_argus.static.market_paths import resolve_market_path
 
 logger = logging.getLogger(__name__)
 type BlueprintKind = Literal["original", "stack", "copy"]
@@ -129,24 +115,18 @@ def collect_universe_name_ids(blueprints: CorporationBlueprintsDataset) -> set[i
 
 def _comparison_universe(
     *,
-    types: Mapping[int, LegacyBlueprintMarketType | TypeRecord],
-    market_groups: Mapping[int, DerivedMarketGroup | MarketGroupPath],
+    types: Mapping[int, TypeRecord],
+    market_groups: Mapping[int, MarketGroupPath],
 ) -> set[int]:
     root = market_groups.get(2)
     if root is None:
         raise ValueError("Missing or invalid static blueprint market group root 2.")
-    root_ids, root_names = (
-        (root.path_ids, root.path_names)
-        if isinstance(root, DerivedMarketGroup)
-        else root
-    )
+    root_ids, root_names = root
     if root_ids != (2,) or len(root_names) != 1:
         raise ValueError("Missing or invalid static blueprint market group root 2.")
     eligible: set[int] = set()
     for type_id, record in types.items():
-        if (
-            record.type_id if isinstance(record, TypeRecord) else record.typeID
-        ) != type_id:
+        if record.type_id != type_id:
             raise ValueError(f"Static type key {type_id} disagrees with record ID.")
         _, _, path_ids, _ = resolve_market_path(
             type_id=type_id, types=types, market_groups=market_groups
@@ -205,8 +185,8 @@ def _summarize_originals(
 async def collect_corporation_blueprints_report(
     *,
     blueprints: CorporationBlueprintsDataset,
-    types: Mapping[int, LegacyBlueprintMarketType | TypeRecord],
-    market_groups: Mapping[int, DerivedMarketGroup | MarketGroupPath],
+    types: Mapping[int, TypeRecord],
+    market_groups: Mapping[int, MarketGroupPath],
     static_release_id: str,
     esi_link: EveLink,
     generated_at: Instant,
@@ -218,7 +198,6 @@ async def collect_corporation_blueprints_report(
     All owned types remain visible, but missing originals are compared only
     against published types beneath market group 2.
     Unsupported or omitted location names are UNKNOWN with diagnostics in JSON/logs.
-    Market groups may be native static paths or legacy derived groups.
 
     Raises:
         ValueError: For invalid quantities, timestamps, source/static references, or names.
@@ -292,9 +271,7 @@ async def collect_corporation_blueprints_report(
         rows.append(
             CorporationBlueprintReportRow(
                 **asdict(row),
-                type_name=type_record.name
-                if isinstance(type_record, TypeRecord)
-                else type_record.name.en,
+                type_name=type_record.name,
                 published=type_record.published is True,
                 market_group_id=group_id,
                 market_path=path_names,
@@ -313,17 +290,11 @@ async def collect_corporation_blueprints_report(
         )
         if group_id is None or path_names is None:
             raise ValueError(f"Eligible blueprint type {type_id} has no market group.")
-        price = (
-            type_record.base_price
-            if isinstance(type_record, TypeRecord)
-            else type_record.basePrice
-        )
+        price = type_record.base_price
         missing.append(
             MissingBpoRow(
                 type_id=type_id,
-                name=type_record.name
-                if isinstance(type_record, TypeRecord)
-                else type_record.name.en,
+                name=type_record.name,
                 market_group_id=group_id,
                 market_path=path_names,
                 base_price=(float(price) if isinstance(price, (int, float)) else None),

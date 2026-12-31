@@ -29,62 +29,8 @@ from pfmsoft.eve_argus.dynamic.models import (
 )
 from pfmsoft.eve_argus.market_history.models import HistorySummaryRecord
 from pfmsoft.eve_argus.models.market_hubs import MarketHub
-from pfmsoft.eve_argus.static import (
-    MarketGroupPath,
-    TypeMaterials_Material,
-    TypeRecord,
-)
-from pfmsoft.eve_argus.static import (
-    TypeMaterialsRecord as ArgusTypeMaterialsRecord,
-)
-from pfmsoft.eve_argus.static.market_paths import (
-    DerivedMarketGroup,
-    LegacyPublishedMarketType,
-    resolve_market_path,
-)
-
-
-class LegacyScrapmetalType(LegacyPublishedMarketType, Protocol):
-    """Legacy type fields used by scrapmetal calculations."""
-
-    @property
-    def packagedVolume(self) -> object:
-        """Packaged volume, or an unset value."""
-        ...
-
-    @property
-    def volume(self) -> object:
-        """Volume, or an unset value."""
-        ...
-
-    @property
-    def portionSize(self) -> object:
-        """Reprocessing portion size, or an unset value."""
-        ...
-
-
-class LegacyMaterial(Protocol):
-    """A fixed material from a legacy type-material record."""
-
-    @property
-    def materialTypeID(self) -> int:
-        """Material type ID."""
-        ...
-
-    @property
-    def quantity(self) -> int:
-        """Material quantity."""
-        ...
-
-
-class LegacyTypeMaterials(Protocol):
-    """Legacy record containing fixed reprocessing materials."""
-
-    @property
-    def materials(self) -> Sequence[LegacyMaterial]:
-        """Fixed materials."""
-        ...
-
+from pfmsoft.eve_argus.static import MarketGroupPath, TypeMaterialsRecord, TypeRecord
+from pfmsoft.eve_argus.static.market_paths import resolve_market_path
 
 SCHEMA_VERSION: Literal[2] = 2
 EXCLUDED_MARKET_GROUP_IDS = frozenset({1031, 1032, 1034})
@@ -98,8 +44,6 @@ FAR_BELOW_HISTORY_PERCENT = Decimal(-30)
 CENT = Decimal("0.01")
 
 type Scenario = Literal["sell_to_buy_orders", "list_sell_orders"]
-type StaticType = LegacyScrapmetalType | TypeRecord
-type StaticMaterials = LegacyTypeMaterials | ArgusTypeMaterialsRecord
 type DealStatus = Literal["profitable", "thin", "incomplete"]
 type HistoryLookup = Callable[[int], HistorySummaryRecord | None]
 """Return the regional history summary for a type ID, or None if unavailable."""
@@ -325,7 +269,8 @@ class _Book:
         last = Decimal(0)
         index = self.index
         while remaining > 0:
-            price, volume = self.levels[index]
+            raw_price, volume = self.levels[index]
+            price = Decimal(raw_price)
             index += 1
             if volume <= 0:
                 continue
@@ -392,7 +337,7 @@ class _Walk:
     """Mutable accumulator for one deal while portions are bought."""
 
     scenario: Scenario
-    record: StaticType
+    record: TypeRecord
     market_path_names: tuple[str, ...]
     materials: tuple[RecoveredMaterial, ...]
     missing: tuple[str, ...]
@@ -442,41 +387,31 @@ def _optional_money(value: Decimal | None) -> Decimal | None:
     return None if value is None else value.quantize(CENT)
 
 
-def _type_id(record: StaticType) -> int:
-    return record.type_id if isinstance(record, TypeRecord) else record.typeID
+def _type_id(record: TypeRecord) -> int:
+    return record.type_id
 
 
-def _type_name(record: StaticType) -> str:
-    return record.name if isinstance(record, TypeRecord) else record.name.en
+def _type_name(record: TypeRecord) -> str:
+    return record.name
 
 
-def _market_group_id(record: StaticType) -> int | None:
-    group_id = (
-        record.market_group_id
-        if isinstance(record, TypeRecord)
-        else record.marketGroupID
-    )
+def _market_group_id(record: TypeRecord) -> int | None:
+    group_id = record.market_group_id
     return group_id if isinstance(group_id, int) else None
 
 
-def _unit_volume(record: StaticType) -> float | None:
+def _unit_volume(record: TypeRecord) -> float | None:
     """Prefer packaged volume, which is what is hauled."""
-    packaged = (
-        record.packaged_volume
-        if isinstance(record, TypeRecord)
-        else record.packagedVolume
-    )
+    packaged = record.packaged_volume
     if isinstance(packaged, (int, float)) and packaged:
         return float(packaged)
     volume = record.volume
     return float(volume) if isinstance(volume, (int, float)) else None
 
 
-def _portion_size(record: StaticType) -> int:
+def _portion_size(record: TypeRecord) -> int:
     """Require a positive portion size for reprocessing calculations."""
-    value = (
-        record.portion_size if isinstance(record, TypeRecord) else record.portionSize
-    )
+    value = record.portion_size
     if not isinstance(value, int) or value <= 0:
         raise ValueError(
             f"Static type {_type_id(record)} has a missing or invalid portionSize. "
@@ -500,9 +435,9 @@ def recovered_quantity(quantity: int, yield_percent: Decimal) -> int:
 
 def eligible_input_ids(
     *,
-    types: Mapping[int, StaticType],
-    type_materials: Mapping[int, StaticMaterials],
-    market_groups: Mapping[int, DerivedMarketGroup | MarketGroupPath],
+    types: Mapping[int, TypeRecord],
+    type_materials: Mapping[int, TypeMaterialsRecord],
+    market_groups: Mapping[int, MarketGroupPath],
 ) -> list[int]:
     """Select published, market-listed, non-raw-material types with fixed materials."""
     eligible: list[int] = []
@@ -523,8 +458,8 @@ def eligible_input_ids(
 def recovered_materials(
     *,
     type_id: int,
-    types: Mapping[int, StaticType],
-    type_materials: Mapping[int, StaticMaterials],
+    types: Mapping[int, TypeRecord],
+    type_materials: Mapping[int, TypeMaterialsRecord],
     yield_percent: Decimal,
 ) -> tuple[RecoveredMaterial, ...]:
     """Return materials recovered from one portion, dropping zero quantities."""
@@ -533,11 +468,7 @@ def recovered_materials(
         quantity = recovered_quantity(material.quantity, yield_percent)
         if quantity <= 0:
             continue
-        material_id = (
-            material.material_type_id
-            if isinstance(material, TypeMaterials_Material)
-            else material.materialTypeID
-        )
+        material_id = material.material_type_id
         material_type = types.get(material_id)
         materials.append(
             RecoveredMaterial(
@@ -687,7 +618,7 @@ def _attach_history(walk: _Walk, *, history: HistoryLookup, generated_on: date) 
 
 def _evaluate_input(
     *,
-    record: StaticType,
+    record: TypeRecord,
     market_path_names: tuple[str, ...],
     materials: tuple[RecoveredMaterial, ...],
     unmarketable: set[int],
@@ -838,9 +769,9 @@ def collect_scrapmetal_deals(
     response: MarketOrdersResponse,
     orders: MarketOrdersDataset,
     summaries: OrderSummaryDataset,
-    types: Mapping[int, StaticType],
-    type_materials: Mapping[int, StaticMaterials],
-    market_groups: Mapping[int, DerivedMarketGroup | MarketGroupPath],
+    types: Mapping[int, TypeRecord],
+    type_materials: Mapping[int, TypeMaterialsRecord],
+    market_groups: Mapping[int, MarketGroupPath],
     history: HistoryLookup | None,
     options: ScrapmetalOptions,
     static_release_id: str,
@@ -855,7 +786,7 @@ def collect_scrapmetal_deals(
         summaries: Hub-system order summaries calculated from the same orders.
         types: Static types, including unpublished material types.
         type_materials: Static fixed reprocessing materials.
-        market_groups: Native static paths or legacy derived market groups.
+        market_groups: Native market-group paths.
         history: Optional regional history lookup for context flags.
         options: Calculation options.
         static_release_id: Release from which the static inputs were read.
@@ -974,9 +905,9 @@ def _hub_material_prices(
 def collect_scrapmetal_price_points(
     *,
     hubs: Sequence[HubPriceInputs],
-    types: Mapping[int, StaticType],
-    type_materials: Mapping[int, StaticMaterials],
-    market_groups: Mapping[int, DerivedMarketGroup | MarketGroupPath],
+    types: Mapping[int, TypeRecord],
+    type_materials: Mapping[int, TypeMaterialsRecord],
+    market_groups: Mapping[int, MarketGroupPath],
     yield_percent: Decimal,
     static_release_id: str,
     generated_at: Instant,

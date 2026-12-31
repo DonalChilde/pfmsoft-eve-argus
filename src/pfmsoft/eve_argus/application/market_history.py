@@ -369,8 +369,7 @@ async def fetch_selected_market_history(
                 selected = await resolve_history_region(
                     selection,
                     region_id=region_id,
-                    esi_link=resources.esi_link,
-                    compatibility_date=compatibility_date,
+                    esi=EsiSource(resources.esi_link),
                 )
             except (ValueError, OSError, RuntimeError) as error:
                 failure = MarketHistoryDiscoveryFailed(region_id=region_id, error=error)

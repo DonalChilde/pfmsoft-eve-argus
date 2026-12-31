@@ -1,9 +1,9 @@
 """Tests for loading and validating fetch selection JSON files."""
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
-import msgspec
 import pytest
 
 from pfmsoft.eve_argus.application.market_history_selection import (
@@ -14,7 +14,7 @@ from pfmsoft.eve_argus.cli.fetch._selection_file import (
     load_selection_file,
     validate_region_ids,
 )
-from pfmsoft.eve_argus.eve_sde_msgspec.models import Localized, TypesRecord
+from pfmsoft.eve_argus.static import TypeRecord
 
 
 def _write(tmp_path: Path, content: object) -> Path:
@@ -23,19 +23,19 @@ def _write(tmp_path: Path, content: object) -> Path:
     return path
 
 
-def _types() -> dict[int, TypesRecord]:
-    types: dict[int, TypesRecord] = {}
+def _types() -> dict[int, TypeRecord]:
+    types: dict[int, TypeRecord] = {}
     for type_id, group_id, published in (
         (10, 2, True),
         (11, 2, False),
         (13, None, True),
     ):
-        types[type_id] = TypesRecord(
-            typeID=type_id,
-            groupID=1,
-            name=Localized(en=f"Type {type_id}"),
+        types[type_id] = TypeRecord(
+            type_id=type_id,
+            group_id=1,
+            name=f"Type {type_id}",
             published=published,
-            marketGroupID=group_id if group_id is not None else msgspec.UNSET,
+            market_group_id=group_id,
         )
     return types
 
@@ -116,6 +116,6 @@ def test_validate_market_type_ids() -> None:
 def test_validate_market_type_ids_rejects_unspecified_publication() -> None:
     """An unset publication flag does not make a type eligible."""
     types = _types()
-    types[10] = msgspec.structs.replace(types[10], published=msgspec.UNSET)
+    types[10] = replace(types[10], published=None)
     with pytest.raises(ValueError, match=r"unpublished type IDs: \[10\]"):
         validate_market_type_ids((10,), types=types)

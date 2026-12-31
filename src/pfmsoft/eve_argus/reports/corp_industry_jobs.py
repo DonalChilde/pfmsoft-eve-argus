@@ -4,7 +4,6 @@ import logging
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from math import ceil
-from typing import Protocol
 
 from pfmsoft.eve_link import EsiFailure, EsiResult, EveLink
 from whenever import Instant
@@ -25,26 +24,7 @@ from pfmsoft.eve_argus.static import (
     MarketGroupPath,
     TypeRecord,
 )
-from pfmsoft.eve_argus.static.market_paths import (
-    DerivedMarketGroup,
-    LegacyNamedMarketType,
-    resolve_market_path,
-)
-
-
-class LegacyIndustryActivity(Protocol):
-    """Fields used from a legacy industry activity."""
-
-    @property
-    def activityID(self) -> int:
-        """Activity ID."""
-        ...
-
-    @property
-    def name(self) -> str:
-        """Activity name."""
-        ...
-
+from pfmsoft.eve_argus.static.market_paths import resolve_market_path
 
 logger = logging.getLogger(__name__)
 
@@ -153,9 +133,9 @@ def _location_name(
 async def collect_corporation_jobs_report(
     *,
     jobs: CorporationIndustryJobsDataset,
-    types: Mapping[int, LegacyNamedMarketType | TypeRecord],
-    market_groups: Mapping[int, DerivedMarketGroup | MarketGroupPath],
-    industry_activities: Mapping[int, LegacyIndustryActivity | IndustryActivityRecord],
+    types: Mapping[int, TypeRecord],
+    market_groups: Mapping[int, MarketGroupPath],
+    industry_activities: Mapping[int, IndustryActivityRecord],
     static_release_id: str,
     esi_link: EveLink,
     generated_at: Instant,
@@ -168,7 +148,6 @@ async def collect_corporation_jobs_report(
     unpublished types. All derived statuses/countdowns use generated_at; raw
     timestamps and status remain unchanged. Only public names require network I/O.
     Private blueprint/output location names are always UNKNOWN for this version.
-    Market groups may be native static paths or legacy derived groups.
 
     Raises:
         RuntimeError: If any universe-name request fails or returns no batches.
@@ -218,21 +197,11 @@ async def collect_corporation_jobs_report(
             types.get(job.product_type_id) if job.product_type_id is not None else None
         )
         if job.product_type_id is not None and (
-            product is None
-            or (product.type_id if isinstance(product, TypeRecord) else product.typeID)
-            != job.product_type_id
+            product is None or product.type_id != job.product_type_id
         ):
             raise ValueError(f"Missing static product type {job.product_type_id}.")
         activity = industry_activities.get(job.activity_id)
-        if (
-            activity is None
-            or (
-                activity.activity_id
-                if isinstance(activity, IndustryActivityRecord)
-                else activity.activityID
-            )
-            != job.activity_id
-        ):
+        if activity is None or activity.activity_id != job.activity_id:
             raise ValueError(f"Missing static industry activity {job.activity_id}.")
         group_id, _, _, path_names = resolve_market_path(
             type_id=job.blueprint_type_id, types=types, market_groups=market_groups
@@ -255,9 +224,7 @@ async def collect_corporation_jobs_report(
             CorporationJobReportRow(
                 **asdict(job),
                 activity_name=activity.name,
-                blueprint_name=blueprint.name
-                if isinstance(blueprint, TypeRecord)
-                else blueprint.name.en,
+                blueprint_name=blueprint.name,
                 blueprint_market_group_id=group_id,
                 blueprint_market_path=path_names,
                 blueprint_location_name="UNKNOWN",
@@ -286,13 +253,7 @@ async def collect_corporation_jobs_report(
                     warnings=warnings,
                 ),
                 output_location_name="UNKNOWN",
-                product_name=(
-                    None
-                    if product is None
-                    else product.name
-                    if isinstance(product, TypeRecord)
-                    else product.name.en
-                ),
+                product_name=(None if product is None else product.name),
                 effective_status=effective_status,
                 remaining_seconds=remaining,
             )

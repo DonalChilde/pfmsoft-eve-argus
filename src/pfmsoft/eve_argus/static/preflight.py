@@ -4,7 +4,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal
 
-from pfmsoft.eve_argus.static._legacy_source_errors import MISSING_DATASET_ERRORS
 from pfmsoft.eve_argus.static.importer import _source_schemas
 from pfmsoft.eve_argus.static.metadata import (
     SUPPORTED_DATASETS,
@@ -14,7 +13,10 @@ from pfmsoft.eve_argus.static.metadata import (
 )
 from pfmsoft.eve_argus.static.models import SchemaComparison
 from pfmsoft.eve_argus.static.read_snapshot import ArgusSnapshot
-from pfmsoft.eve_argus.static.release_source import ReleaseSource
+from pfmsoft.eve_argus.static.release_source import (
+    ReleaseSource,
+    SourceDatasetNotFoundError,
+)
 
 type ChangelogCoverage = Literal[
     "complete", "unavailable", "incomplete", "candidate-older", "not-checked"
@@ -135,7 +137,7 @@ def _read_changelog(
         )
     try:
         records = tuple(source.records("_schemaChangelog"))
-    except MISSING_DATASET_ERRORS:
+    except SourceDatasetNotFoundError:
         return (
             "unavailable",
             "Official schema changelog is unavailable from this source; "

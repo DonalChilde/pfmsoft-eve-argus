@@ -3,6 +3,7 @@
 import asyncio
 import csv
 import json
+import os
 import re
 import sqlite3
 from collections.abc import Callable
@@ -15,7 +16,6 @@ from pathlib import Path
 from typing import Literal
 from unittest.mock import AsyncMock, Mock
 
-import msgspec
 import pytest
 from pfmsoft.eve_link import EsiError, EsiFailure, EsiResult, EsiSuccess, EveLink
 from typer.testing import CliRunner
@@ -27,11 +27,6 @@ from pfmsoft.eve_argus.dynamic.models import (
 )
 from pfmsoft.eve_argus.esi import fetch
 from pfmsoft.eve_argus.esi.models import GetCorporationsCorporationIdIndustryJobs
-from pfmsoft.eve_argus.eve_sde_msgspec.models import (
-    IndustryActivitiesRecord,
-    Localized,
-    TypesRecord,
-)
 from pfmsoft.eve_argus.reports.corp_industry_jobs import (
     CorporationJobsReport,
     collect_corporation_jobs_report,
@@ -44,7 +39,10 @@ from pfmsoft.eve_argus.reports.corp_industry_jobs_render import (
     render_corporation_jobs_markdown,
 )
 from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings, get_settings
-from pfmsoft.eve_argus.static.derived_market_groups import DerivedMarketGroup
+from pfmsoft.eve_argus.static import (
+    IndustryActivityRecord,
+    TypeRecord,
+)
 
 RELEASE = "20260101T000000Z"
 
@@ -169,14 +167,14 @@ def test_empty_snapshot_still_resolves_the_corporation(
 
 
 @pytest.fixture
-def type_record() -> TypesRecord:
+def type_record() -> TypeRecord:
     """Return an unpublished type with a blueprint market group."""
-    return TypesRecord(
-        typeID=81072,
-        name=Localized(en="Blueprint | test\nname"),
-        marketGroupID=10,
-        groupID=1,
-        portionSize=1,
+    return TypeRecord(
+        type_id=81072,
+        name="Blueprint | test\nname",
+        market_group_id=10,
+        group_id=1,
+        portion_size=1,
         published=False,
     )
 
@@ -207,23 +205,17 @@ def names_fetch(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
 
 
 def collect(
-    jobs: CorporationIndustryJobsDataset, type_record: TypesRecord
+    jobs: CorporationIndustryJobsDataset, type_record: TypeRecord
 ) -> CorporationJobsReport:
     """Collect with deterministic static data and report time."""
     return asyncio.run(
         collect_corporation_jobs_report(
             jobs=jobs,
-            types={type_record.typeID: type_record},
-            market_groups={
-                10: DerivedMarketGroup(
-                    path_ids=(1, 10),
-                    path_names=("Blueprints", "Components"),
-                    type_ids=(),
-                )
-            },
+            types={type_record.type_id: type_record},
+            market_groups={10: ((1, 10), ("Blueprints", "Components"))},
             industry_activities={
-                4: IndustryActivitiesRecord(
-                    activityID=4,
+                4: IndustryActivityRecord(
+                    activity_id=4,
                     description="",
                     name="Material efficiency research",
                 )
@@ -237,7 +229,7 @@ def collect(
 
 def test_collect_preserves_source_and_enriches_once(
     jobs: CorporationIndustryJobsDataset,
-    type_record: TypesRecord,
+    type_record: TypeRecord,
     names_fetch: AsyncMock,
 ) -> None:
     """All source fields survive alongside static names and unresolved locations."""
@@ -247,8 +239,8 @@ def test_collect_preserves_source_and_enriches_once(
         assert getattr(row, field.name) == getattr(
             next(iter(jobs.records.values())), field.name
         )
-    assert row.blueprint_name == type_record.name.en
-    assert row.product_name == type_record.name.en
+    assert row.blueprint_name == type_record.name
+    assert row.product_name == type_record.name
     assert row.activity_name == "Material efficiency research"
     assert row.blueprint_market_path == ("Blueprints", "Components")
     assert row.blueprint_market_group_id == 10
@@ -276,7 +268,7 @@ def test_collect_preserves_source_and_enriches_once(
 )
 def test_status_boundary_preserves_raw_status(
     jobs: CorporationIndustryJobsDataset,
-    type_record: TypesRecord,
+    type_record: TypeRecord,
     names_fetch: AsyncMock,
     status: str,
     expected: str,
@@ -295,7 +287,7 @@ def test_status_boundary_preserves_raw_status(
 
 def test_active_remaining_and_null_fields(
     jobs: CorporationIndustryJobsDataset,
-    type_record: TypesRecord,
+    type_record: TypeRecord,
     names_fetch: AsyncMock,
 ) -> None:
     """Active countdowns and absent optional names are represented explicitly."""
@@ -309,7 +301,7 @@ def test_active_remaining_and_null_fields(
     )
     row = collect(
         replace(jobs, records={job.job_id: job}),
-        msgspec.structs.replace(type_record, marketGroupID=msgspec.UNSET),
+        replace(type_record, market_group_id=None),
     ).jobs[0]
     assert row.remaining_seconds == 3661
     assert row.product_name is None
@@ -322,7 +314,7 @@ def test_active_remaining_and_null_fields(
 )
 def test_lookup_errors_are_explicit(
     jobs: CorporationIndustryJobsDataset,
-    type_record: TypesRecord,
+    type_record: TypeRecord,
     names_fetch: AsyncMock,
     problem: Literal["failed", "empty", "missing", "category", "malformed"],
 ) -> None:
@@ -349,7 +341,7 @@ def test_lookup_errors_are_explicit(
 
 def test_missing_public_location_is_unknown_with_warning(
     jobs: CorporationIndustryJobsDataset,
-    type_record: TypesRecord,
+    type_record: TypeRecord,
     names_fetch: AsyncMock,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -364,7 +356,7 @@ def test_missing_public_location_is_unknown_with_warning(
 @pytest.mark.parametrize("problem", ["type", "activity", "market_group"])
 def test_missing_static_data_is_explicit(
     jobs: CorporationIndustryJobsDataset,
-    type_record: TypesRecord,
+    type_record: TypeRecord,
     names_fetch: AsyncMock,
     problem: Literal["type", "activity", "market_group"],
 ) -> None:
@@ -376,14 +368,14 @@ def test_missing_static_data_is_explicit(
         case "activity":
             job = replace(job, activity_id=999)
         case "market_group":
-            type_record = msgspec.structs.replace(type_record, marketGroupID=999)
+            type_record = replace(type_record, market_group_id=999)
     with pytest.raises(ValueError, match="999"):
         collect(replace(jobs, records={job.job_id: job}), type_record)
 
 
 def test_renderers_preserve_records_precision_and_metadata(
     jobs: CorporationIndustryJobsDataset,
-    type_record: TypesRecord,
+    type_record: TypeRecord,
     names_fetch: AsyncMock,
 ) -> None:
     """Formats share the source records; CSV quotes cells and JSON preserves nulls."""
@@ -393,7 +385,7 @@ def test_renderers_preserve_records_precision_and_metadata(
     assert parsed["jobs"][0]["licensed_runs"] is None
     assert parsed["jobs"][0]["blueprint_market_path"] == ["Blueprints", "Components"]
     rows = list(csv.DictReader(StringIO(render_corporation_jobs_csv(report))))
-    assert rows[0]["blueprint_name"] == type_record.name.en
+    assert rows[0]["blueprint_name"] == type_record.name
     assert parsed["static_release_id"] == rows[0]["static_release_id"] == RELEASE
     assert rows[0]["cost"] == "12.34"
     assert rows[0]["expires_at"] == report.expires_at
@@ -416,7 +408,7 @@ def test_renderers_preserve_records_precision_and_metadata(
 
 def test_empty_snapshot_renders_all_formats(
     jobs: CorporationIndustryJobsDataset,
-    type_record: TypesRecord,
+    type_record: TypeRecord,
     names_fetch: AsyncMock,
 ) -> None:
     """Empty reports remain meaningful and CSV retains fixed headers."""
@@ -430,7 +422,7 @@ def test_empty_snapshot_renders_all_formats(
 
 def test_summary_counts_status_sorting_and_duplicate_names(
     jobs: CorporationIndustryJobsDataset,
-    type_record: TypesRecord,
+    type_record: TypeRecord,
     names_fetch: AsyncMock,
 ) -> None:
     """Summaries use installer IDs; completed jobs do not inflate current totals."""
@@ -487,7 +479,7 @@ def test_summary_counts_status_sorting_and_duplicate_names(
 
 def test_markdown_tables_have_separate_aligned_lines(
     jobs: CorporationIndustryJobsDataset,
-    type_record: TypesRecord,
+    type_record: TypeRecord,
     names_fetch: AsyncMock,
 ) -> None:
     """Headers, separators, and data rows must form actual Markdown tables."""
@@ -525,7 +517,7 @@ def test_markdown_tables_have_separate_aligned_lines(
 )
 def test_active_markdown_countdown(
     jobs: CorporationIndustryJobsDataset,
-    type_record: TypesRecord,
+    type_record: TypeRecord,
     names_fetch: AsyncMock,
     end_date: str,
     expected: str,
@@ -548,7 +540,7 @@ def test_active_markdown_countdown(
 )
 def test_freshness_uses_argus_expiry_first(
     jobs: CorporationIndustryJobsDataset,
-    type_record: TypesRecord,
+    type_record: TypeRecord,
     names_fetch: AsyncMock,
     expires: str | None,
     argus: str | None,
@@ -578,7 +570,7 @@ def test_freshness_uses_argus_expiry_first(
 )
 def test_summary_activity_categories(
     jobs: CorporationIndustryJobsDataset,
-    type_record: TypesRecord,
+    type_record: TypeRecord,
     names_fetch: AsyncMock,
     activity: int,
     category: str,
@@ -594,7 +586,7 @@ def test_summary_activity_categories(
 
 def test_decimal_precision_and_render_purity(
     jobs: CorporationIndustryJobsDataset,
-    type_record: TypesRecord,
+    type_record: TypeRecord,
     names_fetch: AsyncMock,
 ) -> None:
     """Rendering large precise costs is lossless and does not mutate collected data."""
@@ -615,7 +607,7 @@ def test_decimal_precision_and_render_purity(
 @pytest.mark.parametrize("field", ["corporation_id", "response_metadata_id"])
 def test_rejects_rows_from_other_snapshots(
     jobs: CorporationIndustryJobsDataset,
-    type_record: TypesRecord,
+    type_record: TypeRecord,
     names_fetch: AsyncMock,
     field: str,
 ) -> None:
@@ -629,7 +621,7 @@ def test_rejects_rows_from_other_snapshots(
 @pytest.mark.parametrize("field", ["facility_id", "location_id"])
 def test_private_structure_location_names_are_unknown(
     jobs: CorporationIndustryJobsDataset,
-    type_record: TypesRecord,
+    type_record: TypeRecord,
     names_fetch: AsyncMock,
     field: str,
 ) -> None:
@@ -642,7 +634,7 @@ def test_private_structure_location_names_are_unknown(
 
 def test_wrong_location_category_is_not_treated_as_a_name(
     jobs: CorporationIndustryJobsDataset,
-    type_record: TypesRecord,
+    type_record: TypeRecord,
     names_fetch: AsyncMock,
 ) -> None:
     """A successful lookup for an unrelated namespace is an explicit error."""
@@ -651,9 +643,9 @@ def test_wrong_location_category_is_not_treated_as_a_name(
         collect(jobs, type_record)
 
 
-def test_argus_corporation_jobs_match_legacy_without_write_lock(
+def test_corporation_jobs_use_native_release_records(
     jobs: CorporationIndustryJobsDataset,
-    type_record: TypesRecord,
+    type_record: TypeRecord,
     names_fetch: AsyncMock,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -669,11 +661,11 @@ def test_argus_corporation_jobs_match_legacy_without_write_lock(
     from pfmsoft.eve_argus.dynamic import util, write
     from pfmsoft.eve_argus.static import (
         IndustryActivityRecord,
+        ReleaseSource,
         TypeRecord,
         import_release,
     )
     from pfmsoft.eve_argus.static.metadata import supported_schemas
-    from pfmsoft.eve_argus.static.source import SdeReleaseSource
 
     job = replace(next(iter(jobs.records.values())), product_type_id=81073)
     dynamic_path = tmp_path / "dynamic.sqlite"
@@ -690,12 +682,22 @@ def test_argus_corporation_jobs_match_legacy_without_write_lock(
                 }
             ),
         )
-    product = msgspec.structs.replace(
-        type_record, typeID=81073, name=Localized(en="Product")
-    )
-    types = [msgspec.to_builtins(item) for item in (type_record, product)]
+    product = replace(type_record, type_id=81073, name="Product")
+    types: list[dict[str, object]] = [
+        {
+            "typeID": record.type_id,
+            "groupID": record.group_id,
+            "name": {"en": record.name},
+            "marketGroupID": record.market_group_id,
+            "portionSize": record.portion_size,
+            "published": record.published,
+        }
+        for record in (type_record, product)
+    ]
     for row in types:
-        row["name"]["de"] = f"DE {row['name']['en']}"
+        name = row["name"]
+        assert isinstance(name, dict)
+        name["de"] = f"DE {name['en']}"
     groups: list[dict[str, object]] = [
         {
             "marketGroupID": 1,
@@ -728,7 +730,7 @@ def test_argus_corporation_jobs_match_legacy_without_write_lock(
     settings.language = "en"
     clock = Instant.parse_iso("2026-10-18T00:00:00Z")
     prepared = operation.prepare_corporation_jobs(
-        settings, corporation_id=jobs.corporation_id, argus_static=False
+        settings, corporation_id=jobs.corporation_id
     )
     assert prepared.market_groups == {
         1: ((1,), ("Blueprints",)),
@@ -743,7 +745,7 @@ def test_argus_corporation_jobs_match_legacy_without_write_lock(
             prepared, esi_link=Mock(spec=EveLink), generated_at=clock
         )
     )
-    source = Mock(spec=SdeReleaseSource)
+    source = Mock(spec=ReleaseSource)
     source.release_id = "argus-release"
     source.build_number = 1
     source.tenant = "tranquility"
@@ -779,7 +781,9 @@ settings.application_directory = Path(sys.argv[1])
 settings.argus_dynamic_database = Path(sys.argv[2])
 settings.eve_link_settings = get_settings(settings.application_directory).eve_link_settings
 get_type_hints(PreparedCorporationJobs)
-prepared = prepare_corporation_jobs(settings, corporation_id=int(sys.argv[3]), argus_static=True)
+prepared = prepare_corporation_jobs(
+    settings, corporation_id=int(sys.argv[3])
+)
 assert prepared.static_release_id == "argus-release"
 assert prepared.industry_activities[4].name == "ME research"
 """,
@@ -787,8 +791,6 @@ assert prepared.industry_activities[4].name == "ME research"
         str(dynamic_path),
         str(jobs.corporation_id),
     )
-    legacy_open = Mock(side_effect=AssertionError("Legacy source must not be opened"))
-    monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", legacy_open)
 
     def preflight(_response: object) -> None:
         with closing(sqlite3.connect(dynamic_path, timeout=0)) as writer:
@@ -835,14 +837,13 @@ assert prepared.industry_activities[4].name == "ME research"
     assert payload["jobs"][0]["blueprint_market_path"] == ["Baupläne", "Komponenten"]
     assert names_fetch.await_args is not None
     assert names_fetch.await_args.kwargs["language"] == "de"
-    legacy_open.assert_not_called()
     assert names_fetch.await_count == 3
 
 
 def test_missing_argus_jobs_fails_before_network(
     names_fetch: AsyncMock, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """A missing Argus catalog must not open the legacy snapshot or ESI."""
+    """A missing static catalog fails before initializing ESI."""
     from pfmsoft.eve_argus.cli import app
     from pfmsoft.eve_argus.cli.reports import corporation_jobs as command
     from pfmsoft.eve_argus.dynamic import util
@@ -850,8 +851,6 @@ def test_missing_argus_jobs_fails_before_network(
     settings = get_settings(tmp_path)
     with closing(sqlite3.connect(settings.argus_dynamic_database)) as connection:
         connection.executescript(util.load_table_definitions())
-    legacy = Mock(side_effect=AssertionError("Legacy source must not be opened"))
-    monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", legacy)
     resources = Mock()
     monkeypatch.setattr(command, "EveArgusResources", resources)
     output = tmp_path / "missing-jobs"
@@ -864,7 +863,6 @@ def test_missing_argus_jobs_fails_before_network(
             "98000001",
             "--to",
             str(output),
-            "--argus-static",
             "--quiet",
         ],
         obj={SETTINGS_KEY: settings},
@@ -873,14 +871,13 @@ def test_missing_argus_jobs_fails_before_network(
     assert "Static catalog" in result.output
     assert not output.exists()
     resources.assert_not_called()
-    legacy.assert_not_called()
     names_fetch.assert_not_awaited()
 
 
 @pytest.mark.parametrize("empty", [False, True])
 def test_cli_end_to_end_with_real_collection_and_renderers(
     jobs: CorporationIndustryJobsDataset,
-    type_record: TypesRecord,
+    type_record: TypeRecord,
     names_fetch: AsyncMock,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -932,7 +929,19 @@ def test_cli_end_to_end_with_real_collection_and_renderers(
                         },
                     ],
                 ),
-                "types": ("typeID", [msgspec.to_builtins(type_record)]),
+                "types": (
+                    "typeID",
+                    [
+                        {
+                            "typeID": type_record.type_id,
+                            "groupID": type_record.group_id,
+                            "name": {"en": type_record.name},
+                            "marketGroupID": type_record.market_group_id,
+                            "portionSize": type_record.portion_size,
+                            "published": type_record.published,
+                        }
+                    ],
+                ),
                 "industryActivities": (
                     "activityID",
                     [{"activityID": 4, "description": "", "name": "ME research"}],
@@ -951,6 +960,7 @@ def test_cli_end_to_end_with_real_collection_and_renderers(
         settings.argus_dynamic_database = dynamic_path
         settings.eve_link_settings = get_settings(tmp_path).eve_link_settings
         settings.compatibility_date = None
+        settings.language = "en"
         name_responses = names_fetch.return_value
 
         async def lookup_without_static_lock(
@@ -962,7 +972,7 @@ def test_cli_end_to_end_with_real_collection_and_renderers(
             return name_responses
 
         names_fetch.side_effect = lookup_without_static_lock
-        args = ["reports", "corporation-jobs", "--legacy-static", "--to", str(tmp_path)]
+        args = ["reports", "corporation-jobs", "--to", str(tmp_path)]
         result = CliRunner().invoke(
             app,
             args,
@@ -971,47 +981,21 @@ def test_cli_end_to_end_with_real_collection_and_renderers(
         assert result.exit_code == 0, result.output
         report_paths = list(tmp_path.glob("corporation-jobs-*"))
         contents = {path: path.read_text() for path in report_paths}
-        with connection:
-            connection.execute(
-                "UPDATE sde_market_groups_state SET release_id = 'stale'"
-            )
-        stale = CliRunner().invoke(
-            app, [*args, "--overwrite", "--quiet"], obj={SETTINGS_KEY: settings}
-        )
-        assert stale.exit_code == 1
-        assert "Derived market groups are for release stale" in stale.stderr
-        assert names_fetch.await_count == 1
-        assert {path: path.read_text() for path in report_paths} == contents
-        with connection:
-            connection.execute(
-                "UPDATE sde_market_groups_state SET release_id = ?", (RELEASE,)
-            )
+        static_path.chmod(os.stat(static_path).st_mode | 0o200)
         with (
             closing(sqlite3.connect(static_path)) as static,
             static,
         ):
             static.execute(
-                """
-                UPDATE records_int SET record_json = ?
-                WHERE record_key = 4
-                  AND content_id = (
-                      SELECT content_id FROM release_datasets
-                      WHERE release_id = ? AND dataset_name = 'industryActivities'
-                  )
-                """,
-                (
-                    msgspec.json.encode(
-                        {"activityID": 4, "name": 9, "description": ""}
-                    ),
-                    RELEASE,
-                ),
+                "DELETE FROM type_translations WHERE type_id = ? AND language = 'en'",
+                (type_record.type_id,),
             )
         invalid = CliRunner().invoke(
             app, [*args, "--overwrite", "--quiet"], obj={SETTINGS_KEY: settings}
         )
         assert invalid.exit_code == 1
         assert (
-            f"Cannot validate industryActivities for release {RELEASE}"
+            f"Missing static name translation for type_id {type_record.type_id}"
             in invalid.stderr
         )
         assert names_fetch.await_count == 1

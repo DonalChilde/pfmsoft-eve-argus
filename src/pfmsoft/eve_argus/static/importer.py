@@ -11,10 +11,6 @@ from typing import cast
 from uuid import uuid4
 
 from pfmsoft.eve_argus.settings import EveArgusSettings
-from pfmsoft.eve_argus.static._legacy_source_errors import (
-    MISSING_DATASET_ERRORS,
-    LegacySourceError,
-)
 from pfmsoft.eve_argus.static.catalog import (
     ImportedRelease,
     maintenance,
@@ -43,7 +39,6 @@ logger = logging.getLogger(__name__)
 _SOURCE_ERRORS = (
     OSError,
     sqlite3.Error,
-    LegacySourceError,
     ValueError,
     TypeError,
     LookupError,
@@ -617,7 +612,7 @@ def _source_schemas(
     for dataset in datasets:
         try:
             schemas[dataset] = source.schema(dataset)
-        except MISSING_DATASET_ERRORS:
+        except SourceDatasetNotFoundError:
             continue
     return schemas
 
@@ -689,7 +684,7 @@ def import_release(
                     f"changed={comparison.changed}, missing={comparison.missing}. "
                     f"Eve Argus supports release {SUPPORTED_SDE_RELEASE_ID} "
                     f"(build {SUPPORTED_SDE_BUILD_NUMBER}); update Eve Argus to "
-                    "support this source or choose a compatible Eve-SD release. "
+                    "support this source or choose a compatible SDE release. "
                     "The active generation, if any, remains selected."
                 )
             schema_fields = _validated_schema_fields(schemas)
@@ -779,7 +774,6 @@ def import_release(
         except (
             OSError,
             sqlite3.Error,
-            LegacySourceError,
             ValueError,
             TypeError,
             KeyError,

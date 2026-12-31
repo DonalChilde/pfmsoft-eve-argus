@@ -163,7 +163,6 @@ def collect_regional_price_summaries(
     filter_factor: Decimal = FILTER_FACTOR_DEFAULT,
     generated_at: Instant | None = None,
     on_event: Callable[[PriceSummaryEvent], None] | None = None,
-    argus_static: bool = True,
 ) -> tuple[PriceSummariesReport, ...]:
     """Collect selected prices without refreshing data or writing report files.
 
@@ -172,11 +171,8 @@ def collect_regional_price_summaries(
     selection order. Each region uses its latest stored orders and is read
     once. The caller may supply a timestamp for freshness checks.
 
-    Opens and closes a read-only order connection and a static snapshot. The
-    legacy snapshot holds the dynamic database's static lifecycle write lock
-    during collection and synchronous callbacks. With ``argus_static=True``,
-    the active Argus generation is pinned without that lock or any Eve-SD
-    fallback. A prepared event lists every source before order books or static
+    Opens and closes a read-only order connection and a static snapshot. A
+    prepared event lists every source before order books or static
     type data are loaded. Callback errors propagate.
 
     Raises:
@@ -195,27 +191,12 @@ def collect_regional_price_summaries(
         dynamic = stack.enter_context(
             db_connection_manager(settings.argus_dynamic_database, read_only=True)
         )
-        if argus_static:
-            argus = stack.enter_context(open_static_snapshot(settings))
-            legacy = None
-            regions = {key: record.name for key, record in argus.regions().items()}
-            systems = {
-                key: (record.region_id, record.name)
-                for key, record in argus.solar_systems().items()
-            }
-            release_id = argus.release_id
-        else:
-            from pfmsoft.eve_argus.application._legacy_regions import (
-                legacy_region_names,
-                legacy_solar_system_scopes,
-            )
-            from pfmsoft.eve_argus.static.snapshot import open_snapshot
-
-            legacy = stack.enter_context(open_snapshot(settings))
-            argus = None
-            regions = legacy_region_names(legacy)
-            systems = legacy_solar_system_scopes(legacy)
-            release_id = legacy.release_id
+        argus = stack.enter_context(open_static_snapshot(settings))
+        regions = {key: record.name for key, record in argus.regions().items()}
+        systems = {
+            key: (record.region_id, record.name)
+            for key, record in argus.solar_systems().items()
+        }
         scopes = _resolve_scopes(
             region_ids=region_ids,
             system_ids=system_ids,
@@ -256,22 +237,15 @@ def collect_regional_price_summaries(
         )
         if on_event is not None:
             on_event(PriceSummariesPrepared(sources=sources))
-        if argus is not None:
-            types = argus.types(published=None)
-            group_ids = {
-                record.market_group_id
-                for record in types.values()
-                if record.market_group_id is not None
-            }
-            market_groups = (
-                argus.market_group_paths(group_ids=group_ids) if group_ids else {}
-            )
-        else:
-            from pfmsoft.eve_argus.application._legacy_types import legacy_types
-
-            assert legacy is not None
-            types = legacy_types(legacy)
-            market_groups = legacy.market_group_paths()
+        types = argus.types(published=None)
+        group_ids = {
+            record.market_group_id
+            for record in types.values()
+            if record.market_group_id is not None
+        }
+        market_groups = (
+            argus.market_group_paths(group_ids=group_ids) if group_ids else {}
+        )
         reports: list[PriceSummariesReport] = []
         for region_id in region_scope_ids:
             response = responses_by_region[region_id][0]
@@ -294,7 +268,7 @@ def collect_regional_price_summaries(
                     system_name=source.scope.system_name,
                     types=types,
                     market_groups=market_groups,
-                    static_release_id=release_id,
+                    static_release_id=argus.release_id,
                     generated_at=timestamp,
                     filter_factor=filter_factor,
                 )

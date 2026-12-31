@@ -3,10 +3,11 @@
 import asyncio
 import csv
 import json
+import os
 import re
 import sqlite3
-from collections.abc import Callable
-from contextlib import closing, nullcontext
+from collections.abc import Callable, Iterable
+from contextlib import closing
 from dataclasses import asdict, dataclass, fields, replace
 from datetime import UTC, datetime
 from io import StringIO
@@ -14,7 +15,6 @@ from pathlib import Path
 from typing import Literal
 from unittest.mock import AsyncMock, Mock
 
-import msgspec
 import pytest
 from pfmsoft.eve_link import EsiError, EsiFailure, EsiResult, EsiSuccess, EveLink
 from typer.testing import CliRunner
@@ -25,7 +25,6 @@ from pfmsoft.eve_argus.dynamic.models import (
     CorporationBlueprintsDataset,
 )
 from pfmsoft.eve_argus.esi import fetch
-from pfmsoft.eve_argus.eve_sde_msgspec.models import Localized, TypesRecord
 from pfmsoft.eve_argus.reports.corp_blueprints import (
     CorporationBlueprintsReport,
     classify_blueprint_quantity,
@@ -38,7 +37,7 @@ from pfmsoft.eve_argus.reports.corp_blueprints_render import (
     render_missing_bpo_csv,
     render_owned_blueprints_csv,
 )
-from pfmsoft.eve_argus.static.derived_market_groups import DerivedMarketGroup
+from pfmsoft.eve_argus.static import MarketGroupPath, TypeRecord
 
 RELEASE = "20260101T000000Z"
 
@@ -48,9 +47,33 @@ class Inputs:
     """In-memory source data and mocked ESI names for repeatable reports."""
 
     blueprints: CorporationBlueprintsDataset
-    types: dict[int, TypesRecord]
-    groups: dict[int, DerivedMarketGroup]
+    types: dict[int, TypeRecord]
+    groups: dict[int, MarketGroupPath]
     names: AsyncMock
+
+
+def _static_type_rows(records: Iterable[TypeRecord]) -> list[dict[str, object]]:
+    """Convert native type records to the source schema used by release imports."""
+    return [
+        {
+            "typeID": record.type_id,
+            "groupID": record.group_id,
+            "name": {"en": record.name},
+            **(
+                {"marketGroupID": record.market_group_id}
+                if record.market_group_id is not None
+                else {}
+            ),
+            **(
+                {"basePrice": record.base_price}
+                if record.base_price is not None
+                else {}
+            ),
+            "portionSize": record.portion_size,
+            "published": record.published,
+        }
+        for record in records
+    ]
 
 
 @pytest.fixture
@@ -89,20 +112,16 @@ def inputs(monkeypatch: pytest.MonkeyPatch) -> Inputs:
             blueprint, item_id=blueprint.item_id + 3, type_id=102, location_id=2004
         ),
     ]
-    type_record = TypesRecord(
-        typeID=100,
-        name=Localized(en="Blueprint | A\nname"),
-        marketGroupID=20,
-        basePrice=123.45,
-        groupID=1,
-        portionSize=1,
+    type_record = TypeRecord(
+        type_id=100,
+        name="Blueprint | A\nname",
+        market_group_id=20,
+        base_price=123.45,
+        group_id=1,
+        portion_size=1,
         published=True,
     )
-    group = DerivedMarketGroup(
-        path_ids=(2,),
-        path_names=("Blueprints",),
-        type_ids=(),
-    )
+    root: MarketGroupPath = ((2,), ("Blueprints",))
     response = EsiResult(
         input_index=0,
         request={},
@@ -130,31 +149,24 @@ def inputs(monkeypatch: pytest.MonkeyPatch) -> Inputs:
         ),
         types={
             100: type_record,
-            101: msgspec.structs.replace(
+            101: replace(
                 type_record,
-                typeID=101,
-                name=Localized(en="Copy only"),
-                basePrice=msgspec.UNSET,
+                type_id=101,
+                name="Copy only",
+                base_price=None,
             ),
-            102: msgspec.structs.replace(
+            102: replace(
                 type_record,
-                typeID=102,
-                name=Localized(en="Unpublished"),
+                type_id=102,
+                name="Unpublished",
                 published=False,
-                marketGroupID=msgspec.UNSET,
+                market_group_id=None,
             ),
-            103: msgspec.structs.replace(
-                type_record, typeID=103, name=Localized(en="Missing")
-            ),
+            103: replace(type_record, type_id=103, name="Missing"),
         },
         groups={
-            2: group,
-            20: replace(
-                group,
-                path_ids=(2, 20),
-                path_names=("Blueprints", "Components"),
-                type_ids=(100, 101, 103),
-            ),
+            2: root,
+            20: ((2, 20), ("Blueprints", "Components")),
         },
         names=names,
     )
@@ -233,10 +245,7 @@ def test_native_blueprint_paths_reject_invalid_root_before_network(
     inputs: Inputs, root: tuple[tuple[int, ...], tuple[str, ...]]
 ) -> None:
     """Malformed native blueprint roots cannot define the comparison universe."""
-    groups = {
-        group_id: (group.path_ids, group.path_names)
-        for group_id, group in inputs.groups.items()
-    }
+    groups = inputs.groups.copy()
     groups[2] = root
     with pytest.raises(ValueError, match="blueprint market group root"):
         asyncio.run(
@@ -275,7 +284,7 @@ def test_station_candidate_boundaries(inputs: Inputs, location: int) -> None:
 
 def test_mismatched_static_key_is_explicit(inputs: Inputs) -> None:
     """Incorrect type keys cannot create a false comparison universe."""
-    inputs.types[100] = msgspec.structs.replace(inputs.types[100], typeID=999)
+    inputs.types[100] = replace(inputs.types[100], type_id=999)
     with pytest.raises(ValueError, match="key 100"):
         collect(inputs)
     inputs.names.assert_not_awaited()
@@ -291,10 +300,8 @@ def test_empty_inventory_has_full_missing_set(inputs: Inputs) -> None:
 
 def test_unset_publication_and_zero_base_price(inputs: Inputs) -> None:
     """Unspecified publication is not eligible; zero is a known base price."""
-    inputs.types[101] = msgspec.structs.replace(
-        inputs.types[101], published=msgspec.UNSET
-    )
-    inputs.types[103] = msgspec.structs.replace(inputs.types[103], basePrice=0)
+    inputs.types[101] = replace(inputs.types[101], published=None)
+    inputs.types[103] = replace(inputs.types[103], base_price=0)
     report = collect(inputs)
     assert report.inventory[2].published is False
     assert [(row.type_id, row.base_price) for row in report.missing_bpos] == [(103, 0)]
@@ -326,9 +333,7 @@ def test_invalid_source_fails_before_network(
         case "type":
             row = replace(row, type_id=999)
         case "group":
-            inputs.types[100] = msgspec.structs.replace(
-                inputs.types[100], marketGroupID=999
-            )
+            inputs.types[100] = replace(inputs.types[100], market_group_id=999)
         case "root":
             inputs.groups.pop(2)
         case "corporation":
@@ -560,7 +565,7 @@ def test_root_cli_four_files_and_latest_snapshot(
                 ),
                 "types": (
                     "typeID",
-                    [msgspec.to_builtins(record) for record in inputs.types.values()],
+                    _static_type_rows(inputs.types.values()),
                 ),
             },
         )
@@ -577,6 +582,7 @@ def test_root_cli_four_files_and_latest_snapshot(
         settings.corporation_id = None
         settings.character_id = None
         settings.credential_name = None
+        settings.language = "en"
         name_responses = inputs.names.return_value
 
         async def lookup_without_static_lock(
@@ -591,7 +597,6 @@ def test_root_cli_four_files_and_latest_snapshot(
         args = [
             "reports",
             "corporation-blueprints",
-            "--legacy-static",
             "--corporation-id",
             "98000001",
             "--to",
@@ -626,43 +631,22 @@ def test_root_cli_four_files_and_latest_snapshot(
         assert quiet.exit_code == 0, quiet.output
         assert "Wrote" not in quiet.output
         contents = {path: path.read_text() for path in paths.values()}
-        with connection:
-            connection.execute(
-                "UPDATE sde_market_groups_state SET release_id = 'stale'"
-            )
-        stale = CliRunner().invoke(
-            app, [*args, "--overwrite", "--quiet"], obj={SETTINGS_KEY: settings}
-        )
-        assert stale.exit_code == 1
-        assert "Derived market groups are for release stale" in stale.stderr
-        assert inputs.names.await_count == 2
-        assert {path: path.read_text() for path in paths.values()} == contents
-        with connection:
-            connection.execute(
-                "UPDATE sde_market_groups_state SET release_id = ?", (RELEASE,)
-            )
-        incompatible = msgspec.to_builtins(inputs.types[100])
-        incompatible["groupID"] = "incompatible"
+        static_path.chmod(os.stat(static_path).st_mode | 0o200)
         with (
             closing(sqlite3.connect(static_path)) as static,
             static,
         ):
             static.execute(
                 """
-                UPDATE records_int SET record_json = ?
-                WHERE record_key = 100
-                  AND content_id = (
-                      SELECT content_id FROM release_datasets
-                      WHERE release_id = ? AND dataset_name = 'types'
-                  )
+                DELETE FROM type_translations
+                WHERE type_id = 100 AND language = 'en'
                 """,
-                (msgspec.json.encode(incompatible), RELEASE),
             )
         invalid = CliRunner().invoke(
             app, [*args, "--overwrite", "--quiet"], obj={SETTINGS_KEY: settings}
         )
         assert invalid.exit_code == 1
-        assert f"Cannot validate types for release {RELEASE}" in invalid.stderr
+        assert "Missing static name translation for type_id 100" in invalid.stderr
         assert inputs.names.await_count == 2
         assert {path: path.read_text() for path in paths.values()} == contents
 
@@ -683,19 +667,24 @@ def test_blueprint_application_prepares_and_collects(
         expires_at=inputs.blueprints.expires_at,
         argus_expires_at=inputs.blueprints.argus_expires_at,
     )
-    snapshot = Mock()
-    snapshot.release_id = RELEASE
-    snapshot.records.return_value = list(inputs.types.items())
-    snapshot.market_groups.return_value = inputs.groups
-    snapshot.market_group_paths.return_value = {
-        group_id: (group.path_ids, group.path_names)
-        for group_id, group in inputs.groups.items()
-    }
-    manager = Mock()
-    manager.__enter__ = Mock(return_value=snapshot)
-    manager.__exit__ = Mock(return_value=False)
+    snapshot = Mock(
+        release_id=RELEASE,
+        types=Mock(return_value=inputs.types),
+        market_group_paths=Mock(return_value=inputs.groups),
+    )
+    static_manager = Mock()
+    static_manager.__enter__ = Mock(return_value=snapshot)
+    static_manager.__exit__ = Mock(return_value=False)
+    dynamic_manager = Mock()
+    dynamic_manager.__enter__ = Mock(return_value=Mock())
+    dynamic_manager.__exit__ = Mock(return_value=False)
     monkeypatch.setattr(
-        "pfmsoft.eve_argus.static.snapshot.open_snapshot", Mock(return_value=manager)
+        operation, "open_static_snapshot", Mock(return_value=static_manager)
+    )
+    monkeypatch.setattr(
+        operation,
+        "db_connection_manager",
+        Mock(return_value=dynamic_manager),
     )
     monkeypatch.setattr(
         operation.dynamic_read,
@@ -706,22 +695,18 @@ def test_blueprint_application_prepares_and_collects(
     monkeypatch.setattr(operation.dynamic_read, "corporation_blueprints", reader)
     seen: list[CorporationBlueprintsResponse] = []
     prepared = operation.prepare_corporation_blueprints(
-        Mock(spec=EveArgusSettings),
+        Mock(spec=EveArgusSettings, argus_dynamic_database=Path("dynamic.sqlite")),
         corporation_id=response.corporation_id,
         on_selected=seen.append,
-        argus_static=False,
     )
-    assert prepared.market_groups == {
-        group_id: (group.path_ids, group.path_names)
-        for group_id, group in inputs.groups.items()
-    }
+    assert prepared.market_groups == inputs.groups
     assert all(isinstance(record, TypeRecord) for record in prepared.types.values())
     assert prepared.types[100].base_price == 123.45
     assert seen == [response]
     assert (
         reader.call_args.kwargs["response_metadata_id"] == response.response_metadata_id
     )
-    manager.__exit__.assert_called_once()
+    static_manager.__exit__.assert_called_once()
     report = asyncio.run(
         operation.collect_prepared_corporation_blueprints(
             prepared,
@@ -733,7 +718,7 @@ def test_blueprint_application_prepares_and_collects(
     assert report.corporation_id == response.corporation_id
 
 
-def test_argus_blueprints_match_legacy_and_keep_full_comparison_universe(
+def test_blueprints_use_native_generation_and_keep_full_comparison_universe(
     inputs: Inputs,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -742,16 +727,15 @@ def test_argus_blueprints_match_legacy_and_keep_full_comparison_universe(
     ],
     run_without_legacy_static: Callable[..., None],
 ) -> None:
-    """Keep missing originals, base prices, and provenance without Eve-SD."""
+    """Keep missing originals, base prices, and provenance in native reports."""
     from pfmsoft.eve_argus.application import corporation_blueprints as operation
     from pfmsoft.eve_argus.cli import app
     from pfmsoft.eve_argus.cli.reports import corporation_blueprints as command
     from pfmsoft.eve_argus.dynamic import util, write
     from pfmsoft.eve_argus.esi.models import GetCorporationsCorporationIdBlueprints
     from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings, get_settings
-    from pfmsoft.eve_argus.static import import_release
+    from pfmsoft.eve_argus.static import ReleaseSource, import_release
     from pfmsoft.eve_argus.static.metadata import supported_schemas
-    from pfmsoft.eve_argus.static.source import SdeReleaseSource
 
     dynamic_path = tmp_path / "dynamic.sqlite"
     with closing(sqlite3.connect(dynamic_path)) as connection:
@@ -782,9 +766,11 @@ def test_argus_blueprints_match_legacy_and_keep_full_comparison_universe(
             "hasTypes": True,
         },
     ]
-    types = [msgspec.to_builtins(record) for record in inputs.types.values()]
+    types = _static_type_rows(inputs.types.values())
     for row in types:
-        row["name"]["de"] = f"DE {row['name']['en']}"
+        name = row["name"]
+        assert isinstance(name, dict)
+        name["de"] = f"DE {name['en']}"
     make_report_sde(
         dynamic_path,
         {"marketGroups": ("marketGroupID", groups), "types": ("typeID", types)},
@@ -796,7 +782,7 @@ def test_argus_blueprints_match_legacy_and_keep_full_comparison_universe(
     settings.language = "en"
     settings.corporation_id = None
     prepared = operation.prepare_corporation_blueprints(
-        settings, corporation_id=98000001, argus_static=False
+        settings, corporation_id=inputs.blueprints.corporation_id
     )
     clock = Instant.parse_iso("2026-10-18T00:00:00Z")
     legacy_report = asyncio.run(
@@ -804,7 +790,7 @@ def test_argus_blueprints_match_legacy_and_keep_full_comparison_universe(
             prepared, esi_link=Mock(spec=EveLink), generated_at=clock
         )
     )
-    source = Mock(spec=SdeReleaseSource)
+    source = Mock(spec=ReleaseSource)
     source.release_id = "argus-release"
     source.build_number = 1
     source.tenant = "tranquility"
@@ -840,15 +826,15 @@ settings.application_directory = Path(sys.argv[1])
 settings.argus_dynamic_database = Path(sys.argv[2])
 settings.eve_link_settings = get_settings(settings.application_directory).eve_link_settings
 get_type_hints(PreparedCorporationBlueprints)
-prepared = prepare_corporation_blueprints(settings, corporation_id=98000001, argus_static=True)
+prepared = prepare_corporation_blueprints(
+    settings, corporation_id=98000001
+)
 assert prepared.static_release_id == "argus-release"
 assert prepared.market_groups[20] == ((2, 20), ("Blueprints", "Components"))
 """,
         str(tmp_path),
         str(dynamic_path),
     )
-    legacy_open = Mock(side_effect=AssertionError("Legacy source must not be opened"))
-    monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", legacy_open)
 
     def preflight(_response: object) -> None:
         with closing(sqlite3.connect(dynamic_path, timeout=0)) as writer:
@@ -897,13 +883,12 @@ assert prepared.market_groups[20] == ((2, 20), ("Blueprints", "Components"))
     ]
     assert inputs.names.await_args is not None
     assert inputs.names.await_args.kwargs["language"] == "de"
-    legacy_open.assert_not_called()
 
 
 def test_missing_argus_blueprints_fails_before_network(
     inputs: Inputs, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """A missing Argus catalog must not open the legacy snapshot or ESI."""
+    """A missing Argus catalog fails before initializing ESI."""
     from pfmsoft.eve_argus.cli import app
     from pfmsoft.eve_argus.cli.reports import corporation_blueprints as command
     from pfmsoft.eve_argus.dynamic import util
@@ -912,8 +897,6 @@ def test_missing_argus_blueprints_fails_before_network(
     settings = get_settings(tmp_path)
     with closing(sqlite3.connect(settings.argus_dynamic_database)) as connection:
         connection.executescript(util.load_table_definitions())
-    legacy = Mock(side_effect=AssertionError("Legacy source must not be opened"))
-    monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", legacy)
     resources = Mock()
     monkeypatch.setattr(command, "EveArgusResources", resources)
     output = tmp_path / "missing-blueprints"
@@ -926,7 +909,6 @@ def test_missing_argus_blueprints_fails_before_network(
             "98000001",
             "--to",
             str(output),
-            "--argus-static",
             "--quiet",
         ],
         obj={SETTINGS_KEY: settings},
@@ -935,7 +917,6 @@ def test_missing_argus_blueprints_fails_before_network(
     assert "Static catalog" in result.output
     assert not output.exists()
     resources.assert_not_called()
-    legacy.assert_not_called()
     inputs.names.assert_not_awaited()
 
 
@@ -954,10 +935,20 @@ def test_blueprint_application_preflight_precedes_read(
         expires_at=inputs.blueprints.expires_at,
         argus_expires_at=inputs.blueprints.argus_expires_at,
     )
-    snapshot = Mock()
+    dynamic = Mock()
+    dynamic_manager = Mock()
+    dynamic_manager.__enter__ = Mock(return_value=dynamic)
+    dynamic_manager.__exit__ = Mock(return_value=False)
     monkeypatch.setattr(
-        "pfmsoft.eve_argus.static.snapshot.open_snapshot",
-        Mock(return_value=nullcontext(snapshot)),
+        operation,
+        "db_connection_manager",
+        Mock(return_value=dynamic_manager),
+    )
+    static_manager = Mock()
+    static_manager.__enter__ = Mock(return_value=Mock())
+    static_manager.__exit__ = Mock(return_value=False)
+    monkeypatch.setattr(
+        operation, "open_static_snapshot", Mock(return_value=static_manager)
     )
     monkeypatch.setattr(
         operation.dynamic_read,
@@ -975,7 +966,6 @@ def test_blueprint_application_preflight_precedes_read(
             Mock(spec=EveArgusSettings),
             corporation_id=response.corporation_id,
             on_selected=reject,
-            argus_static=False,
         )
     reader.assert_not_called()
     inputs.names.assert_not_awaited()
@@ -1051,11 +1041,23 @@ def test_cli_errors_are_visible_without_partial_success(
     )
     snapshot = Mock()
     snapshot.release_id = RELEASE
-    snapshot.records.return_value = list(inputs.types.items())
-    snapshot.market_groups.return_value = inputs.groups
+    snapshot.types.return_value = inputs.types
+    snapshot.market_group_paths.return_value = inputs.groups
+    static_manager = Mock()
+    static_manager.__enter__ = Mock(return_value=snapshot)
+    static_manager.__exit__ = Mock(return_value=False)
+    dynamic_manager = Mock()
+    dynamic_manager.__enter__ = Mock(return_value=Mock())
+    dynamic_manager.__exit__ = Mock(return_value=False)
     monkeypatch.setattr(
-        "pfmsoft.eve_argus.static.snapshot.open_snapshot",
-        Mock(return_value=nullcontext(snapshot)),
+        operation,
+        "db_connection_manager",
+        Mock(return_value=dynamic_manager),
+    )
+    monkeypatch.setattr(
+        operation,
+        "open_static_snapshot",
+        Mock(return_value=static_manager),
     )
     collector = AsyncMock(return_value=report)
     monkeypatch.setattr(command, "collect_prepared_corporation_blueprints", collector)
@@ -1095,7 +1097,6 @@ def test_cli_errors_are_visible_without_partial_success(
         [
             "reports",
             "corporation-blueprints",
-            "--legacy-static",
             "--to",
             str(destination),
             "--quiet",
@@ -1119,7 +1120,7 @@ def test_cli_errors_are_visible_without_partial_success(
 
 def test_nonmarket_published_originals_remain_visible(inputs: Inputs) -> None:
     """Nonmarket published originals remain visible without expanding comparison."""
-    inputs.types[102] = msgspec.structs.replace(inputs.types[102], published=True)
+    inputs.types[102] = replace(inputs.types[102], published=True)
     report = collect(inputs)
     summary = next(row for row in report.owned_bpos if row.type_id == 102)
     assert summary.in_comparison_universe is False

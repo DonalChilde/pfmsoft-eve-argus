@@ -122,6 +122,7 @@ def environment(
     settings.application_directory = tmp_path
     settings.eve_link_settings = get_settings(tmp_path).eve_link_settings
     settings.argus_dynamic_database = dynamic_path
+    settings.language = "en"
     monkeypatch.setattr(
         "pfmsoft.eve_argus.eve_argus.EveArgusResources.__aenter__",
         Mock(side_effect=AssertionError("Export must not initialize ESI resources")),
@@ -131,22 +132,6 @@ def environment(
         dynamic_path=dynamic_path,
         static_path=static_path,
     )
-
-
-def test_legacy_solar_system_scopes_use_pinned_snapshot(
-    environment: Environment,
-) -> None:
-    """Resolve each system's region and English name from the selected release."""
-    from pfmsoft.eve_argus.application._legacy_regions import (
-        legacy_solar_system_scopes,
-    )
-    from pfmsoft.eve_argus.static.snapshot import open_snapshot
-
-    with open_snapshot(environment.settings) as snapshot:
-        systems = legacy_solar_system_scopes(snapshot)
-    assert systems == {
-        hub.system_id: (hub.region_id, hub.system_name) for hub in MARKET_HUBS
-    }
 
 
 def save(
@@ -228,11 +213,6 @@ def invoke_price_summaries(env: Environment, destination: Path, *args: str) -> R
         [
             "reports",
             "price-summaries",
-            *(
-                []
-                if "--argus-static" in args or "--legacy-static" in args
-                else ["--legacy-static"]
-            ),
             "--to",
             str(destination),
             *args,
@@ -247,43 +227,15 @@ def save_all(env: Environment) -> None:
         save(env, hub=hub, received_at=f"2026-10-17T22:07:3{index}.553890662Z")
 
 
-def test_price_summaries_rejects_stale_derived_data(
-    environment: Environment, tmp_path: Path
-) -> None:
-    """Do not generate prices with market paths from another release."""
-    save(environment)
-    with closing(sqlite3.connect(environment.dynamic_path)) as connection:
-        with connection:
-            connection.execute(
-                "UPDATE sde_market_groups_state SET release_id = 'old-release'"
-            )
-    destination = tmp_path / "stale-cache"
-
-    result = invoke_price_summaries(
-        environment,
-        destination,
-        "--region-id",
-        str(MARKET_HUBS[0].region_id),
-        "--quiet",
-    )
-
-    assert result.exit_code == 1
-    assert "old-release" in result.stderr
-    assert "20260101T000000Z" in result.stderr
-    assert "eve-argus static sync" in result.stderr
-    assert not destination.exists()
-
-
 @pytest.fixture
 def argus_environment(environment: Environment) -> Environment:
     """Prepare an isolated Argus generation matching the legacy fixture."""
-    from pfmsoft.eve_argus.static import import_release
+    from pfmsoft.eve_argus.static import ReleaseSource, import_release
     from pfmsoft.eve_argus.static.metadata import supported_schemas
-    from pfmsoft.eve_argus.static.source import SdeReleaseSource
 
     hub = MARKET_HUBS[0]
     save(environment, hub=hub)
-    source = Mock(spec=SdeReleaseSource)
+    source = Mock(spec=ReleaseSource)
     source.release_id = "argus-release"
     source.build_number = 1
     source.tenant = "tranquility"
@@ -373,7 +325,7 @@ settings.application_directory = Path(sys.argv[1])
 settings.argus_dynamic_database = Path(sys.argv[2])
 settings.eve_link_settings = get_settings(settings.application_directory).eve_link_settings
 reports = collect_regional_price_summaries(
-    settings, region_ids=(int(sys.argv[3]),), argus_static=True
+    settings, region_ids=[int(sys.argv[3])]
 )
 assert reports[0].region_name == "Region DE"
 assert reports[0].static_release_id == "argus-release"
@@ -392,8 +344,6 @@ def test_price_summaries_argus_static_reads_localized_generation(
 ) -> None:
     """Produce localized reports without the legacy snapshot or path adapter."""
     hub = MARKET_HUBS[0]
-    legacy = Mock(side_effect=AssertionError("Legacy source must not be opened"))
-    monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", legacy)
     destination = tmp_path / "argus-price"
     result = CliRunner().invoke(
         app,
@@ -421,7 +371,6 @@ def test_price_summaries_argus_static_reads_localized_generation(
         assert mineral["type_name"] == "Mineral DE"
         assert mineral["market_group_name"] == "Mineralien"
         assert mineral["market_path_names"] == ["Mineralien"]
-    legacy.assert_not_called()
 
 
 def test_argus_price_summaries_match_legacy_results(
@@ -444,7 +393,6 @@ def test_argus_price_summaries_match_legacy_results(
         region_ids=(hub.region_id,),
         system_ids=(hub.system_id,),
         generated_at=generated_at,
-        argus_static=False,
     )
     assert collector.call_count
     assert all(
@@ -470,25 +418,32 @@ def test_argus_price_summaries_match_legacy_results(
 
 
 def test_argus_price_missing_catalog_never_falls_back(
-    environment: Environment, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    environment: Environment, tmp_path: Path
 ) -> None:
-    """Report missing Argus data without opening Eve-SD or writing reports."""
+    """Report missing Argus data without fallback or output."""
     save(environment)
-    legacy = Mock(side_effect=AssertionError("Legacy source must not be opened"))
-    monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", legacy)
+    missing_root = tmp_path / "missing-app"
+    settings = Mock(spec=EveArgusSettings)
+    settings.application_directory = missing_root
+    settings.argus_dynamic_database = environment.dynamic_path
+    settings.eve_link_settings = get_settings(missing_root).eve_link_settings
+    settings.language = "en"
+    missing_environment = Environment(
+        settings=settings,
+        dynamic_path=environment.dynamic_path,
+        static_path=missing_root / "missing-static.sqlite",
+    )
     destination = tmp_path / "missing-argus"
     result = invoke_price_summaries(
-        environment,
+        missing_environment,
         destination,
-        "--argus-static",
         "--region-id",
         str(MARKET_HUBS[0].region_id),
         "--quiet",
     )
     assert result.exit_code == 1
-    assert "Static catalog" in result.output
+    assert "catalog" in result.output.lower()
     assert not destination.exists()
-    legacy.assert_not_called()
 
 
 def test_argus_price_preflight_precedes_type_and_order_reads(
@@ -519,7 +474,6 @@ def test_argus_price_preflight_precedes_type_and_order_reads(
         collect_regional_price_summaries(
             argus_environment.settings,
             region_ids=(MARKET_HUBS[0].region_id,),
-            argus_static=True,
             on_event=reject,
         )
     types.assert_not_called()
@@ -565,7 +519,6 @@ def test_price_summary_api_selects_unique_scopes_and_reads_each_region_once(
         filter_factor=Decimal("10"),
         generated_at=Instant.parse_iso("2026-10-19T00:00:00Z"),
         on_event=report,
-        argus_static=False,
     )
 
     assert [(item.region_id, item.system_id) for item in reports] == [
@@ -618,7 +571,6 @@ def test_price_summary_api_rejects_invalid_scope(
             environment.settings,
             region_ids=regions,
             system_ids=systems,
-            argus_static=False,
         )
 
 
@@ -638,7 +590,6 @@ def test_price_summary_api_requires_all_selected_regions(
         collect_regional_price_summaries(
             environment.settings,
             region_ids=(first.region_id, second.region_id),
-            argus_static=False,
         )
 
 
@@ -657,14 +608,12 @@ def test_price_summary_api_hubs_are_deduplicated_and_factor_is_validated(
             environment.settings,
             hubs=True,
             filter_factor=Decimal("1"),
-            argus_static=False,
         )
     save_all(environment)
     reports = collect_regional_price_summaries(
         environment.settings,
         system_ids=(MARKET_HUBS[0].system_id,),
         hubs=True,
-        argus_static=False,
     )
     assert [report.system_id for report in reports] == [
         hub.system_id for hub in MARKET_HUBS
@@ -694,7 +643,6 @@ def test_price_summary_preflight_callback_failure_releases_static_lock(
             environment.settings,
             region_ids=(MARKET_HUBS[0].region_id,),
             on_event=preflight,
-            argus_static=False,
         )
     read_orders.assert_not_called()
     with closing(sqlite3.connect(environment.dynamic_path, timeout=0)) as connection:
@@ -740,18 +688,21 @@ def test_planetary_operations_uses_real_release_snapshot(
     settings.eve_link_settings = get_settings(tmp_path).eve_link_settings
     settings.argus_dynamic_database = dynamic_path
     settings.market_history_database = tmp_path / "missing-history.sqlite"
+    settings.language = "en"
     environment = Environment(
         settings=cast(EveArgusSettings, settings),
         dynamic_path=dynamic_path,
         static_path=static_path,
     )
     save(environment)
+    report = collect_planetary_operations(
+        settings, generated_at=Instant.parse_iso("2026-10-18T00:00:00Z")
+    )
     with closing(sqlite3.connect(dynamic_path)) as connection:
         with connection:
             connection.execute(
                 "UPDATE market_orders SET type_id = 2393 WHERE type_id = 34"
             )
-    report = collect_planetary_operations(settings, argus_static=False)
     assert all(row.average_price is None for row in report.history.records)
     assert not settings.market_history_database.exists()
     output = tmp_path / "operations.html"
@@ -761,7 +712,6 @@ def test_planetary_operations_uses_real_release_snapshot(
         [
             "reports",
             "planetary-operations",
-            "--legacy-static",
             "--to",
             str(output),
             "--quiet",
@@ -788,9 +738,8 @@ def test_planetary_operations_argus_static_uses_one_generation(
     run_without_legacy_static: Callable[..., None],
 ) -> None:
     """Use native localized paths in all PI reports without the legacy adapter."""
-    from pfmsoft.eve_argus.static import import_release
+    from pfmsoft.eve_argus.static import ReleaseSource, import_release
     from pfmsoft.eve_argus.static.metadata import supported_schemas
-    from pfmsoft.eve_argus.static.source import SdeReleaseSource
 
     save(environment)
     with closing(sqlite3.connect(environment.dynamic_path)) as connection, connection:
@@ -799,7 +748,7 @@ def test_planetary_operations_argus_static_uses_one_generation(
     environment.settings.configure_mock(
         language="de", market_history_database=tmp_path / "missing-history.sqlite"
     )
-    source = Mock(spec=SdeReleaseSource)
+    source = Mock(spec=ReleaseSource)
     source.release_id = "argus-release"
     source.build_number = 1
     source.tenant = "tranquility"
@@ -851,7 +800,7 @@ settings.application_directory = Path(sys.argv[1])
 settings.argus_dynamic_database = Path(sys.argv[2])
 settings.market_history_database = Path(sys.argv[3])
 settings.eve_link_settings = get_settings(settings.application_directory).eve_link_settings
-report = collect_planetary_operations(settings, argus_static=True)
+report = collect_planetary_operations(settings)
 assert report.jita.static_release_id == "argus-release"
 assert next(row for row in report.jita.records if row.type_id == 2393).type_name.startswith("DE ")
 """,
@@ -859,8 +808,6 @@ assert next(row for row in report.jita.records if row.type_id == 2393).type_name
         str(environment.dynamic_path),
         str(tmp_path / "missing-history.sqlite"),
     )
-    legacy = Mock(side_effect=AssertionError("Legacy source must not be opened"))
-    monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", legacy)
     output = tmp_path / "argus-pi.html"
     result = CliRunner().invoke(
         app,
@@ -889,33 +836,35 @@ assert next(row for row in report.jita.records if row.type_id == 2393).type_name
         row["average_price"] is None for row in reports["forge-history"]["records"]
     )
     assert not environment.settings.market_history_database.exists()
-    legacy.assert_not_called()
 
 
 def test_planetary_operations_missing_argus_never_falls_back(
-    environment: Environment, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    environment: Environment, tmp_path: Path
 ) -> None:
     """Keep missing Argus data explicit and leave output untouched."""
     save(environment)
-    legacy = Mock(side_effect=AssertionError("Legacy source must not be opened"))
-    monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", legacy)
+    missing_root = tmp_path / "missing-app"
+    settings = Mock(spec=EveArgusSettings)
+    settings.application_directory = missing_root
+    settings.argus_dynamic_database = environment.dynamic_path
+    settings.market_history_database = environment.settings.market_history_database
+    settings.eve_link_settings = get_settings(missing_root).eve_link_settings
+    settings.language = "en"
     output = tmp_path / "missing-argus.html"
     result = CliRunner().invoke(
         app,
         [
             "reports",
             "planetary-operations",
-            "--argus-static",
             "--to",
             str(output),
             "--quiet",
         ],
-        obj={SETTINGS_KEY: environment.settings},
+        obj={SETTINGS_KEY: settings},
     )
     assert result.exit_code == 1
-    assert "Static catalog" in result.output
+    assert "catalog" in result.output.lower()
     assert not output.exists()
-    legacy.assert_not_called()
 
 
 def test_planetary_operations_api_collects_history_and_price_scopes(
@@ -959,6 +908,7 @@ def test_planetary_operations_api_collects_history_and_price_scopes(
     settings.eve_link_settings = get_settings(tmp_path).eve_link_settings
     settings.argus_dynamic_database = dynamic_path
     settings.market_history_database = tmp_path / "history.sqlite"
+    settings.language = "en"
     environment = Environment(
         settings=cast(EveArgusSettings, settings),
         dynamic_path=dynamic_path,
@@ -990,9 +940,7 @@ def test_planetary_operations_api_collects_history_and_price_scopes(
         history.commit()
     timestamp = Instant.parse_iso("2026-10-18T00:00:00Z")
 
-    report = collect_planetary_operations(
-        settings, generated_at=timestamp, argus_static=False
-    )
+    report = collect_planetary_operations(settings, generated_at=timestamp)
 
     assert len(report.materials) == len(catalog)
     assert {
@@ -1027,7 +975,7 @@ def test_planetary_operations_api_requires_stored_orders(
         with closing(sqlite3.connect(settings.argus_dynamic_database)) as connection:
             connection.executescript(util.load_table_definitions())
     with pytest.raises(ValueError, match="fetch market-orders --region-id 10000002"):
-        collect_planetary_operations(settings, argus_static=False)
+        collect_planetary_operations(settings)
 
 
 def test_price_summaries_region_and_system_are_distinct_scopes(
@@ -1160,7 +1108,6 @@ def test_price_summaries_validation_and_missing_snapshot(
         [
             "reports",
             "price-summaries",
-            "--legacy-static",
             "--to",
             str(tmp_path / "none"),
         ],

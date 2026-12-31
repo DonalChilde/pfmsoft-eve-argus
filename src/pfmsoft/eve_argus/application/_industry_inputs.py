@@ -234,11 +234,10 @@ def read_inputs(
     te: int = 20,
     history_stale_days: int = 7,
     build_pi: bool = False,
-    argus_static: bool = True,
 ) -> tuple[Inputs, tuple[int, ...]]:
     """Read selected snapshots without fetching, migration, or schema initialization.
 
-    The Argus path uses read-only dynamic data and does not fall back to Eve-SD.
+    Uses read-only dynamic and release-pinned static data.
     """
     if corporation_id < 1:
         raise ValueError("Corporation ID must be positive.")
@@ -255,20 +254,11 @@ def read_inputs(
     if not 0 <= me <= 10 or not 0 <= te <= 20:
         raise ValueError("Unowned BPO ME must be 0-10 and TE must be 0-20.")
     with ExitStack() as stack:
-        if argus_static:
-            dynamic = stack.enter_context(
-                db_connection_manager(settings.argus_dynamic_database, read_only=True)
-            )
-            argus = stack.enter_context(open_static_snapshot(settings))
-            legacy = None
-            release_id = argus.release_id
-        else:
-            from pfmsoft.eve_argus.static.snapshot import open_snapshot
-
-            legacy = stack.enter_context(open_snapshot(settings))
-            argus = None
-            dynamic = legacy.dynamic_connection
-            release_id = legacy.release_id
+        dynamic = stack.enter_context(
+            db_connection_manager(settings.argus_dynamic_database, read_only=True)
+        )
+        argus = stack.enter_context(open_static_snapshot(settings))
+        release_id = argus.release_id
         history_path = settings.market_history_database
         history = None
         if history_path.exists() and not history_path.is_file():
@@ -279,34 +269,15 @@ def read_inputs(
             )
             stack.callback(history.close)
             history.execute("PRAGMA query_only = ON")
-        if argus is not None:
-            types = argus.types(published=None)
-            groups = argus.groups(published=None)
-            categories = argus.categories(published=None)
-            market_groups = argus.market_group_paths()
-            english_types = argus.types(published=None, language="en")
-            english_groups = argus.groups(published=None, language="en")
-            english_market_groups = argus.market_group_paths(language="en")
-            raw_bps = list(argus.blueprints().items())
-            systems = {
-                key: record.name for key, record in argus.solar_systems().items()
-            }
-        else:
-            from pfmsoft.eve_argus.application._legacy_industry_inputs import (
-                read_legacy_industry_static,
-            )
-
-            assert legacy is not None
-            legacy_data = read_legacy_industry_static(legacy)
-            types = legacy_data.types
-            groups = legacy_data.groups
-            categories = legacy_data.categories
-            market_groups = legacy_data.market_groups
-            english_types = types
-            english_groups = groups
-            english_market_groups = market_groups
-            raw_bps = legacy_data.raw_blueprints
-            systems = legacy_data.systems
+        types = argus.types(published=None)
+        groups = argus.groups(published=None)
+        categories = argus.categories(published=None)
+        market_groups = argus.market_group_paths()
+        english_types = argus.types(published=None, language="en")
+        english_groups = argus.groups(published=None, language="en")
+        english_market_groups = argus.market_group_paths(language="en")
+        raw_bps = list(argus.blueprints().items())
+        systems = {key: record.name for key, record in argus.solar_systems().items()}
         system_name = systems.get(system_id)
         if system_name is None:
             raise ValueError(f"Unknown solar system ID {system_id} in static data.")
@@ -400,16 +371,9 @@ def read_inputs(
                 raise ValueError(f"Static blueprint {key} has no matching type.")
             if blueprint_type.published is not True:
                 continue
-            if isinstance(record, BlueprintRecord):
-                raw = record
-            else:
-                if legacy is None:
-                    raise ValueError(f"Invalid static blueprint {key}.")
-                from pfmsoft.eve_argus.application._legacy_industry_inputs import (
-                    decode_legacy_blueprint,
-                )
-
-                raw = decode_legacy_blueprint(record, release_id=release_id)
+            if not isinstance(record, BlueprintRecord):
+                raise ValueError(f"Invalid static blueprint {key}.")
+            raw = record
             if key != raw.blueprint_type_id:
                 raise ValueError(f"Inconsistent static blueprint key {key}.")
             manufacturing = raw.activities.get("manufacturing")

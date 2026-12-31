@@ -112,17 +112,14 @@ def collect_station_trade_reports(
     options: StationTradesOptions,
     generated_at: Instant | None = None,
     on_event: Callable[[StationTradesEvent], None] | None = None,
-    argus_static: bool = True,
 ) -> StationTradesResult:
     """Collect one report per hub without fetching or writing report files.
 
     All hubs require stored regional orders. A missing history database yields
     reports with unknown history and is identified in the result and events.
     The operation owns its static snapshot and optional read-only history
-    connection. The legacy path holds the static lifecycle write lock during
-    collection and synchronous events. The Argus path does not take that lock
-    or fall back to Eve-SD. Preparation occurs before order books are read.
-    Callback errors propagate and owned resources are closed.
+    connection. Preparation occurs before order books are read. Callback
+    errors propagate and owned resources are closed.
 
     Raises:
         InvalidStationTradeMarketGroupError: If a market-group filter is unknown.
@@ -130,22 +127,11 @@ def collect_station_trade_reports(
     """
     timestamp = generated_at if generated_at is not None else Instant.now()
     with ExitStack() as stack:
-        if argus_static:
-            dynamic = stack.enter_context(
-                db_connection_manager(settings.argus_dynamic_database, read_only=True)
-            )
-            argus = stack.enter_context(open_static_snapshot(settings))
-            legacy = None
-            market_groups = argus.market_group_paths()
-            release_id = argus.release_id
-        else:
-            from pfmsoft.eve_argus.static.snapshot import open_snapshot
-
-            legacy = stack.enter_context(open_snapshot(settings))
-            argus = None
-            dynamic = legacy.dynamic_connection
-            market_groups = legacy.market_group_paths()
-            release_id = legacy.release_id
+        dynamic = stack.enter_context(
+            db_connection_manager(settings.argus_dynamic_database, read_only=True)
+        )
+        argus = stack.enter_context(open_static_snapshot(settings))
+        market_groups = argus.market_group_paths()
         try:
             validate_market_group_ids(
                 market_groups,
@@ -166,13 +152,7 @@ def collect_station_trade_reports(
             on_event(
                 StationTradesHistoryUnavailable(path=settings.market_history_database)
             )
-        if argus is not None:
-            types = argus.types(published=None)
-        else:
-            from pfmsoft.eve_argus.application._legacy_types import legacy_types
-
-            assert legacy is not None
-            types = legacy_types(legacy)
+        types = argus.types(published=None)
         histories: dict[int, RegionalHistory | None] = {}
         reports: list[StationTradesReport] = []
         for snapshot in snapshots:
@@ -198,7 +178,7 @@ def collect_station_trade_reports(
                 market_groups=market_groups,
                 history=histories[hub.region_id],
                 options=options,
-                static_release_id=release_id,
+                static_release_id=argus.release_id,
                 generated_at=timestamp,
             )
             reports.append(report)

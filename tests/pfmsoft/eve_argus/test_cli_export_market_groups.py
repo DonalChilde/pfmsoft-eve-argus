@@ -3,25 +3,22 @@
 import csv
 import json
 import sqlite3
-from collections.abc import Callable, Generator
-from contextlib import contextmanager, nullcontext
+from collections.abc import Callable
+from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
-from pfmsoft.eve_sd.errors import DatasetNotFoundError
 from typer.testing import CliRunner
 
 from pfmsoft.eve_argus.cli import app
-from pfmsoft.eve_argus.eve_sde_msgspec.models import Localized, MarketGroupsRecord
+from pfmsoft.eve_argus.cli.export import market_groups as command
 from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings, get_settings
-from pfmsoft.eve_argus.static.derived_market_groups import DerivedMarketGroup
 from pfmsoft.eve_argus.static.importer import import_release
 from pfmsoft.eve_argus.static.metadata import supported_schemas
-from pfmsoft.eve_argus.static.models import LANGUAGES
+from pfmsoft.eve_argus.static.models import LANGUAGES, MarketGroupRecord
 from pfmsoft.eve_argus.static.read_snapshot import open_static_snapshot
-from pfmsoft.eve_argus.static.snapshot import StaticSnapshot
-from pfmsoft.eve_argus.static.source import SdeReleaseSource
+from pfmsoft.eve_argus.static.release_source import ReleaseSource
 
 RELEASE = "20260102T000000Z"
 
@@ -30,7 +27,7 @@ RELEASE = "20260102T000000Z"
 def argus_settings(tmp_path: Path) -> EveArgusSettings:
     """Import a controlled source into isolated Argus-owned release storage."""
     settings = get_settings(tmp_path)
-    source = Mock(spec=SdeReleaseSource)
+    source = Mock(spec=ReleaseSource)
     source.release_id = RELEASE
     source.build_number = 5
     source.tenant = "tranquility"
@@ -89,18 +86,15 @@ def argus_settings(tmp_path: Path) -> EveArgusSettings:
 
 
 def test_argus_export_preserves_shape_and_localizes_paths(
-    argus_settings: EveArgusSettings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    argus_settings: EveArgusSettings, tmp_path: Path
 ) -> None:
     """Read only Argus storage and retain the established JSON/CSV contracts."""
-    legacy = Mock(side_effect=AssertionError("Legacy source must not be opened"))
-    monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", legacy)
     destination = tmp_path / "output"
     result = CliRunner().invoke(
         app,
         [
             "export",
             "market-groups",
-            "--argus-static",
             "--language",
             "de",
             "--to",
@@ -111,7 +105,6 @@ def test_argus_export_preserves_shape_and_localizes_paths(
     )
     assert result.exit_code == 0, result.output
     assert result.output == ""
-    legacy.assert_not_called()
     dataset = json.loads(
         (destination / f"market-groups-release-{RELEASE}.json").read_text("utf-8")
     )
@@ -173,8 +166,7 @@ from pfmsoft.eve_argus.settings import SETTINGS_KEY, get_settings
 destination = Path(sys.argv[1]) / "isolated"
 result = CliRunner().invoke(
     app,
-    ["export", "market-groups", "--argus-static", "--language", "de",
-     "--to", str(destination), "--quiet"],
+    ["export", "market-groups", "--language", "de", "--to", str(destination), "--quiet"],
     obj={SETTINGS_KEY: get_settings(Path(sys.argv[1]))},
 )
 assert result.exit_code == 0, (result.output, result.exception)
@@ -204,7 +196,6 @@ def test_argus_export_reads_paths_in_one_batch(
             [
                 "export",
                 "market-groups",
-                "--argus-static",
                 "--language",
                 "de",
                 "--to",
@@ -231,22 +222,19 @@ def test_argus_export_reads_paths_in_one_batch(
 
 
 def test_argus_export_does_not_fall_back_when_catalog_is_missing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     """Never query Eve-SD or create output after selecting unavailable Argus storage."""
     settings = get_settings(tmp_path)
-    legacy = Mock(side_effect=AssertionError("No legacy fallback"))
-    monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", legacy)
     destination = tmp_path / "output"
     result = CliRunner().invoke(
         app,
-        ["export", "market-groups", "--argus-static", "--to", str(destination)],
+        ["export", "market-groups", "--to", str(destination)],
         obj={SETTINGS_KEY: settings},
     )
     assert result.exit_code == 1
     assert "Static catalog" in result.stderr
     assert not destination.exists()
-    legacy.assert_not_called()
 
 
 def test_argus_export_uses_selected_language_for_memberships(
@@ -265,7 +253,6 @@ def test_argus_export_uses_selected_language_for_memberships(
         [
             "export",
             "market-groups",
-            "--argus-static",
             "--language",
             "de",
             "--to",
@@ -294,7 +281,7 @@ def test_argus_export_rejects_references_when_groups_are_missing(
     destination = tmp_path / "output"
     result = CliRunner().invoke(
         app,
-        ["export", "market-groups", "--argus-static", "--to", str(destination)],
+        ["export", "market-groups", "--to", str(destination)],
         obj={SETTINGS_KEY: argus_settings},
     )
     assert result.exit_code == 1
@@ -302,70 +289,39 @@ def test_argus_export_rejects_references_when_groups_are_missing(
     assert not list(destination.glob("*"))
 
 
-def test_language_option_requires_argus_storage(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Do not accept a language override that the legacy source cannot honor."""
-    snapshot = Mock()
-    monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", snapshot)
-    result = CliRunner().invoke(
-        app,
-        [
-            "export",
-            "market-groups",
-            "--legacy-static",
-            "--language",
-            "de",
-            "--to",
-            str(tmp_path / "output"),
-        ],
-        obj={SETTINGS_KEY: get_settings(tmp_path)},
-    )
-    assert result.exit_code == 1
-    assert "--language is not supported with --legacy-static" in result.stderr
-    snapshot.assert_not_called()
-
-
 @pytest.fixture
 def snapshot(monkeypatch: pytest.MonkeyPatch) -> Mock:
-    """Provide validated SDE records and their derived relationships."""
-    snapshot = Mock(spec=StaticSnapshot)
+    """Provide native market-group records, paths and type memberships."""
+    snapshot = Mock()
     snapshot.release_id = RELEASE
-    snapshot.records.return_value = [
-        (
-            4,
-            MarketGroupsRecord(
-                marketGroupID=4,
-                description=Localized(en='A "quoted", description\nwith a newline'),
-                hasTypes=False,
-                name=Localized(en="Ships 2"),
-            ),
-        ),
-        (
-            9,
-            MarketGroupsRecord(
-                marketGroupID=9,
-                description=Localized(en="Frigates"),
-                hasTypes=True,
-                iconID=12,
-                name=Localized(en='Frigates, "café"\nsmall'),
-                parentGroupID=4,
-            ),
-        ),
-    ]
     snapshot.market_groups.return_value = {
-        4: DerivedMarketGroup(path_ids=(4,), path_names=("Ships 2",), type_ids=()),
-        9: DerivedMarketGroup(
-            path_ids=(4, 9),
-            path_names=("Ships 2", 'Frigates, "café"\nsmall'),
-            type_ids=(587, 588),
+        4: MarketGroupRecord(
+            market_group_id=4,
+            description='A "quoted", description\nwith a newline',
+            has_types=False,
+            icon_id=None,
+            name="Ships 2",
+            parent_group_id=None,
+        ),
+        9: MarketGroupRecord(
+            market_group_id=9,
+            description="Frigates",
+            has_types=True,
+            icon_id=12,
+            name='Frigates, "café"\nsmall',
+            parent_group_id=4,
         ),
     }
+    snapshot.market_group_paths.return_value = {
+        4: ((4,), ("Ships 2",)),
+        9: ((4, 9), ("Ships 2", 'Frigates, "café"\nsmall')),
+    }
+    snapshot.market_group_memberships.return_value = {4: (), 9: (587, 588)}
 
     def open_mock(_settings: EveArgusSettings) -> nullcontext[Mock]:
         return nullcontext(snapshot)
 
-    monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", open_mock)
+    monkeypatch.setattr(command, "open_static_snapshot", open_mock)
     return snapshot
 
 
@@ -382,7 +338,7 @@ def test_exports_complete_dataset_in_both_formats(
     destination = tmp_path / "output"
     result = CliRunner().invoke(
         app,
-        ["export", "market-groups", "--legacy-static", "--to", str(destination)],
+        ["export", "market-groups", "--to", str(destination)],
         obj={SETTINGS_KEY: settings},
     )
     assert result.exit_code == 0, result.output
@@ -424,58 +380,37 @@ def test_exports_complete_dataset_in_both_formats(
         assert row["has_types"] == str(record["has_types"])
 
 
-def test_legacy_group_export_reads_under_snapshot_lock(
-    settings: EveArgusSettings, snapshot: Mock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Copy the group data while the legacy release is pinned."""
-    from pfmsoft.eve_argus.cli.export._market_group_data import legacy_market_groups
-
-    locked = False
-    records = snapshot.records.return_value
-    groups = snapshot.market_groups.return_value
-
-    def read_records(*args: object, **kwargs: object) -> object:
-        assert locked
-        return records
-
-    def read_groups() -> object:
-        assert locked
-        return groups
-
-    snapshot.records.side_effect = read_records
-    snapshot.market_groups.side_effect = read_groups
-
-    @contextmanager
-    def open_legacy(_settings: EveArgusSettings) -> Generator[Mock]:
-        nonlocal locked
-        locked = True
-        try:
-            yield snapshot
-        finally:
-            locked = False
-
-    monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", open_legacy)
-    release_id, dataset = legacy_market_groups(settings)
-    assert not locked
-    assert release_id == RELEASE
-    assert dataset[9].str_path == ("Ships 2", 'Frigates, "café"\nsmall')
-    assert dataset[9].types == (587, 588)
-
-
 def test_csv_is_sorted_by_rendered_string_path(
     settings: EveArgusSettings, snapshot: Mock, tmp_path: Path
 ) -> None:
     """Sort CSV by its displayed path while retaining JSON's ID ordering."""
     snapshot.market_groups.return_value = {
-        4: DerivedMarketGroup(path_ids=(4,), path_names=("Zulu",), type_ids=()),
-        9: DerivedMarketGroup(
-            path_ids=(4, 9), path_names=("Alpha", "Frigates"), type_ids=(587, 588)
+        4: MarketGroupRecord(
+            market_group_id=4,
+            description=None,
+            has_types=False,
+            icon_id=None,
+            name="Zulu",
+            parent_group_id=None,
+        ),
+        9: MarketGroupRecord(
+            market_group_id=9,
+            description=None,
+            has_types=True,
+            icon_id=None,
+            name="Frigates",
+            parent_group_id=4,
         ),
     }
+    snapshot.market_group_paths.return_value = {
+        4: ((4,), ("Zulu",)),
+        9: ((4, 9), ("Alpha", "Frigates")),
+    }
+    snapshot.market_group_memberships.return_value = {4: (), 9: (587, 588)}
     destination = tmp_path / "output"
     result = CliRunner().invoke(
         app,
-        ["export", "market-groups", "--legacy-static", "--to", str(destination)],
+        ["export", "market-groups", "--to", str(destination)],
         obj={SETTINGS_KEY: settings},
     )
     assert result.exit_code == 0, result.output
@@ -499,7 +434,6 @@ def test_quiet_export(settings: EveArgusSettings, tmp_path: Path) -> None:
         [
             "export",
             "market-groups",
-            "--legacy-static",
             "--to",
             str(destination),
             "--quiet",
@@ -514,22 +448,6 @@ def test_quiet_export(settings: EveArgusSettings, tmp_path: Path) -> None:
     assert dataset["4"]["name"] == "Ships 2"
 
 
-def test_mismatched_groups_are_reported(
-    settings: EveArgusSettings, snapshot: Mock, tmp_path: Path
-) -> None:
-    """Reject an incomplete cache even when it has the current release ID."""
-    snapshot.market_groups.return_value.pop(4)
-    destination = tmp_path / "output"
-    result = CliRunner().invoke(
-        app,
-        ["export", "market-groups", "--legacy-static", "--to", str(destination)],
-        obj={SETTINGS_KEY: settings},
-    )
-    assert result.exit_code == 1
-    assert RELEASE in result.stderr
-    assert not destination.exists()
-
-
 @pytest.mark.parametrize(
     "filename",
     [f"market-groups-release-{RELEASE}.json", f"market-groups-release-{RELEASE}.csv"],
@@ -542,7 +460,7 @@ def test_existing_output_requires_overwrite(
     destination.mkdir()
     existing = destination / filename
     existing.write_text("keep me")
-    args = ["export", "market-groups", "--legacy-static", "--to", str(destination)]
+    args = ["export", "market-groups", "--to", str(destination)]
     result = CliRunner().invoke(app, args, obj={SETTINGS_KEY: settings})
     assert result.exit_code == 1
     assert "--overwrite" in result.output
@@ -559,12 +477,13 @@ def test_empty_dataset_retains_headers(
     settings: EveArgusSettings, snapshot: Mock, tmp_path: Path
 ) -> None:
     """An existing empty dataset exports an empty object and header-only CSV."""
-    snapshot.records.return_value = []
     snapshot.market_groups.return_value = {}
+    snapshot.market_group_paths.return_value = {}
+    snapshot.market_group_memberships.return_value = {}
     destination = tmp_path / "output"
     result = CliRunner().invoke(
         app,
-        ["export", "market-groups", "--legacy-static", "--to", str(destination)],
+        ["export", "market-groups", "--to", str(destination)],
         obj={SETTINGS_KEY: settings},
     )
     assert result.exit_code == 0, result.output
@@ -601,7 +520,7 @@ def test_errors_are_visible_without_outputs(
     destination = tmp_path / "output"
     match failure:
         case "dataset":
-            snapshot.records.side_effect = DatasetNotFoundError("missing marketGroups")
+            snapshot.market_groups.side_effect = LookupError("missing marketGroups")
         case "destination":
             destination.write_text("not a directory")
         case _:
@@ -611,7 +530,6 @@ def test_errors_are_visible_without_outputs(
         [
             "export",
             "market-groups",
-            "--legacy-static",
             "--to",
             str(destination),
             "--quiet",
@@ -639,7 +557,6 @@ def test_overwrite_rejects_output_directory(
         [
             "export",
             "market-groups",
-            "--legacy-static",
             "--to",
             str(destination),
             "--overwrite",
@@ -664,7 +581,6 @@ def test_filesystem_failure_is_reported(
         [
             "export",
             "market-groups",
-            "--legacy-static",
             "--to",
             str(destination),
             "--quiet",
@@ -674,3 +590,24 @@ def test_filesystem_failure_is_reported(
     assert result.exit_code == 1
     assert "Export is not writable" in result.output
     assert not destination.exists()
+
+
+@pytest.mark.parametrize("option", ["--legacy-static", "--argus-static"])
+def test_removed_static_selection_options_are_rejected(
+    tmp_path: Path, option: str
+) -> None:
+    """Market-group export always reads the native static catalog."""
+    result = CliRunner().invoke(
+        app,
+        [
+            "export",
+            "market-groups",
+            option,
+            "--to",
+            str(tmp_path / "output"),
+        ],
+        obj={SETTINGS_KEY: get_settings(tmp_path)},
+    )
+
+    assert result.exit_code == 2
+    assert "No such option" in result.output

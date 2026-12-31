@@ -12,7 +12,6 @@ from io import StringIO
 from pathlib import Path
 from unittest.mock import Mock
 
-import msgspec
 import pytest
 from typer.testing import CliRunner, Result
 from whenever import Instant
@@ -21,11 +20,6 @@ from pfmsoft.eve_argus.cli import app
 from pfmsoft.eve_argus.dynamic import models
 from pfmsoft.eve_argus.dynamic import util as dynamic_util
 from pfmsoft.eve_argus.dynamic.order_summary import calculate_dataset_summaries
-from pfmsoft.eve_argus.eve_sde_msgspec import converters
-from pfmsoft.eve_argus.eve_sde_msgspec.models import (
-    TypeMaterialsRecord,
-    TypesRecord,
-)
 from pfmsoft.eve_argus.helpers.file_safe_string import file_safe_string
 from pfmsoft.eve_argus.market_history import util as history_util
 from pfmsoft.eve_argus.market_history.models import HistorySummaryRecord
@@ -48,9 +42,11 @@ from pfmsoft.eve_argus.reports.scrapmetal_render import (
     render_scrapmetal_price_points_json,
 )
 from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings, get_settings
-from pfmsoft.eve_argus.static.derived_market_groups import (
-    DerivedMarketGroup,
-    derive_market_groups,
+from pfmsoft.eve_argus.static import (
+    MarketGroupPath,
+    TypeMaterials_Material,
+    TypeMaterialsRecord,
+    TypeRecord,
 )
 
 RECEIVED = "2026-10-18T10:00:00Z"
@@ -140,67 +136,75 @@ def static_datasets() -> dict[str, tuple[str, list[dict[str, object]]]]:
     }
 
 
-def test_legacy_materials_read_from_snapshot() -> None:
-    """Keep fixed and randomized materials in the release-pinned adapter."""
-    from pfmsoft.eve_argus.application._legacy_materials import (
-        legacy_type_materials,
-    )
-    from pfmsoft.eve_argus.static import (
-        TypeMaterials_Material,
-        TypeMaterials_RandomizedMaterial,
-    )
-    from pfmsoft.eve_argus.static import (
-        TypeMaterialsRecord as ArgusTypeMaterialsRecord,
-    )
-    from pfmsoft.eve_argus.static.snapshot import StaticSnapshot
-
-    snapshot = Mock(spec=StaticSnapshot)
-    record = converters.typeMaterials(
-        {
-            "typeID": 100,
-            "materials": [{"materialTypeID": 34, "quantity": 200}],
-            "randomizedMaterials": [
-                {"materialTypeID": 35, "quantityMin": 1, "quantityMax": 3}
-            ],
-        }
-    )
-    snapshot.records.return_value = [(100, record)]
-    assert legacy_type_materials(snapshot) == {
-        100: ArgusTypeMaterialsRecord(
-            type_id=100,
-            materials=(TypeMaterials_Material(material_type_id=34, quantity=200),),
-            randomized_materials=(
-                TypeMaterials_RandomizedMaterial(
-                    material_type_id=35, quantity_min=1, quantity_max=3
-                ),
-            ),
-        )
-    }
-    snapshot.records.assert_called_once_with(
-        "typeMaterials", converter=converters.typeMaterials
-    )
-
-
 @dataclass(slots=True, kw_only=True, frozen=True)
 class Static:
-    """Generated records and their derived market paths."""
+    """Native records and their market paths."""
 
-    types: dict[int, TypesRecord]
+    types: dict[int, TypeRecord]
     type_materials: dict[int, TypeMaterialsRecord]
-    market_groups: dict[int, DerivedMarketGroup]
+    market_groups: dict[int, MarketGroupPath]
 
 
 @pytest.fixture
 def static() -> Static:
-    """Validate test records with generated converters."""
-    datasets = static_datasets()
-    types = [converters.types(row) for row in datasets["types"][1]]
-    groups = [converters.marketGroups(row) for row in datasets["marketGroups"][1]]
-    materials = [converters.typeMaterials(row) for row in datasets["typeMaterials"][1]]
+    """Build native static records and root-to-leaf market paths."""
+    types = {
+        type_id: TypeRecord(
+            type_id=type_id,
+            group_id=1,
+            name=name,
+            market_group_id=market_group_id,
+            portion_size=portion_size,
+            published=bool(published),
+            volume=volume,
+            packaged_volume=packaged_volume,
+        )
+        for (
+            type_id,
+            market_group_id,
+            name,
+            portion_size,
+            published,
+            volume,
+            packaged_volume,
+        ) in TYPES
+    }
+    source_groups = {
+        group_id: (name, parent)
+        for group_id, name, parent in [
+            (1031, "Raw Materials", None),
+            (18, "Minerals", 1031),
+            (9, "Ship Equipment", None),
+            (10, "Weapons", 9),
+        ]
+    }
+    market_groups: dict[int, MarketGroupPath] = {}
+    for group_id in source_groups:
+        ids: list[int] = []
+        names: list[str] = []
+        current: int | None = group_id
+        while current is not None:
+            name, parent = source_groups[current]
+            ids.append(current)
+            names.append(name)
+            current = parent
+        market_groups[group_id] = (tuple(reversed(ids)), tuple(reversed(names)))
+    type_materials = {
+        type_id: TypeMaterialsRecord(
+            type_id=type_id,
+            materials=tuple(
+                TypeMaterials_Material(material_type_id=material_id, quantity=quantity)
+                for item_id, material_id, quantity in MATERIALS
+                if item_id == type_id
+            ),
+            randomized_materials=None,
+        )
+        for type_id in {item_id for item_id, _, _ in MATERIALS}
+    }
     return Static(
-        types={record.typeID: record for record in types},
-        type_materials={record.typeID: record for record in materials},
-        market_groups=derive_market_groups(groups=groups, types=types),
+        types=types,
+        type_materials=type_materials,
+        market_groups=market_groups,
     )
 
 
@@ -677,15 +681,13 @@ def test_price_points(static: Static) -> None:
     assert tiny.values[0].buy == Decimal("0.00")
 
 
-@pytest.mark.parametrize(
-    ("volume", "expected"), [(msgspec.UNSET, None), (0, 0.0), (1.5, 1.5)]
-)
+@pytest.mark.parametrize(("volume", "expected"), [(None, None), (0, 0.0), (1.5, 1.5)])
 def test_price_points_preserve_optional_volume(
-    static: Static, volume: int | float | msgspec.UnsetType, expected: float | None
+    static: Static, volume: int | float | None, expected: float | None
 ) -> None:
     """Distinguish a missing volume from a supplied zero or positive volume."""
     types = dict(static.types)
-    types[101] = msgspec.structs.replace(types[101], volume=volume)
+    types[101] = replace(types[101], volume=volume)
     report = collect_scrapmetal_price_points(
         hubs=(),
         types=types,
@@ -769,6 +771,7 @@ def environment(
     settings.eve_link_settings = get_settings(tmp_path).eve_link_settings
     settings.argus_dynamic_database = dynamic_path
     settings.market_history_database = tmp_path / "history.sqlite"
+    settings.language = "en"
     monkeypatch.setattr(
         "pfmsoft.eve_argus.eve_argus.EveArgusResources.__aenter__",
         Mock(side_effect=AssertionError("Reports must not initialize ESI resources")),
@@ -856,11 +859,6 @@ def invoke(env: Environment, destination: Path, *args: str) -> Result:
         [
             "reports",
             "scrapmetal",
-            *(
-                []
-                if "--argus-static" in args or "--legacy-static" in args
-                else ["--legacy-static"]
-            ),
             "--to",
             str(destination),
             *args,
@@ -891,7 +889,6 @@ def test_scrapmetal_api_collects_deals_and_price_points(
         options=OPTIONS,
         generated_at=GENERATED,
         on_event=events.append,
-        argus_static=False,
     )
     assert result.history_available is with_history
     assert [report.system_name for report in result.deals] == [
@@ -928,12 +925,12 @@ def test_argus_scrapmetal_matches_legacy_without_write_lock(
         collect_scrapmetal_reports,
     )
     from pfmsoft.eve_argus.static import (
+        ReleaseSource,
         TypeMaterialsRecord,
         TypeRecord,
         import_release,
     )
     from pfmsoft.eve_argus.static.metadata import supported_schemas
-    from pfmsoft.eve_argus.static.source import SdeReleaseSource
 
     save_orders(environment)
     if with_history:
@@ -944,7 +941,6 @@ def test_argus_scrapmetal_matches_legacy_without_write_lock(
         environment.settings,
         options=OPTIONS,
         generated_at=GENERATED,
-        argus_static=False,
     )
     assert collector.call_count
     assert all(
@@ -976,7 +972,7 @@ def test_argus_scrapmetal_matches_legacy_without_write_lock(
             names = item["name"]
             assert isinstance(names, dict)
             names["de"] = f"DE {names['en']}"
-    source = Mock(spec=SdeReleaseSource)
+    source = Mock(spec=ReleaseSource)
     source.release_id = "argus-release"
     source.build_number = 1
     source.tenant = "tranquility"
@@ -998,6 +994,7 @@ def test_argus_scrapmetal_matches_legacy_without_write_lock(
     import_release(environment.settings, source=source)
     run_without_legacy_static(
         """
+from decimal import Decimal
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -1010,7 +1007,10 @@ settings.application_directory = Path(sys.argv[1])
 settings.argus_dynamic_database = Path(sys.argv[2])
 settings.market_history_database = Path(sys.argv[3])
 settings.eve_link_settings = get_settings(settings.application_directory).eve_link_settings
-result = collect_scrapmetal_reports(settings, options=ScrapmetalOptions(), argus_static=True)
+result = collect_scrapmetal_reports(
+    settings,
+    options=ScrapmetalOptions(min_profit=Decimal("100"), max_slippage=Decimal("20")),
+)
 assert result.price_points.static_release_id == "argus-release"
 assert any(row.type_name == "Scrap | Gun" for row in result.price_points.records)
 """,
@@ -1018,8 +1018,6 @@ assert any(row.type_name == "Scrap | Gun" for row in result.price_points.records
         str(environment.dynamic_path),
         str(environment.history_path),
     )
-    legacy_open = Mock(side_effect=AssertionError("Legacy source must not be opened"))
-    monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", legacy_open)
 
     def event_callback(event: ScrapmetalEvent) -> None:
         if isinstance(event, ScrapmetalStarted):
@@ -1057,22 +1055,29 @@ assert any(row.type_name == "Scrap | Gun" for row in result.price_points.records
     assert any(row["type_name"] == "DE Scrap | Gun" for row in prices["records"])
     if not with_history:
         assert "history database not found" in cli.output
-    legacy_open.assert_not_called()
 
 
 def test_cli_missing_argus_scrapmetal_never_falls_back(
-    environment: Environment, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    environment: Environment, tmp_path: Path
 ) -> None:
     """Keep a missing catalog visible when quiet and do not write files."""
     save_orders(environment)
-    legacy = Mock(side_effect=AssertionError("Legacy source must not be opened"))
-    monkeypatch.setattr("pfmsoft.eve_argus.static.snapshot.open_snapshot", legacy)
+    missing_root = tmp_path / "missing-app"
+    settings = Mock(spec=EveArgusSettings, language="en")
+    settings.application_directory = missing_root
+    settings.argus_dynamic_database = environment.dynamic_path
+    settings.market_history_database = environment.history_path
+    settings.eve_link_settings = get_settings(missing_root).eve_link_settings
+    missing_environment = Environment(
+        settings=settings,
+        dynamic_path=environment.dynamic_path,
+        history_path=environment.history_path,
+    )
     output = tmp_path / "missing-scrapmetal"
-    result = invoke(environment, output, "--argus-static", "--quiet")
+    result = invoke(missing_environment, output, "--quiet")
     assert result.exit_code == 1
-    assert "Static catalog" in result.output
+    assert "catalog" in result.output.lower()
     assert not output.exists()
-    legacy.assert_not_called()
 
 
 def test_scrapmetal_preflight_failure_skips_books_and_releases_lock(
@@ -1099,7 +1104,6 @@ def test_scrapmetal_preflight_failure_skips_books_and_releases_lock(
             environment.settings,
             options=OPTIONS,
             on_event=preflight,
-            argus_static=False,
         )
     read_orders.assert_not_called()
     with closing(sqlite3.connect(environment.dynamic_path, timeout=0)) as writer:
@@ -1169,32 +1173,13 @@ def test_cli_writes_all_outputs_without_history(
     }
 
 
-def test_cli_rejects_stale_derived_data(
-    environment: Environment, tmp_path: Path
-) -> None:
-    """Reject derived paths from another release before writing reports."""
-    save_orders(environment)
-    with closing(sqlite3.connect(environment.dynamic_path)) as connection:
-        with connection:
-            connection.execute(
-                "UPDATE sde_market_groups_state SET release_id = 'old-release'"
-            )
-    destination = tmp_path / "stale"
-    result = invoke(environment, destination, "--quiet")
-    assert result.exit_code == 1
-    assert "old-release" in result.stderr
-    assert "20260101T000000Z" in result.stderr
-    assert "eve-argus static sync" in result.stderr
-    assert not destination.exists()
-
-
-@pytest.mark.parametrize("portion_size", [msgspec.UNSET, 0, -1])
+@pytest.mark.parametrize("portion_size", [None, 0, -1])
 def test_missing_or_invalid_portion_size_is_rejected(
-    static: Static, portion_size: int | msgspec.UnsetType
+    static: Static, portion_size: int | None
 ) -> None:
     """Do not calculate reprocessing with an unknown or invalid denominator."""
     types = dict(static.types)
-    types[100] = msgspec.structs.replace(types[100], portionSize=portion_size)
+    types[100] = replace(types[100], portion_size=portion_size)
     with pytest.raises(ValueError, match=r"type 100.*portionSize.*roll back"):
         eligible_input_ids(
             types=types,
@@ -1203,13 +1188,13 @@ def test_missing_or_invalid_portion_size_is_rejected(
         )
 
 
-def test_cli_reports_incompatible_material_records(
+def test_static_import_rejects_invalid_material_records(
     tmp_path: Path,
     make_report_sde: Callable[
         [Path, dict[str, tuple[str, list[dict[str, object]]]]], Path
     ],
 ) -> None:
-    """Report the affected dataset and release when conversion fails."""
+    """Reject an invalid material quantity before publishing a generation."""
     dynamic_path = tmp_path / "dynamic.sqlite"
     with closing(sqlite3.connect(dynamic_path)) as connection:
         connection.executescript(dynamic_util.load_table_definitions())
@@ -1218,26 +1203,8 @@ def test_cli_reports_incompatible_material_records(
         "typeID",
         [{"typeID": 100, "materials": [{"materialTypeID": 34, "quantity": "bad"}]}],
     )
-    make_report_sde(dynamic_path, datasets)
-    settings = Mock(spec=EveArgusSettings)
-    settings.application_directory = tmp_path
-    settings.eve_link_settings = get_settings(tmp_path).eve_link_settings
-    settings.argus_dynamic_database = dynamic_path
-    settings.market_history_database = tmp_path / "missing-history.sqlite"
-    environment = Environment(
-        settings=settings,
-        dynamic_path=dynamic_path,
-        history_path=settings.market_history_database,
-    )
-    save_orders(environment)
-    destination = tmp_path / "invalid"
-    result = invoke(environment, destination, "--quiet")
-    assert result.exit_code == 1
-    assert "typeMaterials" in result.stderr
-    assert "20260101T000000Z" in result.stderr
-    assert "Update to the latest SDE release" in result.stderr
-    assert "eve-argus static sync" in result.stderr
-    assert not destination.exists()
+    with pytest.raises(ValueError, match="Invalid typeMaterials.materials item"):
+        make_report_sde(dynamic_path, datasets)
 
 
 def test_cli_uses_history_when_available(

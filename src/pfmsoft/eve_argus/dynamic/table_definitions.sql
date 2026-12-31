@@ -12,14 +12,6 @@ CREATE TABLE IF NOT EXISTS response_metadata(
     UNIQUE (id, received_at)
 )STRICT;
 
--- Rebuildable relationships derived from the current static data release.
-CREATE TABLE IF NOT EXISTS sde_market_groups_state (
-    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-    tenant TEXT NOT NULL,
-    release_id TEXT NOT NULL,
-    content_hash TEXT NOT NULL
-) STRICT;
-
 -- GetMarketsRegionIdOrders API response metadata link.
 CREATE TABLE IF NOT EXISTS get_markets_region_id_orders_response(
     id INTEGER PRIMARY KEY AUTOINCREMENT,

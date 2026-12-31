@@ -1,7 +1,6 @@
 """Prepare and collect corporation industry-job reports from stored data."""
 
 from collections.abc import Callable, Mapping
-from contextlib import ExitStack
 from dataclasses import dataclass
 
 from pfmsoft.eve_link import EveLink
@@ -29,10 +28,7 @@ from pfmsoft.eve_argus.static import (
 
 @dataclass(slots=True, kw_only=True, frozen=True)
 class PreparedCorporationJobs:
-    """Stored jobs and static records from one pinned release.
-
-    Market groups contain root-to-leaf paths for either static source.
-    """
+    """Stored jobs and static records from one pinned release."""
 
     jobs: CorporationIndustryJobsDataset
     types: Mapping[int, TypeRecord]
@@ -47,35 +43,24 @@ def prepare_corporation_jobs(
     *,
     corporation_id: int,
     on_selected: Callable[[CorporationIndustryJobsResponse], None] | None = None,
-    argus_static: bool = True,
 ) -> PreparedCorporationJobs:
     """Read the latest corporation jobs and release-pinned static data.
 
     The synchronous `on_selected` callback runs before job records are read,
     enabling output preflight. Its errors propagate and the snapshot closes.
-    The Argus path does not take the legacy lifecycle write lock or fall back
-    to Eve-SD. No ESI resource is initialized or network request made.
+    No ESI resource is initialized or network request made.
 
     Raises:
         ValueError: If the corporation ID, source snapshot, or static data is invalid.
     """
     if corporation_id <= 0:
         raise ValueError("Corporation ID must be positive.")
-    with ExitStack() as stack:
-        if argus_static:
-            dynamic = stack.enter_context(
-                db_connection_manager(settings.argus_dynamic_database, read_only=True)
-            )
-            argus = stack.enter_context(open_static_snapshot(settings))
-            legacy = None
-            release_id = argus.release_id
-        else:
-            from pfmsoft.eve_argus.static.snapshot import open_snapshot
-
-            legacy = stack.enter_context(open_snapshot(settings))
-            argus = None
-            dynamic = legacy.dynamic_connection
-            release_id = legacy.release_id
+    with (
+        db_connection_manager(
+            settings.argus_dynamic_database, read_only=True
+        ) as dynamic,
+        open_static_snapshot(settings) as argus,
+    ):
         responses = dynamic_read.corporation_industry_jobs_responses(
             dynamic, corporation_id=corporation_id
         )
@@ -90,26 +75,15 @@ def prepare_corporation_jobs(
         jobs = dynamic_read.corporation_industry_jobs(
             dynamic, response_metadata_id=latest.response_metadata_id
         )
-        if argus is not None:
-            market_groups = argus.market_group_paths()
-            types = argus.types(published=None)
-            activities = argus.industry_activities()
-        else:
-            from pfmsoft.eve_argus.application._legacy_industry_inputs import (
-                legacy_industry_activities,
-            )
-            from pfmsoft.eve_argus.application._legacy_types import legacy_types_by_key
-
-            assert legacy is not None
-            market_groups = legacy.market_group_paths()
-            types = legacy_types_by_key(legacy)
-            activities = legacy_industry_activities(legacy)
+        market_groups = argus.market_group_paths()
+        types = argus.types(published=None)
+        activities = argus.industry_activities()
         return PreparedCorporationJobs(
             jobs=jobs,
             types=types,
             market_groups=market_groups,
             industry_activities=activities,
-            static_release_id=release_id,
+            static_release_id=argus.release_id,
             language=settings.language,
         )
 

@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
-from pfmsoft.eve_sd.errors import SdeError
 from rich.console import Console
 
 from pfmsoft.eve_argus.application.price_summaries import (
@@ -19,11 +18,7 @@ from pfmsoft.eve_argus.application.price_summaries import (
     PriceSummaryStarted,
     collect_regional_price_summaries,
 )
-from pfmsoft.eve_argus.cli.helpers import (
-    LegacyStaticOption,
-    get_eve_argus_settings_from_context,
-    use_argus_static,
-)
+from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
 from pfmsoft.eve_argus.dynamic.order_summary import (
     FILTER_FACTOR_DEFAULT,
     validate_summary_options,
@@ -74,19 +69,8 @@ def price_summaries(
             "--quiet", help="Suppress progress, not errors or stale-data warnings."
         ),
     ] = False,
-    argus_static: Annotated[
-        bool,
-        typer.Option(
-            "--argus-static",
-            help="Read the active Argus-owned generation; never fall back to Eve-SD.",
-        ),
-    ] = False,
-    legacy_static: LegacyStaticOption = False,
 ) -> None:
     """Export region- or system-scoped prices from the latest stored orders."""
-    argus_static = use_argus_static(
-        argus_static=argus_static, legacy_static=legacy_static
-    )
     if not region_id and not system_id and not hubs:
         raise typer.BadParameter(
             "Select at least one --region-id, --system-id, or use --hubs."
@@ -115,7 +99,6 @@ def price_summaries(
             overwrite=overwrite,
             messenger=Console(stderr=True, quiet=quiet),
             errors=errors,
-            argus_static=argus_static,
         )
     except InvalidPriceRegionError as error:
         raise typer.BadParameter(str(error), param_hint="--region-id") from error
@@ -124,7 +107,6 @@ def price_summaries(
     except (
         OSError,
         sqlite3.Error,
-        SdeError,
         ValueError,
         LookupError,
         RuntimeError,
@@ -177,7 +159,6 @@ def _generate_reports(
     overwrite: bool,
     messenger: Console,
     errors: Console,
-    argus_static: bool = True,
 ) -> None:
     """Preflight scopes and outputs, render every report, then write the exports."""
     if destination.exists() and not destination.is_dir():
@@ -222,7 +203,6 @@ def _generate_reports(
         hubs=hubs,
         filter_factor=filter_factor,
         on_event=report_progress,
-        argus_static=argus_static,
     )
 
     destination.mkdir(parents=True, exist_ok=True)

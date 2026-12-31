@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
-from pfmsoft.eve_sd.errors import SdeError
 from rich.console import Console
 from whenever import Instant
 
@@ -20,11 +19,7 @@ from pfmsoft.eve_argus.application.station_trades import (
     StationTradesStarted,
     collect_station_trade_reports,
 )
-from pfmsoft.eve_argus.cli.helpers import (
-    LegacyStaticOption,
-    get_eve_argus_settings_from_context,
-    use_argus_static,
-)
+from pfmsoft.eve_argus.cli.helpers import get_eve_argus_settings_from_context
 from pfmsoft.eve_argus.cli.reports._hub_snapshots import (
     option_decimal,
     percent_option,
@@ -63,14 +58,6 @@ def station_trades(
         bool,
         typer.Option("--quiet", help="Suppress progress, not errors or data warnings."),
     ] = False,
-    argus_static: Annotated[
-        bool,
-        typer.Option(
-            "--argus-static",
-            help="Read the active Argus generation; never fall back to Eve-SD.",
-        ),
-    ] = False,
-    legacy_static: LegacyStaticOption = False,
     buy_broker_fee: Annotated[
         float, percent_option("Broker fee percent on the proposed buy order.")
     ] = 0.0,
@@ -105,9 +92,6 @@ def station_trades(
     regional orders and history, without fetching data. Rows are ranked by an
     estimated daily net profit from a share of regional traded volume.
     """
-    argus_static = use_argus_static(
-        argus_static=argus_static, legacy_static=legacy_static
-    )
     try:
         options = StationTradesOptions(
             participation_percent=option_decimal(participation_percent),
@@ -129,14 +113,12 @@ def station_trades(
             options=options,
             messenger=Console(stderr=True, quiet=quiet),
             errors=errors,
-            argus_static=argus_static,
         )
     except InvalidStationTradeMarketGroupError as error:
         raise typer.BadParameter(str(error)) from error
     except (
         OSError,
         sqlite3.Error,
-        SdeError,
         ValueError,
         LookupError,
         RuntimeError,
@@ -205,7 +187,6 @@ def _generate_reports(
     options: StationTradesOptions,
     messenger: Console,
     errors: Console,
-    argus_static: bool,
 ) -> None:
     """Preflight every hub, render all outputs, then write without refreshing data."""
     if destination.exists() and not destination.is_dir():
@@ -255,7 +236,6 @@ def _generate_reports(
         options=options,
         generated_at=generated_at,
         on_event=report_progress,
-        argus_static=argus_static,
     )
     _warn(result.reports, errors)
     destination.mkdir(parents=True, exist_ok=True)

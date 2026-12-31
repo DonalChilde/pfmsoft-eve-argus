@@ -1,16 +1,14 @@
-"""Synthetic SDE fixtures for report integration tests."""
+"""Synthetic native static generations for report integration tests."""
 
-import json
-import sqlite3
 from collections.abc import Callable
-from contextlib import closing
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
-from pfmsoft.eve_sd import SdeDatabase
 
-from pfmsoft.eve_argus.static.derived_market_groups import rebuild_market_groups
-from pfmsoft.eve_argus.static.market_group_cache import open_market_group_cache
+from pfmsoft.eve_argus.settings import get_settings
+from pfmsoft.eve_argus.static import ReleaseSource, import_release
+from pfmsoft.eve_argus.static.metadata import SUPPORTED_DATASETS, supported_schemas
 
 RELEASE = "20260101T000000Z"
 Dataset = tuple[str, list[dict[str, object]]]
@@ -18,47 +16,55 @@ Dataset = tuple[str, list[dict[str, object]]]
 
 @pytest.fixture
 def make_report_sde(tmp_path: Path) -> Callable[[Path, dict[str, Dataset]], Path]:
-    """Create one synthetic release and its derived cache for report tests."""
+    """Create a native generation beside the test's dynamic database."""
 
     def create(dynamic_path: Path, datasets: dict[str, Dataset]) -> Path:
-        source = tmp_path / RELEASE
-        (source / "data").mkdir(parents=True)
-        (source / "schemas").mkdir()
-        tables: dict[str, object] = {}
-        for dataset, (key, records) in datasets.items():
-            tables[dataset] = {
-                "version": RELEASE,
-                "jsonl": {
-                    "url": f"https://example.invalid/{dataset}.jsonl",
-                    "recordSchemaUrl": f"https://example.invalid/{dataset}.schema.json",
-                },
+        records = {
+            name: datasets[name][1] if name in datasets else []
+            for name in SUPPORTED_DATASETS
+        }
+        if not records["groups"]:
+            group_ids = {
+                identifier
+                for record in records["types"]
+                if isinstance(identifier := record["groupID"], int)
             }
-            properties = {key: {"type": "integer"}}
-            if dataset == "types":
-                properties["published"] = {"type": "boolean"}
-            (source / "schemas" / f"{dataset}.schema.json").write_text(
-                json.dumps({"x-sde-key": key, "properties": properties})
-            )
-            (source / "data" / f"{dataset}.jsonl").write_text(
-                "".join(json.dumps(record) + "\n" for record in records)
-            )
-        (source / f"{RELEASE}-manifest.json").write_text(
-            json.dumps(
+            records["groups"] = [
                 {
-                    "release": RELEASE,
-                    "buildNumber": 1,
-                    "releaseDate": "2026-01-01T00:00:00Z",
-                    "tables": tables,
+                    "groupID": group_id,
+                    "categoryID": 1,
+                    "name": {"en": "Group"},
+                    "published": True,
                 }
-            )
+                for group_id in sorted(group_ids)
+            ]
+        if not records["categories"]:
+            category_ids = {
+                identifier
+                for record in records["groups"]
+                if isinstance(identifier := record["categoryID"], int)
+            }
+            records["categories"] = [
+                {
+                    "categoryID": category_id,
+                    "name": {"en": "Category"},
+                    "published": True,
+                }
+                for category_id in sorted(category_ids)
+            ]
+        source = Mock(spec=ReleaseSource)
+        source.release_id = RELEASE
+        source.build_number = 1
+        source.tenant = "tranquility"
+        source.schema.side_effect = supported_schemas().__getitem__
+        source.records.side_effect = records.__getitem__
+        settings = get_settings(dynamic_path.parent)
+        generation = import_release(settings, source=source)
+        return (
+            settings.application_directory
+            / "static"
+            / "releases"
+            / (generation.generation_id + ".sqlite")
         )
-        path = tmp_path / "eve_link" / "eve_sd" / "sde_db.sqlite"
-        with (
-            SdeDatabase.create(path, tenant="tranquility", source=source) as database,
-            closing(sqlite3.connect(dynamic_path)) as connection,
-            open_market_group_cache(dynamic_path.parent / "cache") as cache,
-        ):
-            rebuild_market_groups(database, connection, cache=cache)
-        return path
 
     return create

@@ -19,7 +19,7 @@ def test_unknown_system_is_checked_in_current_release(
         [Path, dict[str, tuple[str, list[dict[str, object]]]]], Path
     ],
 ) -> None:
-    """Industry collection reads current SDE records instead of legacy SQL tables."""
+    """Industry collection checks the system against the native static release."""
     dynamic = tmp_path / "dynamic.sqlite"
     with sqlite3.connect(dynamic) as connection:
         connection.executescript(load_table_definitions())
@@ -34,7 +34,7 @@ def test_unknown_system_is_checked_in_current_release(
             "mapSolarSystems": ("solarSystemID", []),
         },
     )
-    settings = Mock(spec=EveArgusSettings)
+    settings = Mock(spec=EveArgusSettings, language="en")
     settings.application_directory = tmp_path
     settings.eve_link_settings = get_settings(tmp_path).eve_link_settings
     settings.argus_dynamic_database = dynamic
@@ -45,5 +45,4 @@ def test_unknown_system_is_checked_in_current_release(
             corporation_id=7,
             system_id=999,
             generated_at=datetime(2026, 1, 12, tzinfo=UTC),
-            argus_static=False,
         )

@@ -5,7 +5,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
-from pfmsoft.eve_sd.errors import DatasetNotFoundError, SdeError
 
 from pfmsoft.eve_argus.settings import get_settings
 from pfmsoft.eve_argus.static.importer import import_release
@@ -15,6 +14,7 @@ from pfmsoft.eve_argus.static.metadata import (
     supported_schemas,
 )
 from pfmsoft.eve_argus.static.preflight import check_source_schema
+from pfmsoft.eve_argus.static.release_source import SourceDatasetNotFoundError
 
 BUILD = SUPPORTED_SDE_BUILD_NUMBER
 
@@ -38,7 +38,7 @@ class Source:
         """Read only an explicitly requested candidate schema."""
         self.events.append(dataset)
         if dataset not in self.schemas:
-            raise DatasetNotFoundError(dataset)
+            raise SourceDatasetNotFoundError(dataset)
         return self.schemas[dataset]
 
     def records(self, dataset: str) -> Iterable[Mapping[str, object]]:
@@ -46,7 +46,7 @@ class Source:
         assert dataset == "_schemaChangelog"
         self.events.append(dataset)
         if self.changelog is None:
-            raise DatasetNotFoundError(dataset)
+            raise SourceDatasetNotFoundError(dataset)
         return self.changelog
 
 
@@ -197,7 +197,7 @@ def test_import_rechecks_actual_schemas_after_preflight(tmp_path: Path) -> None:
     assert not (tmp_path / "static" / "releases").exists()
 
 
-@pytest.mark.parametrize("error_type", [SdeError, LookupError])
+@pytest.mark.parametrize("error_type", [OSError, LookupError])
 def test_source_failure_is_not_a_successful_fallback(
     monkeypatch: pytest.MonkeyPatch, error_type: type[Exception]
 ) -> None:

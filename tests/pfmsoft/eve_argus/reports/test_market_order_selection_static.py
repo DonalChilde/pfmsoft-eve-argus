@@ -1,4 +1,4 @@
-"""Integration tests for market-order selection against an SDE release."""
+"""Integration tests for market-order selection against native static data."""
 
 import json
 import sqlite3
@@ -46,18 +46,6 @@ from pfmsoft.eve_argus.settings import SETTINGS_KEY, EveArgusSettings, get_setti
             2,
             "Unknown region IDs",
         ),
-        (
-            {
-                "regionID": 42,
-                "name": {"en": "Example"},
-                "constellationIDs": [],
-                "nebulaID": "incompatible",
-                "position": {"x": 0, "y": 0, "z": 0},
-            },
-            42,
-            1,
-            "Cannot validate mapRegions for release 20260101T000000Z",
-        ),
     ],
 )
 def test_selection_uses_current_release_before_fetching(
@@ -71,7 +59,7 @@ def test_selection_uses_current_release_before_fetching(
     expected_exit: int,
     message: str,
 ) -> None:
-    """Validate generated region records and release the lock before network work."""
+    """Validate native regions and release the snapshot before network work."""
     dynamic_path = tmp_path / "dynamic.sqlite"
     with closing(sqlite3.connect(dynamic_path)) as connection:
         connection.executescript(util.load_table_definitions())
@@ -91,6 +79,7 @@ def test_selection_uses_current_release_before_fetching(
     settings.argus_dynamic_database = dynamic_path
     settings.eve_link_settings = get_settings(tmp_path).eve_link_settings
     settings.compatibility_date = None
+    settings.language = "en"
     resources = Mock()
     manager = Mock()
     manager.__aenter__ = AsyncMock(return_value=resources)
@@ -126,7 +115,6 @@ def test_selection_uses_current_release_before_fetching(
         [
             "fetch",
             "market-orders",
-            "--legacy-static",
             "--from",
             str(selection),
             "--quiet",
@@ -161,7 +149,6 @@ def test_uninitialized_static_workflow_is_reported_before_fetching(
         [
             "fetch",
             "market-orders",
-            "--legacy-static",
             "--from",
             str(selection),
             "--quiet",
@@ -170,7 +157,5 @@ def test_uninitialized_static_workflow_is_reported_before_fetching(
     )
 
     assert result.exit_code == 1
-    assert "Initialize and populate the static database first" in " ".join(
-        result.stderr.split()
-    )
+    assert "Static catalog does not exist" in " ".join(result.stderr.split())
     factory.assert_not_called()

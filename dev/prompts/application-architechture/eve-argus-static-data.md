@@ -101,7 +101,49 @@ source abstractions only when they serve the native static package contract,
 not to bridge Eve-SD code. Update tests and user-facing documentation to the
 new contract, and call out the breaking change.
 
-#### Completed migration
+#### Breaking cutover implementation
+
+The native static cutover is implemented. All maintained report, export and
+fetch consumers use Argus snapshots and records. Transitional static selectors
+and Python `argus_static` parameters are removed. Native lifecycle commands
+remain; legacy `create`, `sync`, `releases`, `rollback`, `reset` and the direct
+`util eve-sd` command are removed.
+
+The Eve-SD source adapter, generated-model adapters, legacy snapshot, derived
+market-group cache and their static-only dynamic-database coordination are
+removed. Import and preflight use `SourceDatasetNotFoundError`, not Eve-SD
+exception compatibility. Native market paths accept `TypeRecord` and
+`MarketGroupPath` only.
+
+Both `static import` and `static check-schema` require explicit `--download`.
+Their obsolete database `--from` and retained-source `--release` options are
+removed. Custom native `ReleaseSource` implementations remain supported by the
+Python API. Import still requires `--offline` and reports publication and
+cleanup failures together.
+
+Eve Link continues to own its settings tree, including
+`eve_sd_settings.default_tenant`; this vendor configuration does not open an
+Argus legacy static database. Removing transitive Eve Link packages or changing
+its configuration contract is outside this cutover.
+
+The configured development application's active native release
+`20261217T111834Z`, generation `00f0f7ea85d7406e82504638a14b2fef`, passed read-only
+validation for format 6 and all ten datasets. Its configured legacy static file
+and exact SQLite sidecars were already absent, so no database was deleted.
+Dynamic data and both market-history database paths were left untouched.
+Legacy market-history readers remain a separate migration.
+
+Integrated validation passed: 1,625 maintained tests, with 35 existing
+order-summary deprecation warnings. Changed Python files pass Ruff and format
+checks; changed application source passes `ty`; `git diff --check` passes.
+The active development generation was validated again after the full suite.
+No live ESI requests or dependency installs were used.
+
+Next, migrate remaining legacy market-history readers independently. The
+sections below record the previous transitional state and are historical, not
+instructions to restore compatibility.
+
+#### Historical migration state
 
 The types-export, map-dataset, price-summary, history-summary, planetary
 operations, market-order file-selection, hub-trades, station-trades,
@@ -141,9 +183,9 @@ once in the source contract, with asset types restricted to `schema` and
 adapter. Keep native source errors explicit; do not accept Eve-SD exceptions
 for compatibility.
 
-#### Remaining work
+#### Historical cutover checklist
 
-Complete these items in order. Keep each change narrow, tested and committed.
+The implemented cutover follows this checklist. Keep changes narrow and tested.
 Treat the cutover as breaking: update maintained callers to native APIs and
 delete legacy code instead of preserving it through adapters.
 
