@@ -13,8 +13,9 @@ Completed planning:
   both the legacy and externally maintained summary implementations.
 - Confirmed isolated development, breaking changes, and `esi_source` as the
   new package's ESI source.
-- Approved snippet summary semantics, deterministic order-ID tie breaking,
-  and exclusion of zero-volume orders before summary calculation.
+- Approved updating the snippet externally so `five_orders` counts all included
+  orders at or better than `five_price`, including ties. Keep deterministic
+  order-ID tie breaking and exclusion of zero-volume orders before calculation.
 - Approved retaining only the latest successful regional snapshot. Failed
   refreshes must preserve it; open readers may finish against their pinned
   SQLite transaction.
@@ -22,6 +23,8 @@ Completed planning:
 Remaining:
 
 - Review the proposed storage, read, freshness, and error contracts below.
+- Update the externally maintained snippet's `five_orders` calculation and
+  bring that updated snippet into Argus before implementing summary generation.
 - Approve performance budgets and run representative offline measurements.
 - Select the simplest summary strategy that meets those budgets.
 - Implement and validate the package independently of consumers.
@@ -67,16 +70,16 @@ and consumers belongs to a later cutover, not this phase.
 
 ## Current evidence
 
-| Area | Verified current behavior | Design consequence |
-| --- | --- | --- |
-| [ESI source](../../../src/pfmsoft/eve_argus/esi_source/source.py) | `region_market_orders()` returns one `RegionMarketOrdersResponse`. | Inject this source rather than the legacy fetch package. |
-| [Request builder](../../../src/pfmsoft/eve_argus/esi_source/requests.py) | Requests the whole region with `order_type="all"` and the pinned compatibility date. | Scope filtering belongs to local queries; do not fetch each type separately. |
-| [Source models](../../../src/pfmsoft/eve_argus/esi_source/models.py) | Orders are a materialized list; prices are floats; metadata has receipt and optional expiry timestamps. | Do not claim bounded-memory, page-by-page acquisition. Convert prices explicitly at ingestion. |
-| [Source conversion](../../../src/pfmsoft/eve_argus/esi_source/responses.py) | Validates request correlation, successful result shape, and typed response data. | A source error is not a successfully empty regional snapshot. |
-| [Legacy writes](../../../src/pfmsoft/eve_argus/dynamic/write.py) | Stores response metadata and full order rows transactionally in dynamic storage. | Reference only; do not import the old writer or reuse its database. |
-| [Legacy reads](../../../src/pfmsoft/eve_argus/dynamic/read.py) | Supports scoped/type-filtered reads, but returns materialized tuples; a full dataset groups all regional orders. | Preserve local filtering, not whole-region materialization for each summary. |
-| [Legacy schema](../../../src/pfmsoft/eve_argus/dynamic/table_definitions.sql) | Has a response/type/order index and persisted summary tables. | Measure new scope indexes; do not copy the old summary tables by default. |
-| [Summary snippet](../../../src/pfmsoft/eve_argus/snippets/order_summary.py) | Uses Decimal prices, per-side sorting, outlier filtering, and volume-based 5% depth. | Adapt and call the snippet; do not maintain another Python algorithm. |
+| Area                                                                          | Verified current behavior                                                                                        | Design consequence                                                                             |
+| ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| [ESI source](../../../src/pfmsoft/eve_argus/esi_source/source.py)             | `region_market_orders()` returns one `RegionMarketOrdersResponse`.                                               | Inject this source rather than the legacy fetch package.                                       |
+| [Request builder](../../../src/pfmsoft/eve_argus/esi_source/requests.py)      | Requests the whole region with `order_type="all"` and the pinned compatibility date.                             | Scope filtering belongs to local queries; do not fetch each type separately.                   |
+| [Source models](../../../src/pfmsoft/eve_argus/esi_source/models.py)          | Orders are a materialized list; prices are floats; metadata has receipt and optional expiry timestamps.          | Do not claim bounded-memory, page-by-page acquisition. Convert prices explicitly at ingestion. |
+| [Source conversion](../../../src/pfmsoft/eve_argus/esi_source/responses.py)   | Validates request correlation, successful result shape, and typed response data.                                 | A source error is not a successfully empty regional snapshot.                                  |
+| [Legacy writes](../../../src/pfmsoft/eve_argus/dynamic/write.py)              | Stores response metadata and full order rows transactionally in dynamic storage.                                 | Reference only; do not import the old writer or reuse its database.                            |
+| [Legacy reads](../../../src/pfmsoft/eve_argus/dynamic/read.py)                | Supports scoped/type-filtered reads, but returns materialized tuples; a full dataset groups all regional orders. | Preserve local filtering, not whole-region materialization for each summary.                   |
+| [Legacy schema](../../../src/pfmsoft/eve_argus/dynamic/table_definitions.sql) | Has a response/type/order index and persisted summary tables.                                                    | Measure new scope indexes; do not copy the old summary tables by default.                      |
+| [Summary snippet](../../../src/pfmsoft/eve_argus/snippets/order_summary.py)   | Uses Decimal prices, per-side sorting, outlier filtering, and volume-based 5% depth.                             | Adapt and call the snippet; do not maintain another Python algorithm.                          |
 
 The source returns the assembled paginated result, not an iterator over order
 pages. Raw transport data and typed data may coexist during conversion;
@@ -96,6 +99,11 @@ through a small package-owned adapter. Do not edit the externally maintained
 snippet to suit the storage model, import its executable network example, or
 copy its algorithm into a second package implementation.
 
+The snippet must be updated **externally** so `five_orders` counts every included
+order at or better than `five_price`, not just the orders accumulated to reach
+5% volume. Bring the updated snippet into Argus before implementing the package's
+summary generation. Do not add an Argus-only calculation override.
+
 The adapter must establish these inputs before calling the snippet:
 
 - One region, one type, one side, and one requested geographic scope.
@@ -105,8 +113,8 @@ The adapter must establish these inputs before calling the snippet:
 - Only orders with positive remaining volume participate in summaries.
   Keep zero-volume source rows in raw storage, but exclude them before
   choosing the best price, filtering outliers, or counting summary orders.
-- Stable ascending order-ID input for equal prices. The snippet's stable
-  price sort then produces deterministic threshold-order counts.
+- Stable ascending order-ID input for equal prices, preserving deterministic
+  ordering through the snippet's stable price sort.
 
 Region scope means all rows in that regional snapshot. System and location
 are mutually exclusive narrower scopes. A location is a station or structure
@@ -125,16 +133,18 @@ Calculate the cutoff separately for each type and side **after scope filtering**
 - `avg_price` is the volume-weighted included price.
 - `five_price` is the first price where cumulative best-first volume reaches
   at least 5% of the included volume.
-- `five_orders` counts only the orders accumulated to reach that threshold.
+- `five_orders` counts all included orders at or better than `five_price`:
+  buy prices at or above it, and sell prices at or below it, including ties.
 - `five_items` includes all volume at or better than `five_price`, including
   other orders tied at that price.
 - An absent side is `None`, not a zero-price summary.
 
-These are intentional breaking differences from legacy calculations. In a
-verified example with sell orders of 5 and 5 items at 10.00, followed by
-90 items at 20.00, the snippet returns `five_price=10.00`,
-`five_orders=1`, and `five_items=10`. The legacy implementation counts both
-orders at the threshold price for `five_orders`.
+The current snippet does not yet meet the approved `five_orders` contract.
+In a verified example with sell orders of 5 and 5 items at 10.00, followed by
+90 items at 20.00, it returns `five_price=10.00`, `five_orders=1`, and
+`five_items=10`. After the external update, `five_orders` must be `2`, matching
+the legacy threshold-price order count; `five_price` and `five_items` stay
+unchanged.
 
 An all-zero-volume side currently raises an arithmetic error in the snippet.
 The approved adapter guard avoids that call and returns `None`. This must be
@@ -333,9 +343,11 @@ Window functions can locate volume thresholds. However, ordinary SQL
 averages, floating-point arithmetic, and integer overflow do not meet the
 financial contract.
 
-Price-level grouping alone loses the individual order sequence needed for
-`five_orders`, especially ties with unequal volumes. A correct hybrid would
-need threshold-level order detail and exact arithmetic, not just grouped totals.
+With the approved external snippet update, price-level counts and volumes can
+represent both `five_orders` and `five_items`, including threshold-price ties.
+Individual order sequence is no longer needed for those counts. A correct
+hybrid still needs exact threshold and weighted-average arithmetic and must
+prove parity with the updated snippet.
 
 This is an experimental alternative, not approval for another maintained
 summary algorithm. First prove exact parity with the snippet on the correctness
@@ -423,10 +435,10 @@ Evaluate 400,000 and 800,000 orders, including:
 Measure these stages separately:
 
 1. Assembled raw-response to source-model conversion and peak resident memory.
-2. Ingestion, index maintenance, publication, and old-row removal.
-3. Metadata/type discovery, scoped row selection, conversion, and calculation.
-4. Cache lookup, serialization, misses, writes, and repeated-query batches.
-5. Concurrent pinned-reader/replacement behavior, WAL growth, and checkpointing.
+1. Ingestion, index maintenance, publication, and old-row removal.
+1. Metadata/type discovery, scoped row selection, conversion, and calculation.
+1. Cache lookup, serialization, misses, writes, and repeated-query batches.
+1. Concurrent pinned-reader/replacement behavior, WAL growth, and checkpointing.
 
 Record Python/package versions, machine and local disk, fixture seed and
 distribution, database/index size, elapsed time, p50/p95, peak resident memory,
@@ -435,14 +447,14 @@ Do not claim cold-disk results unless that state is actually controlled.
 
 Initial **proposed**, machine-dependent budgets for the 400,000-order fixture:
 
-| Operation | Initial review target |
-| --- | --- |
-| Typical single-type summary, warm database, no summary cache | p95 <= 100 ms |
-| Dominant-type summary, warm database, no summary cache | p95 <= 1 s |
-| All-type region summaries, no summary cache | p95 <= 5 s |
-| Replacement from a prebuilt typed response, including indexes | <= 30 s |
-| Additional ingestion memory above that prebuilt response | <= 256 MiB |
-| Complete offline source conversion and publication peak | <= 1 GiB |
+| Operation                                                     | Initial review target |
+| ------------------------------------------------------------- | --------------------- |
+| Typical single-type summary, warm database, no summary cache  | p95 \<= 100 ms        |
+| Dominant-type summary, warm database, no summary cache        | p95 \<= 1 s           |
+| All-type region summaries, no summary cache                   | p95 \<= 5 s           |
+| Replacement from a prebuilt typed response, including indexes | \<= 30 s              |
+| Additional ingestion memory above that prebuilt response      | \<= 256 MiB           |
+| Complete offline source conversion and publication peak       | \<= 1 GiB             |
 
 Query memory must track the largest active type group rather than the entire
 selected regional dataset; record the dominant-type case separately.
@@ -458,6 +470,9 @@ batch time including first calculations and writes, not just hit latency.
 
 ### Phase 1: finalize contracts and baseline evaluation
 
+- Obtain the externally updated snippet and verify that `five_orders` includes
+  every included order at or better than `five_price`. Record its version for
+  calculation provenance and any cache keys.
 - Review the proposed API, freshness, older/repeated-response handling, schema,
   and error taxonomy.
 - Approve budgets and define representative fixture distributions.
@@ -487,9 +502,10 @@ batch time including first calculations and writes, not just hit latency.
 ### Phase 4: summaries and any justified cache
 
 - Test scoped best prices/cutoffs, exact cutoff boundaries, both sides,
-  missing types, zero-volume guards, exact 5% boundaries, deterministic ties,
-  large weighted sums, and explicit rounding.
-- Compare results directly with the snippet on valid normalized inputs.
+  missing types, zero-volume guards, exact 5% boundaries, all orders tied at
+  `five_price`, deterministic ordering, large weighted sums, and explicit rounding.
+- Compare results directly with the externally updated snippet on valid
+  normalized inputs.
 - Test raw and bulk result provenance, empty versus omitted type selection,
   and unavailable-snapshot errors.
 - If a cache is selected, test parity, replacement/recreation keys,
